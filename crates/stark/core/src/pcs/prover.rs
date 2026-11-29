@@ -9,11 +9,33 @@ use tracing::{instrument, trace_span};
 use crate::{
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsTree, tree_indices::TreeIndices},
-    pcs::{deep::prover::DeepPoly, fri::prover::FriPolys, params::PcsParams},
+    pcs::{DeepMaskLocation, deep::prover::DeepPoly, fri::prover::FriPolys, params::PcsParams},
     transcript::ProverChannel,
 };
 
+/// Open every matrix as an ordinary DEEP source.
+#[cfg(any(test, feature = "testing"))]
+pub fn open_sources_with_channel<F, EF, L, M, Ch, const N: usize>(
+    params: &PcsParams,
+    lmcs: &L,
+    domain: &LiftedDomain<F>,
+    eval_points: [EF; N],
+    trace_trees: &[&L::Tree<M>],
+    channel: &mut Ch,
+) where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    L: Lmcs<F = F>,
+    M: Matrix<F>,
+    Ch: ProverChannel<F = F, Commitment = L::Commitment>,
+{
+    open_with_channel(params, lmcs, domain, eval_points, trace_trees, None, channel);
+}
+
 /// Open committed matrices at N evaluation points, writing to a prover channel.
+///
+/// When `mask` is present, the designated matrix holds a full-height extension-field mask
+/// authenticated with the ordinary sources. Only ordinary sources are opened at `eval_points`.
 ///
 /// # Preconditions
 /// - `eval_points` must lie outside both the trace-domain subgroup `H` and the LDE evaluation coset
@@ -31,12 +53,13 @@ use crate::{
 /// Alignment is derived from the trace trees to pad DEEP evaluations consistently.
 /// Trace trees must be built with `build_aligned_tree` to match this padding.
 #[instrument(target = "miden::vm::prove", level = "trace", name = "PCS opening", skip_all)]
-pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
+pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     params: &PcsParams,
     lmcs: &L,
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
     trace_trees: &[&L::Tree<M>],
+    mask: Option<DeepMaskLocation>,
     channel: &mut Ch,
 ) where
     F: TwoAdicField,
@@ -55,7 +78,14 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // Construct DEEP quotient (observes evals, grinds, samples alpha and beta)
     // ─────────────────────────────────────────────────────────────────────────
     let deep_poly = trace_span!(target: "miden::vm::prove", "DEEP quotient").in_scope(|| {
-        DeepPoly::from_trees::<L, M, N, Ch>(params.deep, domain, trace_trees, eval_points, channel)
+        DeepPoly::from_trees::<L, M, N, Ch>(
+            params.deep,
+            domain,
+            trace_trees,
+            eval_points,
+            mask,
+            channel,
+        )
     });
 
     // ─────────────────────────────────────────────────────────────────────────

@@ -9,7 +9,11 @@ use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        deep::{DeepParams, proof::OpenedValues, read_eval_matrices},
+        DeepMaskLocation,
+        deep::{
+            DeepParams,
+            proof::{DeepProof, OpenedValues},
+        },
         verifier::CommitmentGroup,
     },
     transcript::{TranscriptError, VerifierChannel},
@@ -17,8 +21,8 @@ use crate::{
 
 /// Verifier's view of the DEEP quotient as a point-query oracle.
 ///
-/// The prover claims OOD evaluations for all committed columns at a small set of points
-/// `zⱼ`. The verifier uses a random `α` to reduce (batch) all columns into a single
+/// The prover claims OOD evaluations for source columns at a small set of points
+/// `zⱼ`. The verifier uses a random `α` to reduce those columns into a single
 /// polynomial `f_red`, and a random `β` to combine multiple opening points into one
 /// DEEP quotient polynomial:
 ///
@@ -30,7 +34,7 @@ use crate::{
 /// At query time it:
 /// - verifies Merkle openings for all committed matrices at the query index,
 /// - reduces the opened row to `f_red(X)` using Horner with the same `α`,
-/// - reconstructs `Q(X)` and returns it to the FRI verifier.
+/// - reconstructs `Q(X)` for FRI, or `R(X) + β Q(X)` if the batch has a committed mask.
 ///
 /// Full-height groups live on the max domain. Shorter groups are interpreted by
 /// folding query indices to their committed depth.
@@ -41,6 +45,8 @@ pub(in crate::pcs) struct DeepOracle<F: TwoAdicField, EF: ExtensionField<F>, L: 
     /// `build_aligned_tree` was used). A group's `log_height` may be below the
     /// query depth — a virtually-lifted, setup-fixed preprocessed tree.
     commitments: Vec<CommitmentGroup<L::Commitment>>,
+    /// The matrix whose authenticated base-field limbs encode the additive mask.
+    mask: Option<DeepMaskLocation>,
 
     /// Max LDE coset; query indices are sampled at `domain.log_lde_height()` and
     /// folded down to each group's committed depth when shorter.
@@ -67,27 +73,26 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     /// Preconditions: `eval_points` must be distinct and lie outside the trace subgroup `H`
     /// and LDE evaluation coset `gK`. The outer protocol is expected to enforce this.
     ///
-    /// Returns the oracle and per-matrix evaluations: `evals[g][m]` is a
-    /// `RowMajorMatrix<EF>` with one row per evaluation point.
+    /// Returns the oracle and per-source evaluations: `evals[g][m]` is a
+    /// `RowMajorMatrix<EF>` with one row per evaluation point. The caller validates
+    /// the mask's logical width and tree depth before aligning commitment widths.
     pub fn new<Ch>(
         params: DeepParams,
         eval_points: &[EF],
         commitments: Vec<CommitmentGroup<L::Commitment>>,
         domain: &LiftedDomain<F>,
+        mask: Option<DeepMaskLocation>,
         channel: &mut Ch,
     ) -> Result<(Self, OpenedValues<EF>), DeepError>
     where
         Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
     {
-        let group_widths: Vec<&[usize]> = commitments.iter().map(|g| g.widths.as_slice()).collect();
-        let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, eval_points.len(), channel)?;
-
-        // 1. Check grinding witness
-        channel.grind(params.deep_pow_bits)?;
-
-        // 2. Sample DEEP challenges
-        let challenge_columns: EF = channel.sample_algebra_element();
-        let challenge_points: EF = channel.sample_algebra_element();
+        let DeepProof {
+            evals,
+            challenge_columns,
+            challenge_points,
+            ..
+        } = DeepProof::read_from_channel(params, &commitments, eval_points.len(), mask, channel)?;
 
         // Horner reduction: fold across all evals for each evaluation point
         let reduced_openings: Vec<(EF, EF)> = eval_points
@@ -105,6 +110,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
 
         let oracle = Self {
             commitments,
+            mask,
             domain: *domain,
             reduced_openings,
             challenge_columns,
@@ -135,8 +141,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     where
         Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
     {
-        let mut reduced_rows: BTreeMap<usize, EF> =
-            tree_indices.iter().map(|&idx| (idx, EF::ZERO)).collect();
+        let mut reduced_rows: BTreeMap<usize, (EF, EF)> =
+            tree_indices.iter().map(|&idx| (idx, (EF::ZERO, EF::ZERO))).collect();
 
         for (group_idx, group) in self.commitments.iter().enumerate() {
             // `open_lifted_batch` returns rows keyed by the original query indices, even when
@@ -158,11 +164,18 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
             // group 0 left off. The coefficient ordering must match the prover's exactly;
             // otherwise the reconstructed DEEP quotient diverges from the FRI-committed
             // codeword, causing verification failure.
-            for (tree_idx, acc) in reduced_rows.iter_mut() {
+            for (tree_idx, (acc, mask_value)) in reduced_rows.iter_mut() {
                 let rows_for_query = opened_rows
                     .get(tree_idx)
                     .ok_or(DeepError::InvalidOpening { tree: group_idx, tree_index: *tree_idx })?;
-                *acc = rows_for_query.iter_values().rev().horner_acc(*acc, self.challenge_columns);
+                for (matrix, row) in rows_for_query.iter_rows().enumerate() {
+                    if self.mask == Some(DeepMaskLocation { group: group_idx, matrix }) {
+                        // LMCS authenticated the aligned row. Its first e limbs form R(x).
+                        *mask_value = EF::from_basis_coefficients_fn(|i| row[i]);
+                    } else {
+                        *acc = row.iter().copied().rev().horner_acc(*acc, self.challenge_columns);
+                    }
+                }
             }
         }
 
@@ -171,7 +184,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
         // low-degree polynomial committed via FRI.
         let evals: BTreeMap<usize, EF> = reduced_rows
             .into_iter()
-            .map(|(tree_idx, reduced_row)| {
+            .map(|(tree_idx, (reduced_row, mask_value))| {
                 // Recover domain point X = g·ω^{tree_idx} (tree index = domain index)
                 let row_point = self.domain.lde_coset().point_at(tree_idx as u64);
 
@@ -185,6 +198,9 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                         .try_inverse()
                         .ok_or(DeepError::EvalPointOnDomain { tree_index: tree_idx })?;
                     deep_eval += coeff_point * (*reduced_eval - reduced_row) * denom_inv;
+                }
+                if self.mask.is_some() {
+                    deep_eval = mask_value + self.challenge_points * deep_eval;
                 }
                 Ok((tree_idx, deep_eval))
             })

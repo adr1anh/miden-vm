@@ -6,14 +6,19 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::{
-    pcs::deep::{DeepParams, read_eval_matrices},
-    transcript::{Channel, TranscriptError, VerifierChannel},
+    pcs::{
+        DeepMaskLocation,
+        deep::{DeepParams, read_eval_matrices},
+        verifier::CommitmentGroup,
+    },
+    transcript::{TranscriptError, VerifierChannel},
 };
 
 /// Opened evaluations grouped by commitment group and matrix.
 ///
 /// `opened[g][m]` is a `RowMajorMatrix<EF>` with one row per evaluation point,
-/// where `g` is the commitment group index and `m` the matrix index within that group.
+/// where `g` is the commitment group index and `m` is the index among source matrices in
+/// that group. The optional DEEP mask has no OOD claims.
 pub type OpenedValues<EF> = Vec<Vec<RowMajorMatrix<EF>>>;
 
 /// Structured view of the DEEP sub-proof.
@@ -45,17 +50,26 @@ where
     /// Reads OOD evaluations, verifies the PoW witness, and samples batching
     /// challenges. Does not verify the DEEP quotient itself; that validation
     /// happens in the DEEP verifier. Commitment widths must match the
-    /// committed rows (including any alignment padding).
+    /// committed rows (including any alignment padding). The caller has validated the mask
+    /// location against the logical commitment layout.
     pub(in crate::pcs) fn read_from_channel<Ch>(
         params: DeepParams,
-        commitments: &[(<Ch as Channel>::Commitment, Vec<usize>)],
+        commitments: &[CommitmentGroup<Ch::Commitment>],
         num_eval_points: usize,
+        mask: Option<DeepMaskLocation>,
         channel: &mut Ch,
     ) -> Result<Self, TranscriptError>
     where
         Ch: VerifierChannel<F = F>,
     {
-        let group_widths: Vec<&[usize]> = commitments.iter().map(|(_, gw)| gw.as_slice()).collect();
+        let mut group_widths: Vec<&[usize]> =
+            commitments.iter().map(|g| g.widths.as_slice()).collect();
+        let mut source_widths;
+        if let Some(location) = mask {
+            source_widths = commitments[location.group].widths.clone();
+            source_widths.remove(location.matrix);
+            group_widths[location.group] = &source_widths;
+        }
         let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, num_eval_points, channel)?;
 
         let pow_witness = channel.grind(params.deep_pow_bits)?;

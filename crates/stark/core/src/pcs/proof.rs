@@ -8,7 +8,11 @@ use crate::{
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        deep::proof::DeepProof, fri::proof::FriProof, params::PcsParams, verifier::CommitmentGroup,
+        DeepMaskLocation,
+        deep::proof::DeepProof,
+        fri::proof::FriProof,
+        params::PcsParams,
+        verifier::{CommitmentGroup, PcsError, aligned_commitments},
     },
     transcript::{TranscriptError, VerifierChannel},
 };
@@ -51,7 +55,7 @@ where
     /// Composes [`DeepProof`], [`FriProof`], and per-query LMCS batch proofs.
     /// Does not verify any claims; validation happens in
     /// [`verify`](crate::VerifierInstance::verify).
-    /// Commitment widths must match the committed rows (including any alignment padding).
+    /// Commitment widths are the logical matrix widths, including the optional mask matrix.
     /// Each commitment carries its tree depth; groups below the query domain are parsed
     /// using folded leaf indices.
     pub(crate) fn read_from_channel<Ch, const N: usize>(
@@ -60,25 +64,26 @@ where
         commitments: &[CommitmentGroup<L::Commitment>],
         domain: &LiftedDomain<L::F>,
         eval_points: [EF; N],
+        mask: Option<DeepMaskLocation>,
         channel: &mut Ch,
-    ) -> Result<Self, TranscriptError>
+    ) -> Result<Self, PcsError>
     where
         L::F: TwoAdicField,
         Ch: VerifierChannel<F = L::F, Commitment = L::Commitment>,
     {
         let log_lde_height = domain.log_lde_height();
-        if commitments.is_empty() {
-            return Err(TranscriptError::NoMoreFields);
-        }
-
-        let deep_commitments: Vec<_> = commitments
-            .iter()
-            .map(|group| (group.root.clone(), group.widths.clone()))
-            .collect();
+        let commitments = aligned_commitments(
+            commitments,
+            lmcs.alignment(),
+            mask,
+            EF::DIMENSION,
+            log_lde_height,
+        )?;
         let deep_proof = DeepProof::read_from_channel::<Ch>(
             params.deep,
-            &deep_commitments,
+            &commitments,
             eval_points.len(),
+            mask,
             channel,
         )?;
 

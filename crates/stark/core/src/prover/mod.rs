@@ -82,6 +82,10 @@ use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 use periodic::PeriodicLde;
+use rand::{
+    CryptoRng,
+    distr::{Distribution, StandardUniform},
+};
 use thiserror::Error;
 use tracing::{instrument, trace_span};
 
@@ -93,9 +97,9 @@ use crate::{
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::TraceOrder,
-    pcs::prover::open_with_channel,
+    pcs::{observe_deep_mask, prover::open_with_channel},
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{StarkOutput, StarkProofData},
+    proof::{StarkOutput, StarkProofData, quotient_mask_location},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
 
@@ -163,7 +167,33 @@ where
     where
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
     {
-        prove(self, challenger)
+        prove(self, challenger, None)
+    }
+
+    /// Prove with an independent random polynomial added to the DEEP composition.
+    ///
+    /// The quotient commitment includes the mask as a second matrix. Supply a privately seeded
+    /// cryptographic RNG and verify with
+    /// [`VerifierInstance::with_deep_mask`](crate::VerifierInstance::with_deep_mask).
+    /// The underlying witness and quotient chunk encodings still expose their ordinary openings.
+    pub fn prove_with_deep_mask(
+        self,
+        challenger: SC::Challenger,
+        rng: &mut impl CryptoRng,
+    ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+    where
+        <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+        StandardUniform: Distribution<F>,
+    {
+        prove(
+            self,
+            challenger,
+            Some(&mut |limbs| {
+                for limb in limbs {
+                    *limb = StandardUniform.sample(rng);
+                }
+            }),
+        )
     }
 
     /// Borrow the STARK configuration.
@@ -233,6 +263,7 @@ where
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
     mut challenger: SC::Challenger,
+    fill_mask_coefficients: Option<&mut dyn FnMut(&mut [F])>,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
     F: TwoAdicField,
@@ -271,8 +302,12 @@ where
         .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
         .collect::<Result<_, _>>()?;
 
-    // Observe the preprocessed commitment first (when present); it is part of
-    // the statement and binds Fiat-Shamir before any other instance data.
+    let mask = fill_mask_coefficients
+        .as_ref()
+        .map(|_| quotient_mask_location(preprocessed.is_some()));
+    observe_deep_mask::<F, _>(&mut challenger, mask);
+
+    // Bind the preprocessed commitment (when present) before observing the statement's inputs.
     if let Some(preprocessed) = preprocessed {
         challenger.observe(preprocessed.commitment());
     }
@@ -552,9 +587,19 @@ where
     debug_assert_eq!(accumulator.len(), max_quotient_height);
 
     // 5. Commit quotient.
-    let quotient_committed =
-        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks")
-            .in_scope(|| quotient::commit_quotient(config, accumulator, &max_eval_domain));
+    let quotient_committed = trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks").in_scope(|| {
+        if let Some(fill) = fill_mask_coefficients {
+            quotient::commit_quotient_with_deep_mask(
+                config,
+                accumulator,
+                &max_eval_domain,
+                &max_lde_domain,
+                fill,
+            )
+        } else {
+            quotient::commit_quotient(config, accumulator, &max_eval_domain)
+        }
+    });
     channel.send_commitment(quotient_committed.root());
 
     // 6. Sample OOD point (outside H and gK)
@@ -579,6 +624,7 @@ where
             &max_lde_domain,
             [z, z_next],
             &trees,
+            mask,
             &mut channel,
         )
     });

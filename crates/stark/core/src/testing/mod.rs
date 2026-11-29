@@ -47,7 +47,7 @@ pub use crate::{
     lmcs::{Lmcs, LmcsTree},
     pcs::{
         deep::interpolate::PointQuotients, fri::fold::FriFold, params::PcsParams,
-        prover::open_with_channel,
+        prover::open_sources_with_channel as open_with_channel,
     },
     prover::quotient::commit_quotient,
 };

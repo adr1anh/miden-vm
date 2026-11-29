@@ -227,6 +227,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
         let used_degrees: BTreeSet<usize> = matrices_groups
             .iter()
             .flat_map(|g| g.iter().map(|m| m.height() >> log_blowup as usize))
+            // Weight folding starts on the full domain even when the mask is its only matrix.
+            .chain(core::iter::once(d))
             .collect();
 
         // Compute factored barycentric weights for each point at each height:
@@ -236,7 +238,6 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
         let inv_points = self.points.map(|point| point.inverse());
         let barycentric_weights: LinearMap<usize, Vec<FieldArray<EF, N>>> =
             debug_span!(target: "miden::vm::prove", "barycentric_weights", d).in_scope(|| {
-                assert_eq!(*used_degrees.last().unwrap(), d);
                 // Initial weights at full domain size
                 let top_weights: Vec<FieldArray<EF, N>> =
                     self.point_quotient[..d].par_iter().map(|invs| *invs - inv_points).collect();
@@ -309,10 +310,7 @@ mod tests {
 
     /// Verify `batch_eval_lifted` matches `interpolate_coset` for various lift factors.
     ///
-    /// This test creates matrices of varying heights and verifies that lifting produces
-    /// the correct evaluation. To satisfy `batch_eval_lifted`'s requirement that at least
-    /// one matrix fills the domain, we include a full-height dummy matrix alongside
-    /// each smaller test matrix.
+    /// The ordinary source can be shorter than the full PCS domain.
     #[test]
     fn batch_eval_matches_interpolate_coset() {
         let rng = &mut SmallRng::seed_from_u64(42);
@@ -355,22 +353,11 @@ mod tests {
             // Our method computes f(zʳ) where r = n / lde_height = 2^log_scaling
             let z_lifted = z.exp_power_of_2(log_scaling);
 
-            // Create a full-height dummy matrix to satisfy batch_eval_lifted's domain requirement
-            // (at least one matrix must fill the domain)
-            let dummy_matrix = RowMajorMatrix::new(vec![Felt::ZERO; n], 1);
-
-            // Our barycentric evaluation using PointQuotients<1>
-            // Include both the dummy (full height) and the test matrix (possibly smaller)
             let quotient =
                 PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z]), &coset_points_br);
-            let result = quotient.batch_eval_lifted(
-                &[vec![&dummy_matrix, &evals_br]],
-                &coset_points_br,
-                log_blowup,
-            );
-            // Skip the 1-column dummy, unwrap FieldArray<EF, 1> → EF
-            let our_evals: Vec<QuadFelt> =
-                result.as_slice()[1..].iter().map(|arr| arr[0]).collect();
+            let result =
+                quotient.batch_eval_lifted(&[vec![&evals_br]], &coset_points_br, log_blowup);
+            let our_evals: Vec<QuadFelt> = result.as_slice().iter().map(|arr| arr[0]).collect();
 
             // Standard interpolation on the lifted coset
             let expected_evals = evals_std.interpolate_coset(lifted_shift, z_lifted);

@@ -61,9 +61,12 @@ use crate::{
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::{ShapeError, TraceOrder},
-    pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
+    pcs::{
+        DeepMaskLocation, observe_deep_mask,
+        verifier::{CommitmentGroup, PcsError, verify_aligned},
+    },
     preprocessed::PreprocessedValidationError,
-    proof::{StarkDigest, StarkProofData},
+    proof::{StarkDigest, StarkProofData, quotient_mask_location},
     transcript::{Channel, TranscriptError, VerifierChannel, VerifierTranscript},
     util::packing::row_to_packed_ext,
 };
@@ -89,6 +92,7 @@ where
     config: &'a SC,
     statement: &'a Statement<F, EF, MA>,
     preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
+    pub(crate) deep_mask: Option<DeepMaskLocation>,
 }
 
 impl<'a, F, EF, MA, SC> VerifierInstance<'a, F, EF, MA, SC>
@@ -117,7 +121,17 @@ where
             config,
             statement,
             preprocessed_commitment,
+            deep_mask: None,
         })
+    }
+
+    /// Expect an additive DEEP mask committed alongside the quotient chunks.
+    /// This selects the layout for both verification and structured proof replay.
+    /// The trace openings and auxiliary scalar messages retain their ordinary semantics.
+    #[must_use]
+    pub fn with_deep_mask(mut self) -> Self {
+        self.deep_mask = Some(quotient_mask_location(self.preprocessed_commitment.is_some()));
+        self
     }
 
     /// Verify a proof against this instance.
@@ -127,6 +141,65 @@ where
         challenger: SC::Challenger,
     ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
         verify(self, proof, challenger)
+    }
+
+    /// Physical groups in PCS order, with logical (unpadded) matrix widths.
+    /// Verification and transcript replay derive their OOD and query layouts from these groups.
+    pub(crate) fn commitment_groups(
+        &self,
+        trace_order: &TraceOrder,
+        proof_ordered_airs: &[&MA::Air],
+        quotient_degree: usize,
+        roots: [<SC::Lmcs as Lmcs>::Commitment; 3],
+    ) -> Vec<CommitmentGroup<<SC::Lmcs as Lmcs>::Commitment>> {
+        let log_blowup = self.config.pcs().log_blowup();
+        let full_log_height = trace_order.max_log_height() + log_blowup;
+        let mut commitments = Vec::with_capacity(4);
+        if let Some(commitment) = self.preprocessed_commitment() {
+            let preprocessed_trace_to_air =
+                trace_order.preprocessed_air_for_trace_index::<F, EF, _>(self.statement.airs());
+            let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
+                .iter()
+                .map(|&air_idx| self.statement.airs()[air_idx as usize].preprocessed_width())
+                .collect();
+            // The preprocessed tree is committed at its own setup-fixed depth, determined by the
+            // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
+            let preprocessed_log_height = preprocessed_trace_to_air
+                .iter()
+                .map(|&air_idx| trace_order.log_heights()[air_idx as usize])
+                .max()
+                .expect("preprocessed group is non-empty when a commitment is present")
+                + log_blowup;
+            commitments.push(CommitmentGroup {
+                root: commitment.clone(),
+                widths: preprocessed_widths,
+                log_height: preprocessed_log_height,
+            });
+        }
+        let [main_commit, aux_commit, quotient_commit] = roots;
+        let main_widths = proof_ordered_airs.iter().map(|air| air.width()).collect();
+        let aux_widths =
+            proof_ordered_airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect();
+        let mut quotient_widths = vec![quotient_degree * EF::DIMENSION];
+        if self.deep_mask.is_some() {
+            quotient_widths.push(EF::DIMENSION);
+        }
+        commitments.push(CommitmentGroup {
+            root: main_commit,
+            widths: main_widths,
+            log_height: full_log_height,
+        });
+        commitments.push(CommitmentGroup {
+            root: aux_commit,
+            widths: aux_widths,
+            log_height: full_log_height,
+        });
+        commitments.push(CommitmentGroup {
+            root: quotient_commit,
+            widths: quotient_widths,
+            log_height: full_log_height,
+        });
+        commitments
     }
 
     /// Borrow the STARK configuration.
@@ -252,8 +325,6 @@ where
 
     // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
     // heights — the same ones the prover used.
-    let preprocessed_trace_to_air =
-        trace_order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
     let air_to_preprocessed_trace =
         trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
 
@@ -270,7 +341,8 @@ where
         .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
         .collect::<Result<_, _>>()?;
 
-    // Observe the preprocessed commitment first (when present); mirrors the
+    observe_deep_mask::<F, _>(&mut challenger, instance.deep_mask);
+    // Observe the preprocessed commitment (when present); mirrors the
     // prover. It is a trusted statement input, not read from the proof.
     if let Some(commitment) = preprocessed_commitment {
         challenger.observe(commitment.clone());
@@ -345,59 +417,15 @@ where
     let h = max_lde_domain.trace_subgroup().generator();
     let z_next = z * h;
 
-    // 7. Widths per commitment group (unpadded data widths).
-    let main_widths: Vec<usize> = proof_ordered_airs.iter().map(|air| air.width()).collect();
-    let aux_widths: Vec<usize> =
-        proof_ordered_airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect();
-    let quotient_widths: Vec<usize> = vec![quotient_degree * EF::DIMENSION];
-
-    // Build commitments with original (unpadded) widths.
-    // The PCS aligned wrapper handles alignment and truncation internally.
-    // The preprocessed group (when present) is first, mirroring the prover; its
-    // widths are in committed preprocessed trace order, while main/aux are in proof order.
-    //
-    // Group indices, in batch order `[preprocessed?, main, aux, quotient]`: the
-    // preprocessed group occupies index 0 only when present, shifting the rest
-    // up by one. The prover builds its `trees` vector in this same order.
+    let commitments = instance.commitment_groups(
+        &trace_order,
+        &proof_ordered_airs,
+        quotient_degree,
+        [main_commit, aux_commit, quotient_commit],
+    );
     let s = preprocessed_commitment.is_some() as usize;
     let (preproc_g, main_g, aux_g, quot_g) =
         (preprocessed_commitment.is_some().then_some(0), s, s + 1, s + 2);
-    let full_log_height = log_max_trace_height + log_blowup;
-    let mut commitments = Vec::with_capacity(4);
-    if let Some(commitment) = preprocessed_commitment {
-        let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
-            .iter()
-            .map(|&air_idx| statement.airs()[air_idx as usize].preprocessed_width())
-            .collect();
-        // The preprocessed tree is committed at its own setup-fixed depth, determined by the
-        // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
-        let preprocessed_log_height = preprocessed_trace_to_air
-            .iter()
-            .map(|&air_idx| trace_order.log_heights()[air_idx as usize])
-            .max()
-            .expect("preprocessed group is non-empty when a commitment is present")
-            + log_blowup;
-        commitments.push(CommitmentGroup {
-            root: commitment.clone(),
-            widths: preprocessed_widths,
-            log_height: preprocessed_log_height,
-        });
-    }
-    commitments.push(CommitmentGroup {
-        root: main_commit,
-        widths: main_widths,
-        log_height: full_log_height,
-    });
-    commitments.push(CommitmentGroup {
-        root: aux_commit,
-        widths: aux_widths,
-        log_height: full_log_height,
-    });
-    commitments.push(CommitmentGroup {
-        root: quotient_commit,
-        widths: quotient_widths,
-        log_height: full_log_height,
-    });
 
     // 8. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
     let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
@@ -406,6 +434,7 @@ where
         &commitments,
         &max_lde_domain,
         [z, z_next],
+        instance.deep_mask,
         &mut channel,
     )?;
 
@@ -508,7 +537,7 @@ where
     }
 
     // 12. Reconstruct Q(z) and check quotient identity Q(z) * Z_{H_max}(z)
-    // Quotient group has a single matrix; row 0 is the evaluation at z.
+    // The chunk matrix is the quotient group's only OOD source. Its first row opens at z.
     let quot_row = opened[quot_g][0].row_slice(0).expect("quotient row 0");
     let quotient_chunks = row_to_packed_ext::<F, EF>(&quot_row)
         .expect("quotient row width should match: PCS verify_aligned validates this upstream");

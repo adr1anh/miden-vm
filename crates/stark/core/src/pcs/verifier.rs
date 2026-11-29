@@ -2,12 +2,8 @@
 //!
 //! Verifies polynomial evaluation claims against commitments.
 //!
-//! Two entry points with the same signature, differing only in alignment handling:
-//!
-//! | Function          | Alignment |
-//! |-------------------|-----------|
-//! | [`verify`]        | caller    |
-//! | [`verify_aligned`]| automatic |
+//! [`verify_aligned`] authenticates independently padded matrix rows and returns
+//! the openings for source columns at their logical widths.
 //!
 //! Callers should use
 //! [`VerifierTranscript::finalize`](crate::transcript::VerifierTranscript::finalize)
@@ -23,6 +19,7 @@ use crate::{
     domain::LiftedDomain,
     lmcs::{Lmcs, tree_indices::TreeIndices},
     pcs::{
+        DeepMaskLocation,
         deep::{
             proof::OpenedValues,
             verifier::{DeepError, DeepOracle},
@@ -48,6 +45,40 @@ pub(crate) struct CommitmentGroup<C> {
     pub log_height: u8,
 }
 
+/// Build the authenticated row layout from logical matrix widths. Check the mask before
+/// alignment, since different logical widths can have the same padded width.
+pub(super) fn aligned_commitments<C: Clone>(
+    commitments: &[CommitmentGroup<C>],
+    alignment: usize,
+    mask: Option<DeepMaskLocation>,
+    mask_width: usize,
+    log_lde_height: u8,
+) -> Result<Vec<CommitmentGroup<C>>, PcsError> {
+    if commitments.is_empty() {
+        return Err(PcsError::NoCommitments);
+    }
+    if let Some(location) = mask {
+        let valid = commitments.get(location.group).is_some_and(|group| {
+            group.log_height == log_lde_height
+                && group.widths.get(location.matrix) == Some(&mask_width)
+        });
+        if !valid {
+            return Err(PcsError::InvalidMaskLocation {
+                group: location.group,
+                matrix: location.matrix,
+            });
+        }
+    }
+    Ok(commitments
+        .iter()
+        .map(|g| CommitmentGroup {
+            root: g.root.clone(),
+            widths: aligned_widths(g.widths.clone(), alignment),
+            log_height: g.log_height,
+        })
+        .collect())
+}
+
 /// Verify polynomial evaluation claims against commitments.
 ///
 /// Commitment widths must match the committed rows (including any alignment padding
@@ -68,13 +99,14 @@ pub(crate) struct CommitmentGroup<C> {
 ///
 /// # Returns
 /// `opened[group][matrix]` as a `RowMajorMatrix<EF>` with `N` rows
-/// (one per evaluation point), using the same widths that were passed in.
-pub(crate) fn verify<F, EF, L, Ch, const N: usize>(
+/// (one per evaluation point), in source order with the mask matrix omitted.
+fn verify<F, EF, L, Ch, const N: usize>(
     params: &PcsParams,
     lmcs: &L,
-    commitments: &[CommitmentGroup<L::Commitment>],
+    commitments: Vec<CommitmentGroup<L::Commitment>>,
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
+    mask: Option<DeepMaskLocation>,
     channel: &mut Ch,
 ) -> Result<OpenedValues<EF>, PcsError>
 where
@@ -85,20 +117,11 @@ where
 {
     const { assert!(N > 0, "at least one evaluation point required") };
 
-    if commitments.is_empty() {
-        return Err(PcsError::NoCommitments);
-    }
-
     let log_lde_height = domain.log_lde_height();
 
     // Construct verifier's DEEP oracle (observes evals, checks PoW, samples α/β)
-    let (deep_oracle, evals) = DeepOracle::<F, EF, L>::new(
-        params.deep,
-        &eval_points,
-        commitments.to_vec(),
-        domain,
-        channel,
-    )?;
+    let (deep_oracle, evals) =
+        DeepOracle::<F, EF, L>::new(params.deep, &eval_points, commitments, domain, mask, channel)?;
 
     // Create FRI oracle (observes commitments + final poly, checks per-round PoW)
     let fri_oracle = FriOracle::new(&params.fri, domain, channel)?;
@@ -121,18 +144,16 @@ where
     Ok(evals)
 }
 
-/// Like [`verify`], but handles LMCS alignment automatically.
-///
-/// Commitment widths should be the original (unpadded) data widths. This function:
-/// 1. Aligns widths to `lmcs.alignment()`
-/// 2. Calls [`verify`] with aligned widths
-/// 3. Truncates returned evals back to original widths
+/// Verify claims with automatic LMCS alignment. The verifier supplies each matrix's
+/// logical width and, for a masked batch, the location of the full-height mask matrix.
+/// Returned evaluations are truncated to the original source widths.
 pub(crate) fn verify_aligned<F, EF, L, Ch, const N: usize>(
     params: &PcsParams,
     lmcs: &L,
     commitments: &[CommitmentGroup<L::Commitment>],
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
+    mask: Option<DeepMaskLocation>,
     channel: &mut Ch,
 ) -> Result<OpenedValues<EF>, PcsError>
 where
@@ -141,27 +162,28 @@ where
     L: Lmcs<F = F>,
     Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
 {
-    let alignment = lmcs.alignment();
-    let aligned_commitments: Vec<_> = commitments
-        .iter()
-        .map(|g| CommitmentGroup {
-            root: g.root.clone(),
-            widths: aligned_widths(g.widths.clone(), alignment),
-            log_height: g.log_height,
-        })
-        .collect();
-
-    let evals = verify(params, lmcs, &aligned_commitments, domain, eval_points, channel)?;
+    let aligned = aligned_commitments(
+        commitments,
+        lmcs.alignment(),
+        mask,
+        EF::DIMENSION,
+        domain.log_lde_height(),
+    )?;
+    let evals = verify(params, lmcs, aligned, domain, eval_points, mask, channel)?;
 
     // Truncate each matrix back to original widths, removing alignment padding.
     let truncated = evals
         .into_iter()
         .zip(commitments)
-        .map(|(group, g)| {
+        .enumerate()
+        .map(|(group_idx, (group, g))| {
+            let source_widths = g.widths.iter().enumerate().filter_map(|(matrix, &width)| {
+                (mask != Some(DeepMaskLocation { group: group_idx, matrix })).then_some(width)
+            });
             group
                 .into_iter()
-                .zip(&g.widths)
-                .map(|(mat, &orig_w)| {
+                .zip(source_widths)
+                .map(|(mat, orig_w)| {
                     HorizontallyTruncated::new(mat, orig_w)
                         .expect("original width must not exceed aligned width")
                         .to_row_major_matrix()
@@ -182,6 +204,10 @@ where
 pub enum PcsError {
     #[error("no commitments provided")]
     NoCommitments,
+    #[error(
+        "mask matrix {matrix} in group {group} must have extension-field width and full LDE height"
+    )]
+    InvalidMaskLocation { group: usize, matrix: usize },
     #[error("DEEP error: {0}")]
     DeepError(#[from] DeepError),
     #[error("FRI error: {0}")]

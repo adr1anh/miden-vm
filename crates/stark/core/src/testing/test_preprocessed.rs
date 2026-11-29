@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use p3_field::{Algebra, Field, PackedValue, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
+use rand::{SeedableRng, rngs::StdRng};
 
 use crate::{
     Preprocessed, PreprocessedValidationError, ProverInstance, ShapeError, VerifierError,
@@ -21,6 +22,7 @@ use crate::{
         ProverStatement, Statement, WindowAccess, log2_strict_u8,
     },
     check_constraints,
+    lmcs::{Lmcs as _, proof::BatchProofView},
     pcs::params::PcsParams,
     proof::{StarkOutput, StarkProof},
     testing::configs::goldilocks_poseidon2::{
@@ -354,6 +356,43 @@ where
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[test]
+fn deep_mask_roundtrip_with_and_without_preprocessing() {
+    let config = test_config();
+    for has_setup in [false, true] {
+        let mut airs = vec![MixedAir::Constant(ConstantAir)];
+        let mut traces = vec![squaring_trace(16)];
+        if has_setup {
+            airs.push(MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))));
+            traces.push(row_index_trace(4));
+        }
+        let ps = prover_statement(airs, traces);
+        let preprocessed = Preprocessed::build(ps.statement(), &config);
+        let setup_root = preprocessed.as_ref().map(Preprocessed::commitment);
+        let prover = ProverInstance::new(&config, ps, preprocessed.as_ref()).unwrap();
+        let mut rng = StdRng::seed_from_u64(1037);
+        let (output, statement) = prover.prove_with_deep_mask(test_challenger(), &mut rng).unwrap();
+
+        let verifier = VerifierInstance::new(&config, &statement, setup_root).unwrap();
+        assert!(verifier.verify(&output.proof, test_challenger()).is_err());
+        let verifier = verifier.with_deep_mask();
+        assert_eq!(verifier.verify(&output.proof, test_challenger()).unwrap(), output.digest);
+        let (parsed, digest) =
+            StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
+        assert_eq!(digest, output.digest);
+
+        let quotient_group = if has_setup { 3 } else { 2 };
+        let pcs = parsed.pcs_proof;
+        let chunk_claims = &pcs.deep_proof.evals[quotient_group];
+        assert_eq!(chunk_claims.len(), 1);
+        assert_eq!(chunk_claims[0].height(), 2);
+        let query = pcs.deep_witnesses[quotient_group].opening(pcs.query_indices[0]).unwrap();
+        assert_eq!(query.num_rows(), 2);
+        assert_eq!(query.row(0).len(), chunk_claims[0].width());
+        assert_eq!(query.row(1).len(), config.lmcs.alignment());
+    }
+}
 
 #[test]
 fn single_air_with_preprocessed() {

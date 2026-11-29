@@ -2,6 +2,8 @@
 
 use alloc::vec;
 
+use crate::transcript::TranscriptData;
+use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_util::reverse_bits_len;
 use proof::DeepProof;
 use prover::DeepPoly;
@@ -10,9 +12,9 @@ use verifier::DeepOracle;
 
 use super::*;
 use crate::{
-    domain::LiftedDomain,
+    domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsTree, tree_indices::TreeIndices},
-    pcs::verifier::CommitmentGroup,
+    pcs::{DeepMaskLocation, verifier::CommitmentGroup},
     testing::{
         canonical_domain,
         configs::goldilocks_poseidon2::{
@@ -63,6 +65,7 @@ fn deep_quotient_end_to_end() {
         &max_domain,
         trace_trees,
         [z1, z2],
+        None,
         &mut prover_channel,
     );
     // Sample domain indices. The LMCS tree is indexed by domain order.
@@ -81,9 +84,15 @@ fn deep_quotient_end_to_end() {
 
     // Step 4: Verifier constructs DeepOracle with same transcript state
     let mut verifier_channel = verifier_channel_with_commitment(&transcript, &commitment);
-    let (deep_oracle, _evals) =
-        DeepOracle::new(params, &[z1, z2], commitments, &max_domain, &mut verifier_channel)
-            .expect("DeepOracle construction should succeed");
+    let (deep_oracle, _evals) = DeepOracle::new(
+        params,
+        &[z1, z2],
+        commitments.clone(),
+        &max_domain,
+        None,
+        &mut verifier_channel,
+    )
+    .expect("DeepOracle construction should succeed");
 
     // Step 5: Verify at multiple query tree indices (proofs are read from transcript)
     let verifier_evals = deep_oracle
@@ -106,13 +115,107 @@ fn deep_quotient_end_to_end() {
     assert_eq!(prover_digest, verifier_digest);
 
     // Re-parse DeepProof (DEEP phase only) from a fresh channel.
-    let reparse_commitments = vec![(commitment, tree.aligned_widths())];
     let mut reparse_channel = verifier_channel_with_commitment(&transcript, &commitment);
     DeepProof::<Felt, QuadFelt>::read_from_channel(
         params,
-        &reparse_commitments,
+        &commitments,
         2, // num_eval_points
+        None,
         &mut reparse_channel,
     )
     .expect("DeepProof re-parse should succeed");
+}
+
+#[test]
+fn masked_deep_matches_the_polynomial_at_every_query() {
+    let z = QuadFelt::new([Felt::TWO, Felt::ONE]);
+    for source_scale in [Felt::ZERO, Felt::ONE] {
+        check_masked_deep([z], source_scale);
+        check_masked_deep([z, z + Felt::ONE], source_scale);
+    }
+}
+
+fn check_masked_deep<const N: usize>(ood_points: [QuadFelt; N], source_scale: Felt) {
+    let lmcs = test_lmcs();
+    let domain: LiftedDomain<Felt> = canonical_domain(3, 2);
+    let xs = domain.lde_coset().points();
+    // R(X) = 3 + u X^(K−1), where (1, u) is the extension basis.
+    let mask_at =
+        |x: Felt| QuadFelt::new([Felt::from_u8(3), x.exp_u64((domain.trace_height() - 1) as u64)]);
+    let mask_values = xs.iter().copied().map(mask_at).collect();
+    let mask_matrix =
+        RowMajorMatrix::new(<QuadFelt as BasedVectorSpace<Felt>>::flatten_to_base(mask_values), 2);
+    let source_matrix =
+        RowMajorMatrix::new_col(xs.iter().map(|x| source_scale * x.square()).collect());
+    // Put R before the source to exercise the locator independently of the STARK layout.
+    let tree = lmcs.build_aligned_tree(vec![mask_matrix, source_matrix]);
+    let root = tree.root();
+    let widths = tree.aligned_widths();
+    assert!(widths[0] > 2, "mask row includes alignment padding");
+    let source_width = widths[1];
+    let groups = vec![CommitmentGroup {
+        root,
+        widths,
+        log_height: domain.log_lde_height(),
+    }];
+    let mask = Some(DeepMaskLocation { group: 0, matrix: 0 });
+    let params = DeepParams { deep_pow_bits: 1 };
+
+    let mut prover = prover_channel_with_commitment(&root);
+    let poly = DeepPoly::from_trees::<BaseLmcs, _, N, _>(
+        params,
+        &domain,
+        &[&tree],
+        ood_points,
+        mask,
+        &mut prover,
+    );
+    let first_mask_limb = prover.clone().finalize().1.fields().len();
+    let query_indices = TreeIndices::new(0..xs.len(), domain.log_lde_height()).unwrap();
+    tree.prove_batch(&lmcs, &query_indices, &mut prover);
+    let (digest, transcript) = prover.finalize();
+
+    let mut reader = verifier_channel_with_commitment(&transcript, &root);
+    let proof =
+        DeepProof::<Felt, QuadFelt>::read_from_channel(params, &groups, N, mask, &mut reader)
+            .unwrap();
+    assert_eq!(proof.evals[0].len(), 1, "only the source matrix has OOD claims");
+    for (j, &z) in ood_points.iter().enumerate() {
+        let source_claims = &proof.evals[0][0].values[j * source_width..(j + 1) * source_width];
+        assert_eq!(source_claims[0], z.square() * source_scale);
+        assert!(source_claims[1..].iter().all(|&v| v == QuadFelt::ZERO));
+    }
+
+    let mut verifier = verifier_channel_with_commitment(&transcript, &root);
+    let (oracle, _) =
+        DeepOracle::new(params, &ood_points, groups.clone(), &domain, mask, &mut verifier).unwrap();
+    let authenticated = oracle.open_batch(&lmcs, &query_indices, &mut verifier).unwrap();
+    assert_eq!(digest, verifier.finalize().unwrap());
+
+    // The source f(X) = scale·X² occupies the first column of a padded row,
+    // so its column weight is α^(width−1) and its divided difference is scale·(z + x).
+    let source_weight = proof.challenge_columns.exp_u64((source_width - 1) as u64) * source_scale;
+    for (i, &x) in xs.iter().enumerate() {
+        let mut expected = mask_at(x);
+        for (j, &z) in ood_points.iter().enumerate() {
+            expected += proof.challenge_points.exp_u64(j as u64 + 1) * source_weight * (z + x);
+        }
+        assert_eq!(
+            poly.deep_evals[reverse_bits_len(i, domain.log_lde_height() as usize)],
+            expected
+        );
+        assert_eq!(authenticated[&i], expected);
+    }
+
+    let (mut fields, commitments) = transcript.into_parts();
+    assert_eq!(fields[first_mask_limb], Felt::from_u8(3));
+    fields[first_mask_limb] += Felt::ONE;
+    let tampered = TranscriptData::new(fields, commitments);
+    let mut verifier = verifier_channel_with_commitment(&tampered, &root);
+    let (oracle, _) =
+        DeepOracle::new(params, &ood_points, groups, &domain, mask, &mut verifier).unwrap();
+    assert!(matches!(
+        oracle.open_batch(&lmcs, &query_indices, &mut verifier),
+        Err(verifier::DeepError::LmcsError { tree: 0, .. })
+    ));
 }

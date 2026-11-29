@@ -14,7 +14,7 @@
 
 extern crate alloc;
 
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 use p3_challenger::{CanFinalizeDigest, CanObserve};
 use p3_field::{ExtensionField, Field, TwoAdicField};
@@ -25,18 +25,26 @@ use serde::{Deserialize, Serialize};
 pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptError};
 use crate::{
     StarkConfig,
-    air::{BaseAir, LiftedAir, MultiAir},
+    air::{LiftedAir, MultiAir},
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::TraceOrder,
-    pcs::{proof::PcsProof, verifier::CommitmentGroup},
+    pcs::{DeepMaskLocation, PcsError, observe_deep_mask, proof::PcsProof},
     transcript::{Channel, VerifierChannel, VerifierTranscript},
-    util::align::aligned_len,
     verifier::{VerifierError, VerifierInstance},
 };
 
 /// Commitment type alias for convenience.
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
+
+/// The STARK opens groups [preprocessed?, main, aux, quotient]. The quotient
+/// tree commits the chunk matrix first and the DEEP mask second.
+pub(crate) fn quotient_mask_location(has_preprocessed: bool) -> DeepMaskLocation {
+    DeepMaskLocation {
+        group: usize::from(has_preprocessed) + 2,
+        matrix: 1,
+    }
+}
 
 /// STARK proof: per-AIR log trace heights (instance order) plus the raw
 /// transcript data.
@@ -204,8 +212,8 @@ where
     ///
     /// Mirrors the transcript-facing steps of
     /// [`VerifierInstance::verify`](crate::VerifierInstance::verify):
-    /// 0. Reconstruct and validate AIR ordering from the proof heights, observe the optional
-    ///    preprocessed commitment, then absorb statement-owned inputs and trace-shape data.
+    /// 0. Reconstruct and validate AIR ordering from the proof heights, bind the mask location when
+    ///    present, then observe the optional setup, statement inputs, and trace shape.
     /// 1. Receive the main trace commitment.
     /// 2. Sample randomness for auxiliary traces.
     /// 3. Receive the auxiliary trace commitment.
@@ -240,12 +248,6 @@ where
             data.log_trace_heights.clone(),
         )?;
 
-        let preprocessed_trace_to_air = if preprocessed_commitment.is_some() {
-            trace_order.preprocessed_air_for_trace_index::<L::F, EF, _>(statement.airs())
-        } else {
-            Vec::new()
-        };
-
         let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
         let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
 
@@ -253,6 +255,7 @@ where
         let log_max_trace_height = trace_order.max_log_height();
         let max_lde_domain = LiftedDomain::<L::F>::try_canonical(log_max_trace_height, log_blowup)?;
 
+        observe_deep_mask::<L::F, _>(&mut challenger, instance.deep_mask);
         // The preprocessed commitment is a trusted statement input and must be bound
         // before the rest of the instance data, matching the prover/verifier transcript.
         if let Some(commitment) = preprocessed_commitment {
@@ -265,8 +268,6 @@ where
         trace_order.observe_shape::<L::F, _>(&mut challenger);
 
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
-
-        let alignment = config.lmcs().alignment();
 
         // Infer quotient degree from symbolic AIR analysis (max across all AIRs)
         let max_log_quotient_degree = proof_ordered_airs
@@ -322,58 +323,12 @@ where
         let h = max_lde_domain.trace_subgroup().generator();
         let z_next = z * h;
 
-        // 8. Build commitment groups for PCS.
-        //
-        // The structured parser consumes the transcript directly, so widths here are
-        // the aligned widths stored in LMCS committed matrices. Each group also carries its tree
-        // depth for virtually lifted preprocessed traces.
-        let main_widths: Vec<usize> = proof_ordered_airs
-            .iter()
-            .map(|air| aligned_len(air.width(), alignment))
-            .collect();
-        let quotient_width = aligned_len(quotient_degree * EF::DIMENSION, alignment);
-
-        let aux_widths: Vec<usize> = proof_ordered_airs
-            .iter()
-            .map(|air| aligned_len(air.aux_width() * EF::DIMENSION, alignment))
-            .collect();
-
-        let full_log_height = log_max_trace_height + log_blowup;
-        let mut commitments = Vec::with_capacity(4);
-        if let Some(commitment) = preprocessed_commitment {
-            let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
-                .iter()
-                .map(|&air_idx| {
-                    aligned_len(statement.airs()[air_idx as usize].preprocessed_width(), alignment)
-                })
-                .collect();
-            let preprocessed_log_height = preprocessed_trace_to_air
-                .iter()
-                .map(|&air_idx| trace_order.log_heights()[air_idx as usize])
-                .max()
-                .expect("preprocessed commitment implies at least one preprocessed AIR")
-                + log_blowup;
-            commitments.push(CommitmentGroup {
-                root: commitment.clone(),
-                widths: preprocessed_widths,
-                log_height: preprocessed_log_height,
-            });
-        }
-        commitments.push(CommitmentGroup {
-            root: main_commit.clone(),
-            widths: main_widths,
-            log_height: full_log_height,
-        });
-        commitments.push(CommitmentGroup {
-            root: aux_commit.clone(),
-            widths: aux_widths,
-            log_height: full_log_height,
-        });
-        commitments.push(CommitmentGroup {
-            root: quotient_commit.clone(),
-            widths: vec![quotient_width],
-            log_height: full_log_height,
-        });
+        let commitments = instance.commitment_groups(
+            &trace_order,
+            &proof_ordered_airs,
+            quotient_degree,
+            [main_commit.clone(), aux_commit.clone(), quotient_commit.clone()],
+        );
 
         // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
@@ -382,8 +337,13 @@ where
             &commitments,
             &max_lde_domain,
             [z, z_next],
+            instance.deep_mask,
             &mut channel,
-        )?;
+        )
+        .map_err(|error| match error {
+            PcsError::TranscriptError(source) => VerifierError::Transcript(source),
+            other => VerifierError::Pcs(other),
+        })?;
 
         // 10. Finalize transcript and extract digest
         let digest = channel.finalize()?;
