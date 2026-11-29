@@ -68,6 +68,8 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+pub(crate) mod blinded;
 pub(crate) mod commit;
 pub(crate) mod constraints;
 pub(crate) mod periodic;
@@ -546,6 +548,7 @@ where
                     preproc_on_gj.as_ref(),
                     &aux_on_gj,
                     &this_quotient_eval_domain,
+                    &this_quotient_eval_domain.selectors(),
                     alpha,
                     &randomness[..air.num_randomness()],
                     &air_inputs[trace_order.instance_indices()[i] as usize],

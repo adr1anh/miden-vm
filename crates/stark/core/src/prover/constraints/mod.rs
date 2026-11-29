@@ -25,6 +25,7 @@ use crate::{
     air::{LiftedAir, RowWindow, symbolic::ConstraintLayout},
     domain::{Coset, EvaluationDomain},
     prover::periodic::PeriodicLde,
+    selectors::Selectors,
 };
 
 /// Row-blocks (`i_start = r * packing_width`) processed per rayon task.
@@ -40,9 +41,9 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 /// per-AIR quotient evaluations (constraint numerator divided by `Z_{H_j}`)
 /// into `output`.
 ///
-/// `coset` is the AIR's native quotient evaluation coset `gJ_j` of size `n_j * D_j`,
-/// where `n_j` is the AIR's trace height and `D_j = 2^log_quotient_degree` is its
-/// per-AIR constraint-degree bound. For each point on `gJ_j` we evaluate every
+/// `eval_domain` is the AIR's native quotient evaluation coset `gJ_j` of size
+/// `n_j * D_j`, where `n_j` is the native row count and `D_j` the sampling factor
+/// (doubled for blinded quotients). For each point on `gJ_j` we evaluate every
 /// constraint, fold with powers of `alpha`, multiply by the precomputed `1 / Z_H`
 /// value, and write the result:
 ///
@@ -60,7 +61,8 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 ///
 /// Trace views must be [`BitReversedMatrixView`] over dense row-major storage (as
 /// returned by [`crate::prover::commit::Committed::evals_on_quotient_domain`]), in
-/// natural order on `gJ_j`.
+/// natural order on `gJ_j`. Under physical repetition the preprocessed view and
+/// `selectors` cover the original, shorter grid. They cycle at their own heights.
 ///
 /// Uses SIMD-packed parallel iteration via rayon for optimal performance:
 /// - Processes `WIDTH` points simultaneously using packed field types
@@ -87,6 +89,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     preprocessed_on_gj: Option<&BitReversedMatrixView<RowMajorMatrixView<'_, F>>>,
     aux_on_gj: &BitReversedMatrixView<RowMajorMatrixView<'_, F>>,
     eval_domain: &EvaluationDomain<F>,
+    selectors: &Selectors<Vec<F>>,
     alpha: EF,
     randomness: &[EF],
     public_values: &[F],
@@ -116,16 +119,6 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     assert_eq!(inv_z_h.len(), quotient_degree, "inv_z_h length must equal D_j");
     // Bitmask for `i % inv_z_h.len()`; len is `2^log_blowup` by construction.
     let inv_z_h_mask: usize = inv_z_h.len() - 1;
-
-    // Precompute selectors over the quotient evaluation coset.
-    let mut sels = eval_domain.selectors();
-    if gj_height < width {
-        // Packed arithmetic is lane-wise. Pad the unused selector lanes; trace and periodic
-        // readers wrap around the domain, and only the real output lanes are written below.
-        sels.is_first_row.resize(width, F::ZERO);
-        sels.is_last_row.resize(width, F::ZERO);
-        sels.is_transition.resize(width, F::ZERO);
-    }
 
     // ─── Decompose alpha powers by constraint layout ───
     let aux_ef_width = air.aux_width();
@@ -176,7 +169,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let i_start = r * width;
 
             // Extract packed selectors from precomputed vectors
-            let selectors = sels.packed_at::<P<F>>(i_start);
+            let selectors = selectors.packed_at::<P<F>>(i_start);
 
             // Get main trace as packed row pair (stays in base field)
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(

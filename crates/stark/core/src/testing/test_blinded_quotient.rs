@@ -1,0 +1,346 @@
+//! Compare the packed blinded quotient with a direct polynomial oracle, then check the
+//! quotient equation using authenticated main, setup, aux, and chunk openings.
+
+use alloc::{borrow::Cow, vec, vec::Vec};
+
+use p3_challenger::CanObserve;
+use p3_dft::TwoAdicSubgroupDft;
+use p3_field::{Algebra, Field, HornerIter, PrimeCharacteristicRing};
+use p3_matrix::{Matrix, dense::RowMajorMatrix};
+
+use super::{
+    configs::goldilocks_poseidon2::{
+        Felt, Lmcs as TestLmcs, QuadFelt, test_challenger, test_config,
+    },
+    test_witness_blinding::ORIGINAL,
+};
+use crate::{
+    air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, WindowAccess, log2_strict_u8},
+    blinding::BlindingPlan,
+    domain::{Coset, TwoAdicSubgroup},
+    lmcs::{Lmcs, LmcsTree},
+    order::TraceOrder,
+    pcs::{
+        DeepMaskLocation, observe_deep_mask,
+        params::PcsParams,
+        prover::open_with_channel,
+        verifier::{CommitmentGroup, verify_aligned},
+    },
+    prover::{
+        blinded::BlindedQuotientEvaluator,
+        commit::{Committed, blinded_trace_lde},
+        quotient::blinded::commit_blinded_quotient,
+    },
+    transcript::{ProverTranscript, VerifierTranscript},
+    util::packing::row_to_packed_ext,
+};
+
+/// Each AIR has one public column p, one main column equal to p on the trace, and one
+/// constant auxiliary column. The window constraints below vanish on every original trace.
+struct QuotientAir {
+    instance: usize,
+    power: u64,
+}
+
+impl QuotientAir {
+    fn public_column<F: Field>(&self, t: F) -> F {
+        t.square() + F::from_usize(self.instance + 1)
+    }
+
+    fn aux_value(&self) -> QuadFelt {
+        QuadFelt::new([Felt::from_usize(self.instance + 2), Felt::ONE])
+    }
+
+    // Distinct degree-three masks for the main column (limb 0) and two aux limbs (1, 2).
+    fn mask_coefficient(&self, k: usize, limb: usize) -> Felt {
+        Felt::from_usize(1 + 12 * self.instance + 4 * limb + k)
+    }
+
+    fn mask(&self, y: QuadFelt, limb: usize) -> QuadFelt {
+        (0..4).map(|k| QuadFelt::from(self.mask_coefficient(k, limb))).horner(y)
+    }
+
+    /// Scalar counterpart of eval(), evaluated directly in the extension field.
+    /// t is the original AIR coordinate and v = t^N - 1.
+    fn folded(
+        &self,
+        t: QuadFelt,
+        local_diff: QuadFelt,
+        next_diff: QuadFelt,
+        aux_diff: QuadFelt,
+        alpha: QuadFelt,
+    ) -> QuadFelt {
+        let n = ORIGINAL[self.instance];
+        let last = TwoAdicSubgroup::<Felt>::new(log2_strict_u8(n)).generator_inverse();
+        let v = t.exp_u64(n as u64) - QuadFelt::ONE;
+        let constraints = [
+            (t - last) * next_diff.exp_u64(self.power),
+            v / (t - QuadFelt::ONE) * local_diff,
+            t.exp_u64((n / 2) as u64) * local_diff, // periodic column [1, -1]
+            v / (t - last) * aux_diff,
+        ];
+        constraints.into_iter().fold(QuadFelt::ZERO, |acc, c| acc * alpha + c)
+    }
+
+    fn quotient_at(&self, y: QuadFelt, m: usize, alpha: QuadFelt) -> QuadFelt {
+        let rows = m * ORIGINAL[self.instance];
+        let omega = TwoAdicSubgroup::<Felt>::new(log2_strict_u8(rows)).generator();
+        let v = y.exp_u64(rows as u64) - QuadFelt::ONE;
+        let basis = QuadFelt::new([Felt::ZERO, Felt::ONE]);
+        self.folded(
+            y.exp_u64(m as u64),
+            v * self.mask(y, 0),
+            v * self.mask(y * omega, 0),
+            v * (self.mask(y, 1) + basis * self.mask(y, 2)),
+            alpha,
+        ) / v
+    }
+}
+
+impl BaseAir<Felt> for QuotientAir {
+    fn width(&self) -> usize {
+        1
+    }
+    fn preprocessed_width(&self) -> usize {
+        1
+    }
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
+        let h = TwoAdicSubgroup::<Felt>::new(log2_strict_u8(ORIGINAL[self.instance]));
+        Some(RowMajorMatrix::new_col(
+            h.points().into_iter().map(|t| self.public_column(t)).collect(),
+        ))
+    }
+    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
+        Cow::Owned(vec![vec![Felt::ONE, Felt::NEG_ONE]])
+    }
+}
+
+impl LiftedAir<Felt, QuadFelt> for QuotientAir {
+    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn log_preprocessed_height(&self) -> Option<u8> {
+        Some(log2_strict_u8(ORIGINAL[self.instance]))
+    }
+
+    fn num_randomness(&self) -> usize {
+        0
+    }
+    fn aux_width(&self) -> usize {
+        1
+    }
+    fn num_aux_values(&self) -> usize {
+        1
+    }
+    fn build_aux_trace(
+        &self,
+        main: &RowMajorMatrix<Felt>,
+        _: &[Felt],
+        _: &[Felt],
+        _: &[QuadFelt],
+    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+        (
+            RowMajorMatrix::new_col(vec![self.aux_value(); main.height()]),
+            vec![self.aux_value()],
+        )
+    }
+
+    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
+        let main = builder.main();
+        let public = builder.preprocessed();
+        let local: AB::Expr = main.current_slice()[0].into();
+        let next: AB::Expr = main.next_slice()[0].into();
+        let public_local: AB::Expr = public.current_slice()[0].into();
+        let public_next: AB::Expr = public.next_slice()[0].into();
+        let local_diff = local - public_local;
+        let next_diff = next - public_next;
+        let periodic: AB::Expr = builder.periodic_values()[0].into();
+        let aux: AB::ExprEF = builder.permutation().current_slice()[0].into();
+        let expected: AB::ExprEF = builder.permutation_values()[0].clone().into();
+        builder.when_transition().assert_zero(next_diff.exp_u64(self.power));
+        builder.when_first_row().assert_zero(local_diff.clone());
+        builder.assert_zero(periodic * local_diff);
+        builder.when_last_row().assert_eq_ext(aux, expected);
+    }
+}
+
+#[test]
+fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings() {
+    let mut config = test_config();
+    config.pcs = PcsParams::new(3, 1, 2, 1, 1, 5, 1).unwrap();
+    let powers = [2, 9, 3, 2];
+    let airs = core::array::from_fn::<_, 4, _>(|i| QuotientAir { instance: i, power: powers[i] });
+    let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &ORIGINAL).unwrap();
+    let plan = BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 2, &config.pcs).unwrap();
+    assert_eq!(order.instance_indices(), &[1, 2, 0, 3]);
+    assert_eq!(plan.commitment_order, [2, 0, 1, 3]);
+    assert_eq!(plan.quotient_bound, 575);
+
+    let setup_rows = airs.each_ref().map(|air| air.preprocessed_trace().unwrap());
+    let setup_ldes = order
+        .instance_indices()
+        .iter()
+        .map(|&i| {
+            let i = usize::from(i);
+            let shift = plan.pcs_max.lde_shift().exp_u64((64 / ORIGINAL[i]) as u64);
+            config.dft.coset_lde_batch(setup_rows[i].clone(), 4, shift)
+        })
+        .collect();
+    let setup: Committed<_, _, TestLmcs> =
+        Committed::new(config.lmcs.build_aligned_tree(setup_ldes));
+    let [main, aux] = [false, true].map(|auxiliary| {
+        let ldes = plan
+            .commitment_order
+            .iter()
+            .map(|&i| {
+                let rows = if auxiliary {
+                    airs[i].build_aux_trace(&setup_rows[i], &[], &[], &[]).0.flatten_to_base()
+                } else {
+                    setup_rows[i].clone()
+                };
+                let width = rows.width();
+                blinded_trace_lde(&config.dft, rows, &plan.airs[i], &mut |limbs| {
+                    for (j, slot) in limbs.iter_mut().enumerate() {
+                        *slot =
+                            airs[i].mask_coefficient(j / width, usize::from(auxiliary) + j % width);
+                    }
+                })
+                .unwrap()
+            })
+            .collect();
+        Committed::<_, _, TestLmcs>::new(config.lmcs.build_aligned_tree(ldes))
+    });
+
+    let setup_indices = order.preprocessed_trace_index_for_air::<Felt, QuadFelt, _>(&airs);
+    let aux_values = airs.each_ref().map(|air| vec![air.aux_value()]);
+    let alpha = QuadFelt::new([Felt::TWO, Felt::ONE]);
+    let beta = QuadFelt::new([Felt::ONE, Felt::TWO]);
+    let evaluator = BlindedQuotientEvaluator {
+        plan: &plan,
+        airs: &airs,
+        main: &main,
+        aux: &aux,
+        preprocessed: Some((&setup, &setup_indices)),
+        public_values: &[],
+        randomness: &[],
+        aux_values: &aux_values,
+        alpha,
+    };
+    for (j, &i) in plan.commitment_order.iter().enumerate() {
+        let entry = &plan.airs[i];
+        let values = evaluator.native_evals(j);
+        let log_size = log2_strict_u8(2 * entry.repeated_height()) + entry.log_quotient_degree();
+        let points = TwoAdicSubgroup::<Felt>::new(log_size).points();
+        assert_eq!(values.len(), points.len());
+        for (&value, point) in values.iter().zip(points) {
+            let y = point * entry.pcs_domain().lde_shift();
+            assert_eq!(value, airs[i].quotient_at(y.into(), entry.physical_lift(), alpha));
+        }
+    }
+
+    let aggregate = evaluator.aggregate(&config.dft, beta);
+    let grid = plan.aggregate_grid();
+    assert_eq!(aggregate.len(), grid.size());
+    for (&value, x) in aggregate.iter().zip(grid.points()) {
+        let expected = plan.commitment_order.iter().fold(QuadFelt::ZERO, |sum, &i| {
+            let entry = &plan.airs[i];
+            let y = x.exp_u64((64 / entry.repeated_height()) as u64);
+            sum * beta + airs[i].quotient_at(y.into(), entry.physical_lift(), alpha)
+        });
+        assert_eq!(value, expected);
+    }
+    // The degree-nine constraint contributes degree 287 natively and degree 574 after lifting.
+    let coeffs = config.dft.coset_idft_algebra(aggregate.clone(), grid.shift());
+    assert_eq!(coeffs.iter().rposition(|c| !c.is_zero()), Some(574));
+    let mut draws = 0;
+    let quotient = commit_blinded_quotient(&config, aggregate, &plan, &mut |limbs| {
+        for slot in limbs {
+            draws += 1;
+            *slot = Felt::from_usize(draws);
+        }
+    })
+    .unwrap();
+    // Seven independent chunk masks and one full 128-coefficient DEEP mask (two limbs each).
+    assert_eq!(draws, 2 * (7 * 4 + 128));
+    assert_eq!(quotient.tree().widths(), [16, 2]);
+    let mask_evals = quotient.evals_on_quotient_domain(1, &grid);
+    for row in [0, 731] {
+        let x = grid.point_at(row as u64);
+        for limb in 0..2 {
+            let expected: Felt =
+                (0..128).map(|k| Felt::from_usize(2 * (7 * 4 + k) + limb + 1)).horner(x);
+            assert_eq!(mask_evals.get(row, limb).unwrap(), expected);
+        }
+    }
+
+    let trees = [setup.tree(), main.tree(), aux.tree(), quotient.tree()];
+    let groups = trees.map(|tree| CommitmentGroup {
+        root: tree.root(),
+        widths: tree.widths(),
+        log_height: log2_strict_u8(tree.height()),
+    });
+    let mask = Some(DeepMaskLocation { group: 3, matrix: 1 });
+    let mut challenger = test_challenger();
+    observe_deep_mask::<Felt, _>(&mut challenger, mask);
+    for group in &groups {
+        challenger.observe(group.root);
+    }
+    let mut prover = ProverTranscript::new(challenger.clone());
+    let z: QuadFelt = plan.pcs_max.sample_ood_point(&mut prover);
+    let omega_l = TwoAdicSubgroup::<Felt>::new(6).generator();
+    let points = [z, z * omega_l];
+    open_with_channel::<Felt, QuadFelt, TestLmcs, _, _, 2>(
+        &config.pcs,
+        &config.lmcs,
+        &plan.pcs_max,
+        points,
+        &trees,
+        mask,
+        &mut prover,
+    );
+    let (digest, transcript) = prover.finalize();
+    let mut verifier = VerifierTranscript::from_data(challenger, &transcript);
+    assert_eq!(z, plan.pcs_max.sample_ood_point::<QuadFelt>(&mut verifier));
+    let opened = verify_aligned::<Felt, QuadFelt, TestLmcs, _, 2>(
+        &config.pcs,
+        &config.lmcs,
+        &groups,
+        &plan.pcs_max,
+        points,
+        mask,
+        &mut verifier,
+    )
+    .unwrap();
+    assert_eq!(digest, verifier.finalize().unwrap());
+
+    let mut folded = QuadFelt::ZERO;
+    for (j, &i) in plan.commitment_order.iter().enumerate() {
+        let public = &opened[0][setup_indices[i].unwrap()];
+        let main = &opened[1][j];
+        let aux = &opened[2][j];
+        for (row, &point) in points.iter().enumerate() {
+            let y = point.exp_u64((64 / plan.airs[i].repeated_height()) as u64);
+            let t = point.exp_u64((64 / ORIGINAL[i]) as u64);
+            let v = point.exp_u64(64) - QuadFelt::ONE;
+            let p = airs[i].public_column(t);
+            assert_eq!(public.get(row, 0).unwrap(), p);
+            assert_eq!(main.get(row, 0).unwrap(), p + v * airs[i].mask(y, 0));
+            for (limb, constant) in [Felt::from_usize(i + 2), Felt::ONE].into_iter().enumerate() {
+                assert_eq!(
+                    aux.get(row, limb).unwrap(),
+                    QuadFelt::from(constant) + v * airs[i].mask(y, limb + 1)
+                );
+            }
+        }
+        let aux_local = row_to_packed_ext::<Felt, QuadFelt>(&aux.row_slice(0).unwrap()).unwrap()[0];
+        let t = z.exp_u64((64 / ORIGINAL[i]) as u64);
+        let local_diff = main.get(0, 0).unwrap() - public.get(0, 0).unwrap();
+        let next_diff = main.get(1, 0).unwrap() - public.get(1, 0).unwrap();
+        folded = folded * beta
+            + airs[i].folded(t, local_diff, next_diff, aux_local - airs[i].aux_value(), alpha);
+    }
+    assert_eq!(opened[3].len(), 1);
+    let chunks = row_to_packed_ext::<Felt, QuadFelt>(&opened[3][0].row_slice(0).unwrap()).unwrap();
+    let q = plan.reconstruction.reconstruct_quotient(z, &chunks);
+    assert_eq!(q, coeffs.iter().copied().horner(z));
+    assert_eq!(folded, (z.exp_u64(64) - QuadFelt::ONE) * q);
+}

@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use p3_field::{PackedField, TwoAdicField};
+use p3_field::{PackedValue, TwoAdicField};
 
 /// Selector values for constraint evaluation.
 ///
@@ -27,18 +27,27 @@ pub struct Selectors<T> {
 }
 
 impl<F: TwoAdicField> Selectors<Vec<F>> {
-    /// Get packed selectors for indices `i..i + P::WIDTH`.
-    ///
-    /// Returns selector values for consecutive coset points in natural order.
+    /// Read consecutive lanes in natural coset order, cycling over the original selector
+    /// domain when the witness grid is physically repeated.
     #[inline]
     pub fn packed_at<P>(&self, i: usize) -> Selectors<P>
     where
-        P: PackedField<Scalar = F>,
+        P: PackedValue<Value = F>,
     {
+        let period = self.is_first_row.len();
+        debug_assert!(period.is_power_of_two());
+        let start = i & (period - 1);
+        let pack = |values: &[F]| {
+            if start + P::WIDTH <= period {
+                *P::from_slice(&values[start..start + P::WIDTH])
+            } else {
+                P::from_fn(|lane| values[(start + lane) & (period - 1)])
+            }
+        };
         Selectors {
-            is_first_row: *P::from_slice(&self.is_first_row[i..i + P::WIDTH]),
-            is_last_row: *P::from_slice(&self.is_last_row[i..i + P::WIDTH]),
-            is_transition: *P::from_slice(&self.is_transition[i..i + P::WIDTH]),
+            is_first_row: pack(&self.is_first_row),
+            is_last_row: pack(&self.is_last_row),
+            is_transition: pack(&self.is_transition),
         }
     }
 }
@@ -90,5 +99,27 @@ mod tests {
         assert_eq!(sels.is_first_row.len(), coset_size);
         assert_eq!(sels.is_last_row.len(), coset_size);
         assert_eq!(sels.is_transition.len(), coset_size);
+    }
+
+    #[test]
+    fn packed_selectors_cycle_inside_and_across_packs() {
+        let original = canonical_domain::<Felt>(1, 1).evaluation_domain(1);
+        let selectors = original.selectors();
+        // Explicit lane counts exercise both paths even on scalar-only builds.
+        for start in [0, 3, 4, 8, 11] {
+            let wide = selectors.packed_at::<[Felt; 8]>(start);
+            let narrow = selectors.packed_at::<[Felt; 2]>(start);
+            let row = |lane| (start + lane) % original.size();
+            assert_eq!(wide.is_first_row, core::array::from_fn(|k| selectors.is_first_row[row(k)]));
+            assert_eq!(wide.is_last_row, core::array::from_fn(|k| selectors.is_last_row[row(k)]));
+            assert_eq!(
+                wide.is_transition,
+                core::array::from_fn(|k| selectors.is_transition[row(k)])
+            );
+            assert_eq!(
+                narrow.is_transition,
+                core::array::from_fn(|k| selectors.is_transition[row(k)])
+            );
+        }
     }
 }

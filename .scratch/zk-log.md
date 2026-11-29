@@ -26,10 +26,23 @@ For each later step, append the decision or change, the revision and affected pa
 - Checked the four-AIR fixture's lift arithmetic, domain sizes, and both orderings. Inspected the PCS fixture and the verified-openings return type. The planned test will compare each opening with an independently evaluated polynomial.
 - Only the planning notes changed in this step. The encoder, planner, and Rust checks are pending.
 
+## 2026-11-29 — Second quotient patch planned
+
+- Used the [first-stage handoff](zk-plan.md#first-patch-after-deep-masking) to write the [quotient-stage interfaces, implementation sequence, and acceptance cases](zk-quotient-plan.md). Confirmed that the packed matrix reader wraps by its own height, while the current selector reader needs cyclic handling for shorter original grids. The existing two-matrix DEEP commitment can accept the new chunk encoding through a shared commitment helper.
+- Checked the mixed-height fixture's high-degree contribution independently with Python over `F_12289`, using a nonconstant public quadratic and a witness mask of degree three. All 1024 shifted samples matched the explicit quotient. A coset IFFT recovered degree 574 and a 63-coefficient tail above the 512-coefficient reconstruction capacity. Direct values agreed at five additional points. This calculation covered the degree-nine AIR contribution over the base field. The multi-AIR Rust and extension-field PCS checks are planned.
+- Only scratch notes were edited for this planning step.
+
 ## 2026-11-29 — First witness-blinding patch implemented
 
 - Implemented the isolated prototype on base `96356318f`. The [planner](../crates/lifted-stark/src/blinding.rs) takes an explicit `log_h`, computes the least admissible power-of-two physical lift under the agreed degree envelope, and derives each native PCS coset from the global capacity. It keeps original AIR indices and orders commitments by repeated height.
 - The [encoder](../crates/lifted-stark/src/prover/commit.rs) interpolates the original rows, spaces their coefficients by the physical lift, adds the vanishing-polynomial mask, and runs a full native coset FFT. Each private base-field column consumes exactly `h` sampled coefficients. The same helper handles the limbs of flattened extension-field auxiliary columns.
 - The [four-AIR test](../crates/lifted-stark/src/testing/test_witness_blinding.rs) checks the native LDE against direct polynomial evaluation, recovers the original values on every repeated trace row, and verifies each main and auxiliary opening at both global points. It includes two AIRs with the same repeated height and different physical lifts, and one AIR with excess `Δ=M`.
 - All 140 crate library tests passed with default features and all 140 passed with `--no-default-features`. All-target, all-feature Clippy passed with warnings denied. The pinned nightly formatting check and `git diff --check` passed.
-- The planner and encoder are gated by `cfg(test)`. The next step connects the blinded witness degree and coordinates to quotient sampling and reconstruction. The privacy budget and physical-lift soundness remain protocol-level questions.
+- The planner and encoder are gated by `cfg(test)`. The [next step](zk-quotient-plan.md) connects the blinded witness degree and coordinates to quotient sampling and reconstruction. The privacy budget and physical-lift soundness remain protocol-level questions.
+
+## 2026-11-29 — Second quotient patch implemented
+
+- Built the test-only [quotient evaluator](../crates/lifted-stark/src/prover/blinded.rs) on the witness prototype at `1256e6b67`. The planner derives the aggregate sampling grid, the reconstruction domain, and the exclusive degree bound. Private inputs rotate on the repeated grid. Setup columns and original selectors cycle on their own grids.
+- The [chunk commitment](../crates/lifted-stark/src/prover/quotient/blinded.rs) interpolates the aggregate, checks its degree, corrects the high coefficients, and draws independent masks for the first `D−1` chunks. The last chunk enforces the reconstruction identity. The shared DEEP commitment helper adds a fresh mask at capacity `2L`.
+- The [four-AIR test](../crates/lifted-stark/src/testing/test_blinded_quotient.rs) matched a direct scalar oracle at every native point and all 1024 aggregate points. The highest nonzero coefficient was at index 574 with exclusive bound 575. Eight authenticated chunk openings reconstructed the quotient and satisfied the folded AIR equation. The test also checked both source-opening rows, the full-capacity DEEP mask, and transcript finalization.
+- All 144 library tests passed with default features and all 144 passed with `--no-default-features`. All-target, all-feature Clippy passed with warnings denied. The next integration stage covers native STARK proving, verification, and structured replay.

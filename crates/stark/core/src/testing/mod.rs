@@ -15,6 +15,8 @@ pub mod fri_vectors;
 pub mod params;
 
 #[cfg(test)]
+mod test_blinded_quotient;
+#[cfg(test)]
 mod test_external_assertions;
 #[cfg(test)]
 mod test_multi_aux_alignment;

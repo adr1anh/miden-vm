@@ -1,4 +1,4 @@
-//! Native witness domains and physical lifts for a batch of blinded traces.
+//! Witness and quotient domains for a batch of blinded traces.
 
 use alloc::vec::Vec;
 
@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::{
     air::{LiftedAir, log2_strict_u8},
-    domain::{DomainError, LiftedDomain, log_quotient_degree},
+    domain::{DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
     order::{ShapeError, TraceOrder},
     pcs::params::PcsParams,
 };
@@ -59,6 +59,10 @@ pub(crate) struct BlindingPlan<F: TwoAdicField> {
     /// Entries indexed by the original statement's AIR index.
     pub(crate) airs: Vec<AirBlindingPlan<F>>,
     pub(crate) pcs_max: LiftedDomain<F>,
+    /// The D cosets of height L defining the verifier's quotient reconstruction.
+    pub(crate) reconstruction: EvaluationDomain<F>,
+    /// The honestly aggregated quotient has degree strictly below this bound.
+    pub(crate) quotient_bound: usize,
     /// Instance indices sorted by (repeated height, instance index).
     pub(crate) commitment_order: Vec<usize>,
 }
@@ -107,19 +111,46 @@ impl<F: TwoAdicField> BlindingPlan<F> {
             .max()
             .expect("TraceOrder requires at least one AIR");
         let pcs_max = LiftedDomain::try_canonical(max_log_capacity, log_blowup)?;
+        // Both views have the same LDE order and canonical shift. AIR rotations use L
+        // while PCS interpolation and FRI use coefficient capacity 2L.
+        let air_max = LiftedDomain::try_canonical(max_log_capacity - 1, log_blowup + 1)?;
         let mut airs = Vec::with_capacity(shapes.len());
+        let mut max_log_degree = 0;
+        let mut quotient_bound = 0;
         for (original_height, log_quotient_degree, log_capacity, quotient_excess) in shapes {
+            let pcs_domain = pcs_max.try_sub_domain(log_capacity)?;
+            let repeated_height = pcs_domain.trace_height() / 2;
+            let virtual_lift = air_max.trace_height() / repeated_height;
+            // Q_i has degree at most D_i M_i + Δ_i − 1. Composing with X^ℓ_i
+            // multiplies its degree by ℓ_i. All sizes below fit the validated 2BL
+            // domain because Δ_i ≤ M_i and D_i ≤ B.
+            let native_degree = (repeated_height << log_quotient_degree) + quotient_excess - 1;
+            quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
+            max_log_degree = max_log_degree.max(log_quotient_degree);
             airs.push(AirBlindingPlan {
                 original_height,
                 log_quotient_degree,
                 hiding_coefficients,
                 quotient_excess,
-                pcs_domain: pcs_max.try_sub_domain(log_capacity)?,
+                pcs_domain,
             });
         }
         let mut commitment_order: Vec<_> = (0..airs.len()).collect();
         commitment_order.sort_unstable_by_key(|&i| (airs[i].repeated_height(), i));
-        Ok(Self { airs, pcs_max, commitment_order })
+        Ok(Self {
+            airs,
+            pcs_max,
+            reconstruction: air_max.evaluation_domain(max_log_degree),
+            quotient_bound,
+            commitment_order,
+        })
+    }
+
+    /// All 2DL samples used by the prover's aggregate coset IFFT.
+    pub(crate) fn aggregate_grid(&self) -> EvaluationDomain<F> {
+        self.reconstruction
+            .lifted()
+            .evaluation_domain(self.reconstruction.log_quotient_degree() + 1)
     }
 }
 

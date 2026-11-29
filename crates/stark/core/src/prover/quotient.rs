@@ -6,6 +6,9 @@
 //!   (`n_j -> N`) by cyclic repetition, and Horner-fold a new AIR's contribution in via beta.
 //! - [`commit_quotient`]: Decompose Q(gJ) into chunks and commit on gK.
 
+#[cfg(test)]
+pub(crate) mod blinded;
+
 use alloc::{format, vec, vec::Vec};
 
 use p3_dft::{Layout, TwoAdicSubgroupDft};
@@ -168,6 +171,21 @@ where
     SC: StarkConfig<F, EF>,
 {
     let chunks = quotient_chunk_lde(config, q_evals, domain);
+    commit_chunks_with_deep_mask::<F, EF, SC>(config, chunks, pcs_domain, fill_mask_coefficients)
+}
+
+/// Commit the encoded quotient chunks as matrix 0 and a fresh DEEP mask as matrix 1.
+fn commit_chunks_with_deep_mask<F, EF, SC>(
+    config: &SC,
+    chunks: <SC::Dft as TwoAdicSubgroupDft<F>>::Evaluations,
+    pcs_domain: &LiftedDomain<F>,
+    fill_mask_coefficients: impl FnOnce(&mut [F]),
+) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
     let width = EF::DIMENSION;
     let mut coefficients = F::zero_vec(pcs_domain.lde_height() * width);
     // Each row of the prefix is one uniform extension-field coefficient. The zero tail

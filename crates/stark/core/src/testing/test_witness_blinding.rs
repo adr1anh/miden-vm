@@ -31,7 +31,7 @@ use crate::{
 
 // All expectations are in statement order. Instances 0 and 1 share a committed height but
 // differ in the power applied to the original witness.
-const ORIGINAL: [usize; 4] = [32, 8, 16, 64];
+pub(super) const ORIGINAL: [usize; 4] = [32, 8, 16, 64];
 const QUOTIENT_CHUNKS: [usize; 4] = [1, 8, 2, 1];
 const PHYSICAL_LIFT: [usize; 4] = [1, 4, 1, 1];
 const REPEATED: [usize; 4] = [32, 32, 16, 64];
