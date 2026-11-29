@@ -70,6 +70,8 @@ extern crate std;
 // ============================================================================
 
 pub mod air;
+#[cfg(test)]
+mod blinding;
 pub mod config;
 pub mod debug;
 pub(crate) mod domain;

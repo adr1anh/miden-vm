@@ -210,6 +210,77 @@ where
     Committed::new(tree)
 }
 
+/// Evaluate each witness column as `w(Y^m) + (Y^M - 1) r(Y)` on its native PCS coset.
+///
+/// The input rows interpolate `w` on the original subgroup of size `N`. Spacing its
+/// coefficients by the physical lift `m = M/N` repeats the original rows on the subgroup
+/// of size `M`, where the mask vanishes. The filler supplies one independent base-field
+/// coefficient per column for each of the `h` coefficients of `r`, in row-major order.
+/// Flattened extension-field columns use the same encoding for each basis coordinate.
+///
+/// Returns an error if the trace shape disagrees with the plan or the output matrix size
+/// exceeds the host allocation limit.
+#[cfg(test)]
+pub(crate) fn blinded_trace_lde<F, D>(
+    dft: &D,
+    trace: RowMajorMatrix<F>,
+    plan: &crate::blinding::AirBlindingPlan<F>,
+    fill_random: &mut dyn FnMut(&mut [F]),
+) -> Result<D::Evaluations, BlindedTraceError>
+where
+    F: TwoAdicField,
+    D: TwoAdicSubgroupDft<F>,
+{
+    let width = trace.width();
+    let original_height = plan.original_height();
+    if width == 0 || original_height.checked_mul(width) != Some(trace.values.len()) {
+        return Err(BlindedTraceError::InvalidShape {
+            original_height,
+            width,
+            elements: trace.values.len(),
+        });
+    }
+    let domain = plan.pcs_domain();
+    let height = domain.lde_height();
+    let lde_len = height
+        .checked_mul(width)
+        .filter(|&len| core::alloc::Layout::array::<F>(len).is_ok())
+        .ok_or(BlindedTraceError::LdeTooLarge { height, width })?;
+
+    let original = dft.idft_batch(trace);
+    let mut coefficients = RowMajorMatrix::new(F::zero_vec(lde_len), width);
+    for (k, row) in original.row_slices().enumerate() {
+        coefficients.row_mut(k * plan.physical_lift()).copy_from_slice(row);
+    }
+    drop(original);
+
+    // The upper rows store Y^M r(Y). Subtract the same r(Y) from the low coefficients.
+    let (low, high) = coefficients.values.split_at_mut(plan.repeated_height() * width);
+    let mask = &mut high[..plan.hiding_coefficients() * width];
+    fill_random(mask);
+    for (coefficient, &random) in low.iter_mut().zip(mask.iter()) {
+        *coefficient -= random;
+    }
+    Ok(dft.coset_dft_batch(coefficients, domain.lde_shift()))
+}
+
+#[cfg(test)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BlindedTraceError {
+    #[error(
+        "expected {original_height} rows of nonzero width, got {elements} elements at width {width}"
+    )]
+    InvalidShape {
+        original_height: usize,
+        width: usize,
+        elements: usize,
+    },
+    #[error(
+        "blinded witness LDE of height {height} and width {width} exceeds the allocation limit"
+    )]
+    LdeTooLarge { height: usize, width: usize },
+}
+
 // ============================================================================
 // Tests
 // ============================================================================

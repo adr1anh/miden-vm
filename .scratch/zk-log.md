@@ -19,3 +19,17 @@ For each later step, append the decision or change, the revision and affected pa
 - Checked one and two OOD points, group indices 2 and 3, mixed heights, padded rows, and agreement of prover, verifier, and replay digests. A modified mask limb fails Merkle authentication. With authentic rows, a FRI final polynomial omitting R fails the FRI consistency check. [Direct polynomial tests](../crates/lifted-stark/src/pcs/deep/tests.rs) · [PCS tests](../crates/lifted-stark/src/pcs/tests.rs) · [STARK round trips](../crates/lifted-stark/src/testing/test_preprocessed.rs)
 - Ran the crate library suite with the default concurrent feature and with `--no-default-features` on Rust 1.99.0. All 136 tests passed in each configuration. All-target, all-feature Clippy passed with warnings denied. The pinned nightly's formatting check and `git diff --check` passed.
 - The mask covers the native DEEP composition. Witness openings, quotient chunk openings, and auxiliary scalar messages still expose their ordinary values. The doubled domain and the privacy and soundness accounting for the full protocol are later steps.
+
+## 2026-11-29 — First witness-blinding patch planned
+
+- Pinned the [first-patch scope and acceptance checks](zk-plan.md#first-patch-after-deep-masking) to `96356318f`. The proposed encoder uses the pinned DFT's original-height IFFT and full coset FFT. The prototype uses the existing private coefficient-filler interface for main and flattened auxiliary matrices.
+- Checked the four-AIR fixture's lift arithmetic, domain sizes, and both orderings. Inspected the PCS fixture and the verified-openings return type. The planned test will compare each opening with an independently evaluated polynomial.
+- Only the planning notes changed in this step. The encoder, planner, and Rust checks are pending.
+
+## 2026-11-29 — First witness-blinding patch implemented
+
+- Implemented the isolated prototype on base `96356318f`. The [planner](../crates/lifted-stark/src/blinding.rs) takes an explicit `log_h`, computes the least admissible power-of-two physical lift under the agreed degree envelope, and derives each native PCS coset from the global capacity. It keeps original AIR indices and orders commitments by repeated height.
+- The [encoder](../crates/lifted-stark/src/prover/commit.rs) interpolates the original rows, spaces their coefficients by the physical lift, adds the vanishing-polynomial mask, and runs a full native coset FFT. Each private base-field column consumes exactly `h` sampled coefficients. The same helper handles the limbs of flattened extension-field auxiliary columns.
+- The [four-AIR test](../crates/lifted-stark/src/testing/test_witness_blinding.rs) checks the native LDE against direct polynomial evaluation, recovers the original values on every repeated trace row, and verifies each main and auxiliary opening at both global points. It includes two AIRs with the same repeated height and different physical lifts, and one AIR with excess `Δ=M`.
+- All 140 crate library tests passed with default features and all 140 passed with `--no-default-features`. All-target, all-feature Clippy passed with warnings denied. The pinned nightly formatting check and `git diff --check` passed.
+- The planner and encoder are gated by `cfg(test)`. The next step connects the blinded witness degree and coordinates to quotient sampling and reconstruction. The privacy budget and physical-lift soundness remain protocol-level questions.

@@ -19,11 +19,13 @@ mod test_external_assertions;
 #[cfg(test)]
 mod test_multi_aux_alignment;
 #[cfg(test)]
-mod test_per_air_degree;
+pub(crate) mod test_per_air_degree;
 #[cfg(test)]
 mod test_preprocessed;
 #[cfg(test)]
 mod test_tiny_air;
+#[cfg(test)]
+mod test_witness_blinding;
 
 // Re-export commonly used params at the module level for convenience.
 use alloc::vec::Vec;
