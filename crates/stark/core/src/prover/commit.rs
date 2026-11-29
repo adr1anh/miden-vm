@@ -220,7 +220,6 @@ where
 ///
 /// Returns an error if the trace shape disagrees with the plan or the output matrix size
 /// exceeds the host allocation limit.
-#[cfg(test)]
 pub(crate) fn blinded_trace_lde<F, D>(
     dft: &D,
     trace: RowMajorMatrix<F>,
@@ -264,9 +263,9 @@ where
     Ok(dft.coset_dft_batch(coefficients, domain.lde_shift()))
 }
 
-#[cfg(test)]
+/// A witness column cannot be encoded on its planned domain.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum BlindedTraceError {
+pub enum BlindedTraceError {
     #[error(
         "expected {original_height} rows of nonzero width, got {elements} elements at width {width}"
     )]

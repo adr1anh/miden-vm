@@ -68,7 +68,6 @@
 
 extern crate alloc;
 
-#[cfg(test)]
 pub(crate) mod blinded;
 pub(crate) mod commit;
 pub(crate) mod constraints;
@@ -77,13 +76,15 @@ pub(crate) mod quotient;
 
 use alloc::vec::Vec;
 
-use commit::commit_traces;
+pub use blinded::{BlindedProverError, BlindedProverInstance};
+pub use commit::BlindedTraceError;
+use commit::{Committed, commit_traces};
 use constraints::{evaluate_constraints_into, layout::get_constraint_layout};
-use p3_challenger::CanObserve;
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 use periodic::PeriodicLde;
+pub use quotient::blinded::BlindedQuotientError;
 use rand::{
     CryptoRng,
     distr::{Distribution, StandardUniform},
@@ -99,10 +100,10 @@ use crate::{
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::TraceOrder,
-    pcs::{observe_deep_mask, prover::open_with_channel},
-    preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
+    pcs::{DeepMaskLocation, prover::open_with_channel},
+    preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed_with_blowup},
     proof::{StarkOutput, StarkProofData, quotient_mask_location},
-    transcript::{Channel, ProverChannel, ProverTranscript},
+    transcript::{Channel, ProverChannel, ProverTranscript, TranscriptChallenger},
 };
 
 // ============================================================================
@@ -148,6 +149,15 @@ where
         prover_statement: ProverStatement<F, EF, MA>,
         preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
     ) -> Result<Self, PreprocessedValidationError> {
+        Self::with_setup_blowup(config, prover_statement, preprocessed, config.pcs().log_blowup())
+    }
+
+    fn with_setup_blowup(
+        config: &'a SC,
+        prover_statement: ProverStatement<F, EF, MA>,
+        preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
+        log_blowup: u8,
+    ) -> Result<Self, PreprocessedValidationError> {
         let expected =
             prover_statement.statement().airs().iter().any(|a| a.preprocessed_width() > 0);
         let actual = preprocessed.is_some();
@@ -155,7 +165,7 @@ where
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
         }
         if let Some(p) = preprocessed {
-            validate_preprocessed(config, &prover_statement, p)?;
+            validate_preprocessed_with_blowup(config, &prover_statement, p, log_blowup)?;
         }
         let (statement, traces) = prover_statement.into_parts();
         Ok(Self { config, statement, traces, preprocessed })
@@ -264,7 +274,7 @@ where
 #[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
-    mut challenger: SC::Challenger,
+    challenger: SC::Challenger,
     fill_mask_coefficients: Option<&mut dyn FnMut(&mut [F])>,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
@@ -307,19 +317,13 @@ where
     let mask = fill_mask_coefficients
         .as_ref()
         .map(|_| quotient_mask_location(preprocessed.is_some()));
-    observe_deep_mask::<F, _>(&mut challenger, mask);
-
-    // Bind the preprocessed commitment (when present) before observing the statement's inputs.
-    if let Some(preprocessed) = preprocessed {
-        challenger.observe(preprocessed.commitment());
-    }
-
-    // `Statement::observe` absorbs statement-owned inputs. The protocol then
-    // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, trace_order.log_heights());
-    trace_order.observe_shape::<F, _>(&mut challenger);
-
-    let mut channel = ProverTranscript::new(challenger);
+    let mut channel = start_transcript(
+        challenger,
+        &statement,
+        &trace_order,
+        preprocessed.map(Preprocessed::commitment),
+        mask,
+    );
 
     // Infer per-AIR quotient degrees from symbolic analysis (per-AIR optimization).
     let log_quotient_degrees: Vec<u8> = proof_ordered_airs
@@ -380,64 +384,17 @@ where
         .in_scope(|| commit_traces(config, &instance_domains, main_traces));
     channel.send_commitment(main_committed.root());
 
-    // 2. Sample randomness, build aux traces, and commit them
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-
-    let randomness: Vec<EF> = (0..max_num_randomness)
-        .map(|_| channel.sample_algebra_element::<EF>())
-        .collect();
-
-    // Build aux traces in instance order. The output shapes are trusted (see
-    // trust contract above); a malformed output is caught downstream by the
-    // LDE/commit or by verification.
-    let preprocessed_traces = preprocessed.map(Preprocessed::raw_traces);
-    let aux_inputs = statement.aux_inputs();
-    let (mut aux_traces_ef, mut all_aux_values): (Vec<_>, Vec<_>) =
-        trace_span!(target: "miden::vm::prove", "build aux traces").in_scope(|| {
-            airs.par_iter()
-                .zip(traces.par_iter())
-                .enumerate()
-                .map(|(air_index, (air, main))| {
-                    let num_randomness = air.num_randomness();
-                    debug_assert!(
-                        randomness.len() >= num_randomness,
-                        "AIR requested more aux randomness than the shared challenge pool contains",
-                    );
-                    let preprocessed_trace =
-                        preprocessed_traces.and_then(|traces| traces[air_index].as_ref());
-                    let (trace, values) = air.build_aux_trace_with_preprocessed(
-                        main,
-                        preprocessed_trace,
-                        &air_inputs[air_index],
-                        aux_inputs,
-                        &randomness[..num_randomness],
-                    );
-                    debug_assert_eq!(trace.height(), main.height(), "aux trace height mismatch");
-                    debug_assert_eq!(trace.width(), air.aux_width(), "aux trace width mismatch");
-                    debug_assert_eq!(
-                        values.len(),
-                        air.num_aux_values(),
-                        "aux values length mismatch"
-                    );
-                    (trace, values)
-                })
-                .unzip()
-        });
-
-    // Mirror the verifier's external assertion evaluation while aux values are
-    // still in instance order. This is cheap and catches malformed statements
-    // early; it could become a debug assertion if proving needs to skip this
-    // verifier-side sanity check.
-    let aux_views: Vec<&[EF]> = all_aux_values.iter().map(Vec::as_slice).collect();
-    let assertions = statement
-        .eval_external(&randomness, &aux_views, trace_order.log_heights())
-        .map_err(ProverError::Reduction)?;
-    for (k, assertion) in assertions.iter().enumerate() {
-        if *assertion != EF::ZERO {
-            return Err(ProverError::ExternalAssertionFailed { assertion: k });
-        }
-    }
+    let AuxiliaryTraces {
+        randomness,
+        traces: mut aux_traces_ef,
+        values: mut all_aux_values,
+    } = build_auxiliary(
+        &statement,
+        &traces,
+        preprocessed.map(Preprocessed::raw_traces),
+        &trace_order,
+        &mut channel,
+    )?;
 
     // Auxiliary trace construction is the last use of the main traces. Release
     // them before the quotient and opening phases.
@@ -590,42 +547,173 @@ where
     debug_assert_eq!(accumulator.len(), max_quotient_height);
 
     // 5. Commit quotient.
-    let quotient_committed = trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks").in_scope(|| {
-        if let Some(fill) = fill_mask_coefficients {
-            quotient::commit_quotient_with_deep_mask(
-                config,
-                accumulator,
-                &max_eval_domain,
-                &max_lde_domain,
-                fill,
-            )
-        } else {
-            quotient::commit_quotient(config, accumulator, &max_eval_domain)
-        }
-    });
+    let quotient_committed =
+        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks").in_scope(|| {
+            if let Some(fill) = fill_mask_coefficients {
+                quotient::commit_quotient_with_deep_mask(
+                    config,
+                    accumulator,
+                    &max_eval_domain,
+                    &max_lde_domain,
+                    fill,
+                )
+            } else {
+                quotient::commit_quotient(config, accumulator, &max_eval_domain)
+            }
+        });
     channel.send_commitment(quotient_committed.root());
 
     // 6. Sample OOD point (outside H and gK)
-    let z: EF = max_lde_domain.sample_ood_point(&mut channel);
-    let h = max_lde_domain.trace_subgroup().generator();
-    let z_next = z * h;
+    let points = crate::protocol::opening_points(&max_lde_domain, &max_lde_domain, &mut channel);
 
-    // 7. Open via PCS. The prover and verifier use the same group order:
-    // `[preprocessed?, main, aux, quotient]`.
-    let mut trees = Vec::with_capacity(4);
-    if let Some(p) = preprocessed {
-        trees.push(p.committed().tree());
+    let output = open_proof(
+        config,
+        &trace_order,
+        &max_lde_domain,
+        points,
+        OpeningCommitments {
+            preprocessed: preprocessed.map(Preprocessed::committed),
+            main: &main_committed,
+            aux: &aux_committed,
+            quotient: &quotient_committed,
+        },
+        mask,
+        channel,
+    );
+    Ok((output, statement))
+}
+
+fn start_transcript<F, EF, MA, C, Ch>(
+    mut challenger: Ch,
+    statement: &Statement<F, EF, MA>,
+    trace_order: &TraceOrder,
+    setup_root: Option<C>,
+    mask: Option<DeepMaskLocation>,
+) -> ProverTranscript<F, C, Ch>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+    Ch: TranscriptChallenger<F, C>,
+{
+    crate::protocol::observe_instance(&mut challenger, statement, trace_order, setup_root, mask);
+    ProverTranscript::new(challenger)
+}
+
+struct AuxiliaryTraces<EF> {
+    randomness: Vec<EF>,
+    traces: Vec<RowMajorMatrix<EF>>,
+    values: Vec<Vec<EF>>,
+}
+
+/// Construct auxiliary columns and validate scalar assertions at the original AIR heights.
+fn build_auxiliary<F, EF, MA>(
+    statement: &Statement<F, EF, MA>,
+    traces: &[RowMajorMatrix<F>],
+    preprocessed_traces: Option<&[Option<RowMajorMatrix<F>>]>,
+    trace_order: &TraceOrder,
+    channel: &mut impl ProverChannel<F = F>,
+) -> Result<AuxiliaryTraces<EF>, ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+{
+    let airs = statement.airs();
+    let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+
+    let randomness: Vec<EF> = (0..max_num_randomness)
+        .map(|_| channel.sample_algebra_element::<EF>())
+        .collect();
+
+    // Build aux traces in instance order. The output shapes are trusted (see
+    // trust contract above); a malformed output is caught downstream by the
+    // LDE/commit or by verification.
+    let air_inputs = statement.air_inputs();
+    let aux_inputs = statement.aux_inputs();
+    let (traces, values): (Vec<_>, Vec<_>) =
+        trace_span!(target: "miden::vm::prove", "build aux traces").in_scope(|| {
+            airs.par_iter()
+                .zip(traces.par_iter())
+                .enumerate()
+                .map(|(air_index, (air, main))| {
+                    let num_randomness = air.num_randomness();
+                    debug_assert!(
+                        randomness.len() >= num_randomness,
+                        "AIR requested more aux randomness than the shared challenge pool contains",
+                    );
+                    let preprocessed_trace =
+                        preprocessed_traces.and_then(|traces| traces[air_index].as_ref());
+                    let (trace, values) = air.build_aux_trace_with_preprocessed(
+                        main,
+                        preprocessed_trace,
+                        &air_inputs[air_index],
+                        aux_inputs,
+                        &randomness[..num_randomness],
+                    );
+                    debug_assert_eq!(trace.height(), main.height(), "aux trace height mismatch");
+                    debug_assert_eq!(trace.width(), air.aux_width(), "aux trace width mismatch");
+                    debug_assert_eq!(
+                        values.len(),
+                        air.num_aux_values(),
+                        "aux values length mismatch"
+                    );
+                    (trace, values)
+                })
+                .unzip()
+        });
+
+    // Mirror the verifier's external assertion evaluation while aux values are
+    // still in instance order. This is cheap and catches malformed statements
+    // early; it could become a debug assertion if proving needs to skip this
+    // verifier-side sanity check.
+    let aux_views: Vec<&[EF]> = values.iter().map(Vec::as_slice).collect();
+    let assertions = statement
+        .eval_external(&randomness, &aux_views, trace_order.log_heights())
+        .map_err(ProverError::Reduction)?;
+    for (k, assertion) in assertions.iter().enumerate() {
+        if *assertion != EF::ZERO {
+            return Err(ProverError::ExternalAssertionFailed { assertion: k });
+        }
     }
-    trees.push(main_committed.tree());
-    trees.push(aux_committed.tree());
-    trees.push(quotient_committed.tree());
 
+    Ok(AuxiliaryTraces { randomness, traces, values })
+}
+
+struct OpeningCommitments<'a, F: TwoAdicField, L: Lmcs<F = F>> {
+    preprocessed: Option<&'a Committed<F, RowMajorMatrix<F>, L>>,
+    main: &'a Committed<F, RowMajorMatrix<F>, L>,
+    aux: &'a Committed<F, RowMajorMatrix<F>, L>,
+    quotient: &'a Committed<F, RowMajorMatrix<F>, L>,
+}
+
+/// Open the commitment groups in wire order and store the original instance heights.
+fn open_proof<F, EF, SC>(
+    config: &SC,
+    trace_order: &TraceOrder,
+    pcs_domain: &LiftedDomain<F>,
+    points: [EF; 2],
+    commitments: OpeningCommitments<'_, F, SC::Lmcs>,
+    mask: Option<DeepMaskLocation>,
+    mut channel: ProverTranscript<F, <SC::Lmcs as Lmcs>::Commitment, SC::Challenger>,
+) -> StarkOutput<F, EF, SC>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let trees: Vec<_> = commitments
+        .preprocessed
+        .into_iter()
+        .chain([commitments.main, commitments.aux, commitments.quotient])
+        .map(Committed::tree)
+        .collect();
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
         open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
             config.pcs(),
             config.lmcs(),
-            &max_lde_domain,
-            [z, z_next],
+            pcs_domain,
+            points,
             &trees,
             mask,
             &mut channel,
@@ -637,7 +725,7 @@ where
         log_trace_heights: trace_order.log_heights().to_vec(),
         transcript,
     };
-    Ok((StarkOutput { digest, proof }, statement))
+    StarkOutput { digest, proof }
 }
 
 /// Errors from proving — runtime validation failures of caller-supplied data.

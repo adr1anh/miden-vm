@@ -123,8 +123,9 @@ fn blinded_chunk_coefficients<F: TwoAdicField, EF: ExtensionField<F>>(
     Ok(chunks)
 }
 
+/// The computed quotient cannot be encoded within the selected bounds.
 #[derive(Debug, Error)]
-pub(crate) enum BlindedQuotientError {
+pub enum BlindedQuotientError {
     #[error("blinded quotient has degree {degree}, expected degree less than {bound}")]
     DegreeTooHigh { degree: usize, bound: usize },
     #[error("blinded quotient LDE exceeds the allocation limit")]

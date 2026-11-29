@@ -20,7 +20,7 @@ pub(crate) const FOLDING_POW_BITS: usize = 4;
 /// Proof-of-work bits for DEEP composition polynomial.
 pub(crate) const DEEP_POW_BITS: usize = 12;
 /// Number of FRI query repetitions.
-const NUM_QUERIES: usize = 27;
+pub const NUM_QUERIES: usize = 27;
 /// Proof-of-work bits for the query phase. Together with 27 queries, this gives the query round
 /// exactly 96 conjectured bits; lowering either value drops the preset below that target.
 const QUERY_POW_BITS: usize = 17;
@@ -83,6 +83,13 @@ pub const EIDOS_PREPROCESSED_COMMITMENT: [u64; 4] = [
     2022626773377316756,
     6941685244114430330,
     5172579525468662096,
+];
+/// Root of the doubled And8 setup built with the public all-zero Eidos salt seed.
+pub const EIDOS_ZK_PREPROCESSED_COMMITMENT: [u64; 4] = [
+    7519501152459128693,
+    4115102676571090747,
+    3102233511256292398,
+    2283465108982490060,
 ];
 pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = [
     8953595915908445159,

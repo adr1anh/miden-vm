@@ -47,6 +47,8 @@ pub struct ProofSecurityParameters {
     pub air_shape: AirShape,
     /// Number of out-of-domain points opened per committed column.
     pub num_ood_points: u32,
+    /// Extra source degrees admitted by the DEEP reduction above FRI's degree bound.
+    pub source_degree_slack: u8,
     /// Number of lookup fractions contributed by the proof's boundary messages.
     pub num_lookup_boundary_terms: u32,
 }
@@ -174,7 +176,20 @@ impl ProofSecurityParameters {
             self.air_shape.lookup.map_or(0, |lookup| lookup.fractions_per_row),
             self.instance_shape.log_max_height,
         );
-        apply_lookup_correction(report, correction)
+        let report = apply_lookup_correction(report, correction);
+        if self.source_degree_slack == 0 {
+            return report;
+        }
+        // At capacity K >= 2, replacing K by K + s in either OOD degree bound
+        // multiplies the root count by at most 1 + s. FRI still tests capacity K.
+        let allowance = fixed::ceil_log2(1 + u64::from(self.source_degree_slack));
+        SecurityReport::new((*report.terms()).map(|term| {
+            if term.label == OUT_OF_DOMAIN_LABEL {
+                SecurityTerm::new(term.label, term.bits.saturating_sub(allowance))
+            } else {
+                term
+            }
+        }))
     }
 
     /// Returns the conjectured security level for the verified proof.
@@ -208,15 +223,32 @@ impl ProofSecurityParameters {
             )]
         };
 
-        let unique = FriCandidate { fri, ldr: None };
+        // Plonky3's DEEP root counts have slopes d + 1 and c + 1 in the
+        // source capacity K, and slopes d and 1 in max_combo, for AIR degree
+        // d >= 1 and chunk count c >= 1. Adding (c + 1)s to max_combo covers
+        // capacity K + s in both bounds. Keep the actual opening count for FRI.
+        let deep_air = StarkAirParams {
+            max_combo: air.max_combo.saturating_add(
+                air.num_quotient_chunks
+                    .saturating_add(1)
+                    .saturating_mul(usize::from(self.source_degree_slack)),
+            ),
+            ..air
+        };
+        let unique = FriCandidate {
+            fri,
+            udr: p3_security::fri::proven_error_udr(&fri, &air, &shape),
+            ldr: None,
+        };
         let udr =
-            proven_security_report(&unique, &air, &shape, &lookup(list_size_udr()), &grinding).udr;
+            proven_security_report(&unique, &deep_air, &shape, &lookup(list_size_udr()), &grinding)
+                .udr;
         let ldr = p3_security::fri::ldr_candidates(&fri, &air, &shape)
             .into_iter()
             .filter_map(|candidate| {
                 let list_size = list_size_ldr_m(fri.log_blowup, candidate.0);
-                let ldt = FriCandidate { fri, ldr: Some(candidate) };
-                proven_security_report(&ldt, &air, &shape, &lookup(list_size), &grinding).ldr
+                let ldt = FriCandidate { ldr: Some(candidate), ..unique };
+                proven_security_report(&ldt, &deep_air, &shape, &lookup(list_size), &grinding).ldr
             })
             .max_by(|a, b| a.security_bits().total_cmp(&b.security_bits()));
         ProvenSecurityReport { udr, ldr }
@@ -301,6 +333,7 @@ struct ProvenInputs {
 #[derive(Clone, Copy)]
 struct FriCandidate {
     fri: FriRegime,
+    udr: ErrorBits,
     ldr: Option<(usize, ErrorBits)>,
 }
 
@@ -311,10 +344,10 @@ impl LowDegreeTest for FriCandidate {
 
     fn proven_error_udr(
         &self,
-        air: &StarkAirParams,
-        shape: &p3_security::InstanceShape,
+        _air: &StarkAirParams,
+        _shape: &p3_security::InstanceShape,
     ) -> ErrorBits {
-        p3_security::fri::proven_error_udr(&self.fri, air, shape)
+        self.udr
     }
 
     fn best_ldr(

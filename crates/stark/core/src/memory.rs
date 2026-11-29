@@ -8,9 +8,10 @@
 //! allocations such as FRI, DEEP, and per-AIR scratch. This is a capacity estimate, not a bound
 //! on total process RSS or concurrent proofs and cached setups for other configurations.
 
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
+    BlindingParams,
     air::{LiftedAir, MultiAir},
     log_quotient_degree,
     pcs::PcsParams,
@@ -230,6 +231,62 @@ fn height_cap(
     lo
 }
 
+/// Geometry needed to convert the original padded heights to blinded polynomial capacities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlindedHeights<const N: usize> {
+    blinding: BlindingParams,
+    log_degrees: [u8; N],
+    max_log_capacity: usize,
+}
+
+impl<const N: usize> BlindedHeights<N> {
+    fn new<F, EF, MA>(multi_air: &MA, params: &PcsParams, blinding: BlindingParams) -> Option<Self>
+    where
+        F: TwoAdicField,
+        EF: ExtensionField<F>,
+        MA: MultiAir<F, EF>,
+    {
+        let airs: &[_; N] = multi_air.airs().try_into().ok()?;
+        let log_degrees = airs.each_ref().map(log_quotient_degree::<F, EF, _>);
+        if log_degrees.iter().any(|&log_d| log_d > params.log_blowup()) {
+            return None;
+        }
+        let max_log_capacity = F::TWO_ADICITY
+            .min((usize::BITS - 1) as usize)
+            .checked_sub(usize::from(params.log_blowup()))?;
+        Some(Self { blinding, log_degrees, max_log_capacity })
+    }
+
+    fn capacities(&self, heights: &[usize; N]) -> Option<[usize; N]> {
+        let mut capacities = [0; N];
+        for ((capacity, &height), log_degree) in
+            capacities.iter_mut().zip(heights).zip(self.log_degrees)
+        {
+            *capacity = self.blinding.repeated_height(height, log_degree)?.checked_mul(2)?;
+            if capacity.ilog2() as usize > self.max_log_capacity {
+                return None;
+            }
+        }
+        Some(capacities)
+    }
+}
+
+/// Returns the native PCS capacities in AIR order, checking the host and field LDE limits.
+/// Used for estimates before witness allocation and for grading authenticated proof heights.
+pub fn blinded_capacities<F, EF, MA, const N: usize>(
+    multi_air: &MA,
+    heights: &[usize; N],
+    params: &PcsParams,
+    blinding: BlindingParams,
+) -> Option<[usize; N]>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+{
+    BlindedHeights::new::<F, EF, _>(multi_air, params, blinding)?.capacities(heights)
+}
+
 /// Precomputed costs for a relation's padded AIR heights, in [`MultiAir::airs`] order.
 ///
 /// [`Self::from_multi_air`] derives the shared STARK model described in this module. Trace builders
@@ -237,6 +294,7 @@ fn height_cap(
 /// applied once to the checked total, with ceiling division.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProverMemoryModel<const N: usize> {
+    blinded_heights: Option<BlindedHeights<N>>,
     costs: [AirMemoryCost; N],
     proof_bytes_per_max_row: u64,
     setup_bytes_per_preprocessed_row: u64,
@@ -263,14 +321,69 @@ impl<const N: usize> ProverMemoryModel<N> {
             *cost = air_memory_cost::<F, EF, _>(air, params)?;
         }
         Some(Self {
+            blinded_heights: None,
             costs,
             proof_bytes_per_max_row,
             setup_bytes_per_preprocessed_row,
         })
     }
 
+    /// Derives the blinded model at coefficient capacities `2M`, including public preprocessing.
+    ///
+    /// `salt_elements` is the number of base-field elements stored per commitment leaf.
+    /// The model also charges for quotient interpolation, the DEEP mask and composition, and
+    /// the FRI salts. The capacity used for public setup buffers conservatively includes any
+    /// physical lift, although the public encoding needs only twice the original height.
+    pub fn from_multi_air_blinded<F, EF, MA>(
+        multi_air: &MA,
+        params: &PcsParams,
+        blinding: BlindingParams,
+        salt_elements: usize,
+    ) -> Option<Self>
+    where
+        F: TwoAdicField,
+        EF: ExtensionField<F>,
+        MA: MultiAir<F, EF>,
+    {
+        let mut model = Self::from_multi_air::<F, EF, _>(multi_air, params)?;
+        let heights = BlindedHeights::new::<F, EF, _>(multi_air, params, blinding)?;
+        let log_degree = heights.log_degrees.iter().copied().max().unwrap_or(0);
+        let degree = 1u64.checked_shl(u32::from(log_degree))?;
+        let blowup = 1u64.checked_shl(u32::from(params.log_blowup()))?;
+        let field_bytes = u64::try_from(size_of::<F>()).ok()?;
+        let extension_bytes = field_bytes.checked_mul(u64::try_from(EF::DIMENSION).ok()?)?;
+        let salt_bytes = field_bytes.checked_mul(u64::try_from(salt_elements).ok()?)?;
+
+        // Two full 2DL interpolation buffers. Each coefficient occupies one extension element.
+        let interpolation = extension_bytes.checked_mul(2)?.checked_mul(degree)?;
+        // The R and composition LDEs, three private trees' salts, and the geometric sum of FRI
+        // salts (at most one full tree) are sized at the maximum capacity.
+        let deep_and_salts = extension_bytes
+            .checked_mul(2)?
+            .checked_add(salt_bytes.checked_mul(4)?)?
+            .checked_mul(blowup)?;
+        model.proof_bytes_per_max_row = model
+            .proof_bytes_per_max_row
+            .checked_add(interpolation)?
+            .checked_add(deep_and_salts)?;
+        // The public setup is also committed by the hiding LMCS. Its salts are deterministic,
+        // but occupy storage in the retained tree at the preprocessing height.
+        model.setup_bytes_per_preprocessed_row = model
+            .setup_bytes_per_preprocessed_row
+            .checked_add(salt_bytes.checked_mul(blowup)?)?;
+        model.blinded_heights = Some(heights);
+        Some(model)
+    }
+
     /// Returns estimated peak bytes for padded AIR heights, or `None` on arithmetic overflow.
     pub fn prover_peak_bytes(&self, heights: &[usize; N]) -> Option<u64> {
+        let capacities;
+        let heights = if let Some(blinded) = &self.blinded_heights {
+            capacities = blinded.capacities(heights)?;
+            &capacities
+        } else {
+            heights
+        };
         peak_bytes(
             self.costs.iter().copied().map(Some).zip(heights.iter().copied()),
             self.proof_bytes_per_max_row,
@@ -282,12 +395,15 @@ impl<const N: usize> ProverMemoryModel<N> {
     ///
     /// This permissive cap never rejects a shape accepted by the model.
     pub fn max_any_height_for_budget(&self, limit_bytes: u64) -> usize {
-        height_cap(
+        let cap = height_cap(
             self.costs.iter().copied().map(Some),
             self.proof_bytes_per_max_row,
             self.setup_bytes_per_preprocessed_row,
             limit_bytes,
-        )
+        );
+        // Every blinded capacity covers at least twice the original height. Ignoring repetition
+        // keeps this early cap permissive even for unpadded trace builders.
+        if self.blinded_heights.is_some() { cap / 2 } else { cap }
     }
 }
 
@@ -422,6 +538,7 @@ mod tests {
 
     fn model<const N: usize>(trace_costs: [u64; N], proof_cost: u64) -> ProverMemoryModel<N> {
         ProverMemoryModel {
+            blinded_heights: None,
             costs: trace_costs.map(|trace_bytes_per_row| AirMemoryCost {
                 trace_bytes_per_row,
                 has_preprocessed: false,

@@ -1,12 +1,17 @@
-use alloc::{string::ToString, vec, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 use ::serde::Serialize;
 use miden_air::vm::{MidenMultiAir, config};
 use miden_air_definitions::vm::VmTrace;
 use miden_core::{
     Felt,
+    deferred::TRUE_DIGEST,
     field::QuadFelt,
-    proof::{HashFunction, VmProof},
+    proof::{HashFunction, StarkProof, VmProof},
     utils::RowMajorMatrix,
 };
 use miden_stark::{
@@ -16,10 +21,14 @@ use miden_stark::{
     lmcs::Lmcs,
     proof::{StarkOutput, StarkProofData},
 };
+use rand::CryptoRng;
 use serde_wincode::{SerdeCompat, wincode};
 use tracing::instrument;
 
-use crate::setup::config::eidos_config;
+use crate::setup::config::{
+    EIDOS_ZK_PREPROCESSED_COMMITMENT, EidosZkConfig, ZK_BLINDING_PARAMS, eidos_config,
+    eidos_zk_config,
+};
 #[cfg(feature = "std")]
 use crate::setup::preprocessed::cached_preprocessed_setup;
 
@@ -100,8 +109,51 @@ pub fn prove(
         },
     }?;
 
-    let proof = miden_core::proof::StarkProof::new(proof_bytes, hash_fn);
+    let proof = StarkProof::new(proof_bytes, hash_fn);
     Ok(VmProof { proof, precompile_root })
+}
+
+/// Proves a VM trace with the native Eidos blinding profile and fresh private randomness.
+#[instrument(target = "miden::vm::prove", level = "trace", name = "prove_vm_zk", skip_all)]
+pub fn prove_zk(trace: VmTrace, rng: &mut impl CryptoRng) -> Result<VmProof, ProvingError> {
+    let precompile_root = trace.precompile_root();
+    if precompile_root != TRUE_DIGEST {
+        return Err(ProvingError(
+            "the blinded VM profile requires an empty precompile obligation".into(),
+        ));
+    }
+    let (public_values, aux_inputs) = trace.public_inputs().to_air_inputs();
+    let (core, chiplets, eidos, and8) = trace.into_air_matrices();
+    let inputs = vm_prover_statement([core, chiplets, eidos, and8], public_values, aux_inputs)?;
+
+    #[cfg(feature = "std")]
+    let setup = {
+        // This profile's public And8 tree uses a fixed encoding and deterministic setup salts.
+        static ZK_SETUP: std::sync::OnceLock<Result<ZkSetup, String>> = std::sync::OnceLock::new();
+        ZK_SETUP
+            .get_or_init(|| build_zk_setup(inputs.statement()))
+            .as_ref()
+            .map_err(|error| ProvingError(error.clone()))?
+    };
+    #[cfg(not(feature = "std"))]
+    let owned_setup = build_zk_setup(inputs.statement()).map_err(ProvingError)?;
+    #[cfg(not(feature = "std"))]
+    let setup = &owned_setup;
+
+    let mut salt_seed = [0; 32];
+    rng.fill_bytes(&mut salt_seed);
+    let config = eidos_zk_config(salt_seed);
+    let mut challenger = config.challenger();
+    observe_protocol_params(config.pcs(), &mut challenger);
+    let (output, _) = ProverInstance::new_blinded(&config, inputs, Some(setup), ZK_BLINDING_PARAMS)
+        .map_err(|error| ProvingError(error.to_string()))?
+        .prove(challenger, rng)
+        .map_err(|error| ProvingError(error.to_string()))?;
+    let bytes = encode_vm_proof(&output.proof)?;
+    Ok(VmProof {
+        proof: StarkProof::new(bytes, HashFunction::Eidos),
+        precompile_root,
+    })
 }
 
 // STARK PROOF GENERATION
@@ -130,19 +182,11 @@ where
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
-    // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
-    // statement inputs read during observation/boundary correction.
-    let statement = Statement::new(
-        MidenMultiAir::new(),
-        vec![(0, public_values.to_vec())],
+    let prover_statement = vm_prover_statement(
+        [core_trace, chiplets_trace, eidos_compression_trace, and8_trace],
+        public_values.to_vec(),
         aux_inputs.to_vec(),
-    )
-    .map_err(|e| ProvingError(e.to_string()))?;
-    let prover_statement = ProverStatement::new(
-        statement,
-        vec![core_trace, chiplets_trace, eidos_compression_trace, and8_trace],
-    )
-    .map_err(|e| ProvingError(e.to_string()))?;
+    )?;
 
     #[cfg(feature = "std")]
     let preprocessed_arc = cached_preprocessed_setup(prover_statement.statement(), config);
@@ -159,12 +203,43 @@ where
             .prove(challenger)
             .map_err(|e| ProvingError(e.to_string()))?;
 
-    let proof_encoding_config = wincode::config::Configuration::default();
-    let proof_bytes =
-        <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<_>>::serialize(
-            &output.proof,
-            proof_encoding_config,
-        )
-        .map_err(|e| ProvingError(e.to_string()))?;
-    Ok(proof_bytes)
+    encode_vm_proof(&output.proof)
+}
+
+fn vm_prover_statement(
+    traces: [RowMajorMatrix<Felt>; 4],
+    public_values: Vec<Felt>,
+    aux_inputs: Vec<Felt>,
+) -> Result<ProverStatement<Felt, QuadFelt, MidenMultiAir>, ProvingError> {
+    // The Core AIR reads the public stack I/O. The statement auxiliary inputs bind the
+    // program hash, deferred root, and kernel-procedure digests.
+    let statement = Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs)
+        .map_err(|error| ProvingError(error.to_string()))?;
+    ProverStatement::new(statement, Vec::from(traces))
+        .map_err(|error| ProvingError(error.to_string()))
+}
+
+type ZkSetup = Preprocessed<Felt, <EidosZkConfig as StarkConfig<Felt, QuadFelt>>::Lmcs>;
+
+fn build_zk_setup(statement: &Statement<Felt, QuadFelt, MidenMultiAir>) -> Result<ZkSetup, String> {
+    let public_config = eidos_zk_config([0; 32]);
+    let setup = Preprocessed::build_for_blinding(statement, &public_config)
+        .map_err(|error| error.to_string())?
+        .expect("MidenMultiAir declares the fixed And8 setup");
+    if <[u64; 4]>::from(setup.commitment()) != EIDOS_ZK_PREPROCESSED_COMMITMENT {
+        return Err("blinded And8 setup commitment differs from the pinned VM root".into());
+    }
+    Ok(setup)
+}
+
+fn encode_vm_proof<SC>(proof: &StarkProofData<Felt, QuadFelt, SC>) -> Result<Vec<u8>, ProvingError>
+where
+    SC: StarkConfig<Felt, QuadFelt>,
+    <SC::Lmcs as Lmcs>::Commitment: Serialize,
+{
+    <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<_>>::serialize(
+        proof,
+        wincode::config::Configuration::default(),
+    )
+    .map_err(|error| ProvingError(error.to_string()))
 }

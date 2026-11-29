@@ -28,7 +28,7 @@ use crate::air::{LiftedAir, log2_strict_u8};
 ///
 /// Proof order is the stable sort of instance indices by `(log_trace_height,
 /// instance_index)`. Both sides recompute it from the heights, so the proof commits
-/// to heights only. Use [`Self::to_proof_order`] / [`Self::to_instance_order`] (or
+/// to heights only. Use [`Self::to_proof_order`] / [`to_instance_order`] (or
 /// [`Self::reorder_to_proof_in_place`]) to move data between the two views.
 #[derive(Clone, Debug)]
 pub(crate) struct TraceOrder {
@@ -167,6 +167,10 @@ impl TraceOrder {
         &self.instance_indices
     }
 
+    pub(crate) fn into_parts(self) -> (Vec<u8>, Vec<u8>) {
+        (self.log_heights, self.instance_indices)
+    }
+
     /// Bind protocol-owned instance shape into Fiat-Shamir.
     ///
     /// The instance count is observed first, followed by log trace heights in
@@ -237,22 +241,6 @@ impl TraceOrder {
         }
     }
 
-    /// Reorder proof-order data back to instance order, cloning.
-    ///
-    /// Returns a `Vec` of length [`Self::len`] where position `i` holds the
-    /// element at the proof position whose instance index is `i`.
-    pub(crate) fn to_instance_order<T: Clone>(&self, proof_data: &[T]) -> Vec<T> {
-        debug_assert_eq!(proof_data.len(), self.len());
-        let n = self.len();
-        let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();
-        for (j, &i) in self.instance_indices.iter().enumerate() {
-            out[i as usize] = Some(proof_data[j].clone());
-        }
-        out.into_iter()
-            .map(|o| o.expect("instance_indices is a permutation of 0..n"))
-            .collect()
-    }
-
     /// AIR instance index backing each committed preprocessed trace.
     ///
     /// The preprocessed commitment contains one committed LDE trace per AIR with
@@ -289,6 +277,20 @@ impl TraceOrder {
         }
         v
     }
+}
+
+/// Scatter proof-order data back to instance order using the private commitment permutation.
+pub(crate) fn to_instance_order<T: Default>(
+    private_order: &[u8],
+    proof_data: impl ExactSizeIterator<Item = T>,
+) -> Vec<T> {
+    debug_assert_eq!(private_order.len(), proof_data.len());
+    let mut values = Vec::with_capacity(private_order.len());
+    values.resize_with(private_order.len(), T::default);
+    for (&instance_idx, value) in private_order.iter().zip(proof_data) {
+        values[usize::from(instance_idx)] = value;
+    }
+    values
 }
 
 // ============================================================================
@@ -449,7 +451,7 @@ mod tests {
         let instance_data = vec!["a", "b", "c", "d"];
         let proof_data = order.to_proof_order(&instance_data);
         assert_eq!(proof_data, vec!["b", "d", "a", "c"]);
-        let back = order.to_instance_order(&proof_data);
+        let back = to_instance_order(order.instance_indices(), proof_data.into_iter());
         assert_eq!(back, instance_data);
     }
 

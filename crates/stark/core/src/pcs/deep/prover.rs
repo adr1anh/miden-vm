@@ -321,11 +321,11 @@ impl<EF> DeepPoly<EF> {
                     // Both buffers use the committed bit-reversed row order.
                     neg_f_reduced.par_iter_mut().enumerate().for_each(|(i, q)| {
                         let row = mask.row_slice(i).expect("mask has full LDE height");
-                        let r = EF::from_basis_coefficients_slice(&row).expect("validated mask width");
+                        let r =
+                            EF::from_basis_coefficients_slice(&row).expect("validated mask width");
                         *q = r + challenge_points * *q;
                     });
                 }
-
 
                 neg_f_reduced // now contains deep_evals
             });

@@ -33,7 +33,7 @@ use miden_core::{
     advice::AdviceInputs,
     field::QuadFelt,
     program::ExecutionClaim,
-    proof::{ExecutionProof, HashFunction, MAX_STARK_PROOF_BYTES},
+    proof::{ExecutionProof, ExecutionProofCompatibility, HashFunction, MAX_STARK_PROOF_BYTES},
 };
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
@@ -117,6 +117,11 @@ fn build_verifier_inputs(
     proof: &ExecutionProof,
     claim: &ExecutionClaim,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
+    if proof.compatibility().format() != ExecutionProofCompatibility::FORMAT_V2 {
+        return Err(RecursiveVerifierInputsError::UnsupportedProofFormat(
+            proof.compatibility().format(),
+        ));
+    }
     let vm = proof.vm();
     let stark = &vm.proof;
     if stark.hash_fn() != HashFunction::Eidos {
@@ -148,6 +153,8 @@ fn build_verifier_inputs(
 /// Errors returned while building the advice for recursive verification.
 #[derive(Debug, thiserror::Error)]
 pub enum RecursiveVerifierInputsError {
+    #[error("recursive VM verification does not support execution proof format {0}")]
+    UnsupportedProofFormat(u8),
     #[error("proof deserialization error: {0}")]
     ProofDeserialization(String),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
@@ -333,9 +340,9 @@ mod tests {
 
     use super::*;
 
-    /// The top-level entry rejects non-Eidos proofs up front, before touching the proof bytes.
+    /// The recursive adapter checks the profile and hash before parsing the proof.
     #[test]
-    fn recursive_verifier_inputs_reject_non_eidos_proofs() {
+    fn recursive_verifier_inputs_reject_unsupported_profiles_and_hashes() {
         let proof = ExecutionProof::new(
             VmProof {
                 proof: CoreStarkProof::new(Vec::new(), HashFunction::Blake3_256),
@@ -354,6 +361,16 @@ mod tests {
         assert!(matches!(
             err,
             RecursiveVerifierInputsError::UnsupportedHashFunction(HashFunction::Blake3_256)
+        ));
+        let native = ExecutionProof::new_zk(VmProof {
+            proof: CoreStarkProof::new(Vec::new(), HashFunction::Eidos),
+            precompile_root: miden_core::deferred::TRUE_DIGEST,
+        });
+        assert!(matches!(
+            RecursiveVerifierInputs::for_request(Word::default(), &native, &claim),
+            Err(RecursiveVerifierInputsError::UnsupportedProofFormat(
+                ExecutionProofCompatibility::FORMAT_ZK_V1
+            ))
         ));
     }
 

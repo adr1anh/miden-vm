@@ -6,11 +6,33 @@ pub(crate) mod preprocessed;
 pub mod ace;
 
 pub mod config {
+    use miden_air::vm::config as air_config;
+    pub use miden_air::vm::config::EIDOS_ZK_PREPROCESSED_COMMITMENT;
     use miden_core::program::domain::STARK_TRANSCRIPT;
+    use miden_stark::BlindingParams;
     pub use miden_stark::{
         config::{EidosConfig, RelationDigest},
         pcs::PcsParams,
     };
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
+    pub type EidosZkConfig = miden_stark::config::EidosZkConfig<ChaCha20Rng>;
+
+    /// Two private rows per FRI query plus three quadratic-extension OOD rotations.
+    pub const ZK_BLINDING_PARAMS: BlindingParams = BlindingParams {
+        log_h: (2 * air_config::NUM_QUERIES + 3 * 2).next_power_of_two().ilog2() as u8,
+    };
+
+    /// Private proof commitments use a fresh secret seed. The public setup uses the all-zero seed.
+    pub fn eidos_zk_config(seed: [u8; 32]) -> EidosZkConfig {
+        miden_stark::config::eidos_zk_config(
+            air_config::pcs_params(),
+            air_config::RELATION_DIGEST,
+            STARK_TRANSCRIPT,
+            ChaCha20Rng::from_seed(seed),
+        )
+    }
 
     /// Creates the Eidos configuration bound to the VM transcript domain.
     pub fn eidos_config(params: PcsParams, relation_digest: RelationDigest) -> EidosConfig {
@@ -45,6 +67,24 @@ pub mod config {
             )
             .expect("canonical VM statement");
             Preprocessed::build(&statement, config).expect("fixed And8 setup").commitment()
+        }
+
+        #[test]
+        fn eidos_zk_setup_commitment_is_current() {
+            let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
+                MidenMultiAir::new(),
+                vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
+                vec![],
+            )
+            .unwrap();
+            let setup =
+                Preprocessed::build_for_blinding(&statement, &super::eidos_zk_config([0; 32]))
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(
+                <[u64; 4]>::from(setup.commitment()),
+                super::EIDOS_ZK_PREPROCESSED_COMMITMENT
+            );
         }
 
         /// Each pinned And8 setup commitment must be the one its configuration builds from the

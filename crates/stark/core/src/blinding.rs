@@ -2,7 +2,8 @@
 
 use alloc::vec::Vec;
 
-use p3_field::TwoAdicField;
+use p3_challenger::CanObserve;
+use p3_field::{Field, TwoAdicField};
 use thiserror::Error;
 
 use crate::{
@@ -11,6 +12,33 @@ use crate::{
     order::{ShapeError, TraceOrder},
     pcs::params::PcsParams,
 };
+
+/// The caller's coefficient budget for each private witness and independent quotient mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlindingParams {
+    /// Base-two logarithm of the number of independent coefficients in each mask.
+    pub log_h: u8,
+}
+
+impl BlindingParams {
+    /// Compute the row count after physical repetition for an original power-of-two
+    /// trace and the AIR's log quotient degree. Resource estimates can use this
+    /// before allocating the witness. Invalid heights and arithmetic overflow return
+    /// `None`; the full planner also checks the field and PCS domain limits.
+    pub fn repeated_height(self, original_height: usize, log_quotient_degree: u8) -> Option<usize> {
+        if original_height < 2 || !original_height.is_power_of_two() {
+            return None;
+        }
+        let h = 1usize.checked_shl(self.log_h.into())?;
+        repeated_shape(original_height, log_quotient_degree, h).map(|(height, _)| height)
+    }
+
+    /// Bind the profile even when two budgets induce the same commitment geometry.
+    pub(crate) fn observe<F: Field, C: CanObserve<F>>(self, challenger: &mut C) {
+        challenger.observe(F::from_u32(u32::from_be_bytes(*b"BLND")));
+        challenger.observe(F::from_u8(self.log_h));
+    }
+}
 
 /// Geometry for one AIR. The PCS trace subgroup has order `2M`, where `M` is the
 /// number of rows after physical repetition of the original `N`-row trace.
@@ -119,21 +147,23 @@ impl<F: TwoAdicField> BlindingPlan<F> {
         let mut quotient_bound = 0;
         for (original_height, log_quotient_degree, log_capacity, quotient_excess) in shapes {
             let pcs_domain = pcs_max.try_sub_domain(log_capacity)?;
-            let repeated_height = pcs_domain.trace_height() / 2;
-            let virtual_lift = air_max.trace_height() / repeated_height;
-            // Q_i has degree at most D_i M_i + Δ_i − 1. Composing with X^ℓ_i
-            // multiplies its degree by ℓ_i. All sizes below fit the validated 2BL
-            // domain because Δ_i ≤ M_i and D_i ≤ B.
-            let native_degree = (repeated_height << log_quotient_degree) + quotient_excess - 1;
-            quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
-            max_log_degree = max_log_degree.max(log_quotient_degree);
-            airs.push(AirBlindingPlan {
+            let entry = AirBlindingPlan {
                 original_height,
                 log_quotient_degree,
                 hiding_coefficients,
                 quotient_excess,
                 pcs_domain,
-            });
+            };
+            let repeated_height = entry.repeated_height();
+            let virtual_lift = air_max.trace_height() / repeated_height;
+            // Q_i has degree at most D_i M_i + Δ_i − 1. Composing with X^ℓ_i
+            // multiplies its degree by ℓ_i. All sizes below fit the validated 2BL
+            // domain because Δ_i ≤ M_i and D_i ≤ B.
+            let native_degree =
+                (repeated_height << log_quotient_degree) + entry.quotient_excess() - 1;
+            quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
+            max_log_degree = max_log_degree.max(log_quotient_degree);
+            airs.push(entry);
         }
         let mut commitment_order: Vec<_> = (0..airs.len()).collect();
         commitment_order.sort_unstable_by_key(|&i| (airs[i].repeated_height(), i));
@@ -166,7 +196,7 @@ fn repeated_shape(n: usize, log_d: u8, h: usize) -> Option<(usize, usize)> {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum BlindingPlanError {
+pub enum BlindingPlanError {
     #[error(transparent)]
     Shape(#[from] ShapeError),
     #[error(transparent)]
@@ -199,10 +229,18 @@ mod tests {
         assert_eq!(air.physical_lift(), 1);
         assert_eq!(air.repeated_height(), 2);
         assert_eq!(air.quotient_excess(), 2);
+        assert_eq!(BlindingParams { log_h: 0 }.repeated_height(2, 3), Some(air.repeated_height()));
     }
 
     #[test]
     fn invalid_sizes_are_rejected_before_encoding() {
+        let params = BlindingParams { log_h: 2 };
+        for invalid_height in [0, 1, 3] {
+            assert_eq!(params.repeated_height(invalid_height, 1), None);
+        }
+        assert_eq!(params.repeated_height(8, 3), Some(32));
+        assert_eq!(params.repeated_height(8, u8::MAX), None);
+        assert_eq!(BlindingParams { log_h: u8::MAX }.repeated_height(8, 3), None);
         let airs = [PowerAir { power: 9 }];
         let order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3]).unwrap();
         let plan = |log_h, params: &PcsParams| {

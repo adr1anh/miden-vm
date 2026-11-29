@@ -16,7 +16,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use p3_challenger::{CanFinalizeDigest, CanObserve};
+use p3_challenger::CanFinalizeDigest;
 use p3_field::{ExtensionField, Field, TwoAdicField};
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +26,9 @@ pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptErro
 use crate::{
     StarkConfig,
     air::{LiftedAir, MultiAir},
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
-    order::TraceOrder,
-    pcs::{DeepMaskLocation, PcsError, observe_deep_mask, proof::PcsProof},
+    pcs::{DeepMaskLocation, PcsError, proof::PcsProof},
+    protocol::opening_points,
     transcript::{Channel, VerifierChannel, VerifierTranscript},
     verifier::{VerifierError, VerifierInstance},
 };
@@ -50,14 +49,14 @@ pub(crate) fn quotient_mask_location(has_preprocessed: bool) -> DeepMaskLocation
 /// transcript data.
 ///
 /// The proof's AIR ordering is *not* stored. Both sides reconstruct it with a
-/// stable sort by `(log_trace_height, instance_index)`, where `instance_index`
+/// stable sort by commitment height and instance index, where the index
 /// is the AIR's position in [`crate::air::Statement::airs`]. The derived
 /// order then drives commitment grouping, aux-value layout, quotient accumulation, and PCS
 /// opening widths. The proof therefore commits to the instance-order heights,
 /// not an explicit ordering permutation.
 ///
-/// [`Self::log_trace_heights`] exposes the proof-supplied heights. Verification validates their
-/// shape against the AIRs and binds them into the Fiat-Shamir transcript.
+/// [`Self::log_trace_heights`] exposes the original heights. After replay,
+/// [`StarkProof::air_order`] maps each private commitment position to its AIR.
 // Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
@@ -170,12 +169,10 @@ where
     L::F: Field,
     EF: ExtensionField<L::F>,
 {
-    /// AIR ordering reconstructed from the proof's log trace heights.
-    /// Validated and observed into the challenger by
-    /// [`from_data`](Self::from_data). Read its data through
-    /// [`log_trace_heights`](Self::log_trace_heights) and
-    /// [`air_order`](Self::air_order).
-    trace_order: TraceOrder,
+    /// Original AIR heights in statement order, bound into the transcript.
+    log_trace_heights: Vec<u8>,
+    /// Instance index of each main/auxiliary matrix in commitment order.
+    air_order: Vec<u8>,
     /// Main trace commitment.
     pub(crate) main_commit: L::Commitment,
     /// Auxiliary trace commitment.
@@ -199,13 +196,14 @@ where
     /// Per-AIR log₂ trace heights in instance order (matches
     /// [`crate::air::Statement::airs`] position-for-position).
     pub fn log_trace_heights(&self) -> &[u8] {
-        self.trace_order.log_heights()
+        &self.log_trace_heights
     }
 
     /// The proof's AIR ordering: position `j` holds the instance index of the
-    /// AIR at proof position `j`. Derived deterministically from the heights.
+    /// AIR at proof position `j`. The selected protocol derives this order from
+    /// the statement and original heights.
     pub fn air_order(&self) -> Vec<u8> {
-        self.trace_order.instance_indices().to_vec()
+        self.air_order.clone()
     }
 
     /// Parse a STARK transcript from a verifier instance, proof data, and a challenger.
@@ -239,50 +237,10 @@ where
     {
         let config = instance.config();
         let statement = instance.statement();
-        let preprocessed_commitment = instance.preprocessed_commitment();
-
-        // Validate proof heights against host bounds, periodic lengths, and fixed preprocessing
-        // heights before deriving the table-to-AIR mapping or parsing openings.
-        let trace_order = TraceOrder::from_log_heights::<L::F, EF, _>(
-            statement.airs(),
-            data.log_trace_heights.clone(),
-        )?;
-
-        let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
-        let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
-
-        let log_blowup = config.pcs().log_blowup();
-        let log_max_trace_height = trace_order.max_log_height();
-        let max_lde_domain = LiftedDomain::<L::F>::try_canonical(log_max_trace_height, log_blowup)?;
-
-        observe_deep_mask::<L::F, _>(&mut challenger, instance.deep_mask);
-        // The preprocessed commitment is a trusted statement input and must be bound
-        // before the rest of the instance data, matching the prover/verifier transcript.
-        if let Some(commitment) = preprocessed_commitment {
-            challenger.observe(commitment.clone());
-        }
-
-        // `Statement::observe` absorbs statement-owned inputs. The protocol then
-        // binds the proof's instance count and log trace heights in instance order.
-        statement.observe(&mut challenger, trace_order.log_heights());
-        trace_order.observe_shape::<L::F, _>(&mut challenger);
-
+        let geometry = instance.geometry(data.log_trace_heights.clone())?;
+        let proof_ordered_airs = geometry.private_airs(statement.airs());
+        instance.observe_statement(&geometry.original_order, &mut challenger);
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
-
-        // Infer quotient degree from symbolic AIR analysis (max across all AIRs)
-        let max_log_quotient_degree = proof_ordered_airs
-            .iter()
-            .map(|&air| log_quotient_degree::<L::F, EF, _>(air))
-            .max()
-            .expect("TraceOrder construction rejects empty AIR sets");
-        if max_log_quotient_degree > log_blowup {
-            return Err(DomainError::ConstraintDegreeTooHigh {
-                log_quotient: max_log_quotient_degree,
-                log_blowup,
-            }
-            .into());
-        }
-        let quotient_degree = 1usize << max_log_quotient_degree as usize;
 
         // 1. Receive main trace commitment
         let main_commit = channel.receive_commitment()?.clone();
@@ -319,14 +277,15 @@ where
         let quotient_commit = channel.receive_commitment()?.clone();
 
         // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
-        let z: EF = max_lde_domain.sample_ood_point(&mut channel);
-        let h = max_lde_domain.trace_subgroup().generator();
-        let z_next = z * h;
+        let [z, z_next] = opening_points::<L::F, EF>(
+            &geometry.pcs_max,
+            geometry.reconstruction.lifted(),
+            &mut channel,
+        );
 
         let commitments = instance.commitment_groups(
-            &trace_order,
+            &geometry,
             &proof_ordered_airs,
-            quotient_degree,
             [main_commit.clone(), aux_commit.clone(), quotient_commit.clone()],
         );
 
@@ -335,7 +294,7 @@ where
             config.pcs(),
             config.lmcs(),
             &commitments,
-            &max_lde_domain,
+            &geometry.pcs_max,
             [z, z_next],
             instance.deep_mask,
             &mut channel,
@@ -347,10 +306,12 @@ where
 
         // 10. Finalize transcript and extract digest
         let digest = channel.finalize()?;
+        let (log_trace_heights, air_order) = geometry.into_proof_shape();
 
         Ok((
             Self {
-                trace_order,
+                log_trace_heights,
+                air_order,
                 main_commit,
                 aux_commit,
                 all_aux_values,

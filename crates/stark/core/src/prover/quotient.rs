@@ -6,7 +6,6 @@
 //!   (`n_j -> N`) by cyclic repetition, and Horner-fold a new AIR's contribution in via beta.
 //! - [`commit_quotient`]: Decompose Q(gJ) into chunks and commit on gK.
 
-#[cfg(test)]
 pub(crate) mod blinded;
 
 use alloc::{format, vec, vec::Vec};

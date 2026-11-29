@@ -15,6 +15,32 @@ pub fn prover_peak_bytes(heights: &[usize; MIDEN_AIR_COUNT], params: &PcsParams)
     memory_model(params)?.prover_peak_bytes(heights)
 }
 
+/// Native PCS capacities in instance order for the VM's blinded Eidos profile.
+pub(crate) fn zk_capacities(
+    heights: &[usize; MIDEN_AIR_COUNT],
+    params: &PcsParams,
+) -> Option<[usize; MIDEN_AIR_COUNT]> {
+    miden_stark::memory::blinded_capacities::<Felt, QuadFelt, _, MIDEN_AIR_COUNT>(
+        &MidenMultiAir::new(),
+        heights,
+        params,
+        crate::setup::config::ZK_BLINDING_PARAMS,
+    )
+}
+
+/// Supplies the blinded VM memory model with the caller's byte limit.
+#[cfg(feature = "prover")]
+pub fn blinded_budget(limit_bytes: u64) -> ProvingBudget<MIDEN_AIR_COUNT> {
+    let model = ProverMemoryModel::from_multi_air_blinded::<Felt, QuadFelt, _>(
+        &MidenMultiAir::new(),
+        &miden_air::vm::config::pcs_params(),
+        crate::setup::config::ZK_BLINDING_PARAMS,
+        miden_stark::config::LMCS_SALT_ELEMENTS,
+    )
+    .expect("canonical blinded VM memory model fits");
+    ProvingBudget::new(model, limit_bytes)
+}
+
 /// Default maximum estimated proving memory: 64 GiB.
 pub const DEFAULT_MAX_PROVER_MEMORY_BYTES: u64 = 64 << 30;
 
@@ -81,6 +107,37 @@ mod tests {
     fn zero_heights_cost_nothing() {
         let params = pcs_params();
         assert_eq!(prover_peak_bytes(&[0, 0, 0, 0], &params), Some(0));
+    }
+
+    #[test]
+    fn blinded_capacities_check_shape_and_doubled_domain() {
+        let params = pcs_params();
+        let heights = [64, 64, 64, AND8_LOOKUP_TRACE_HEIGHT];
+        assert_eq!(
+            zk_capacities(&heights, &params),
+            Some([2048, 2048, 512, 2 * AND8_LOOKUP_TRACE_HEIGHT]),
+        );
+        assert!(zk_capacities(&[3; MIDEN_AIR_COUNT], &params).is_none());
+        assert!(zk_capacities(&[1 << 29; MIDEN_AIR_COUNT], &params).is_none());
+    }
+
+    #[cfg(feature = "prover")]
+    #[test]
+    fn blinded_budget_charges_quotient_deep_and_salts_on_top_of_preprocessed_setup() {
+        let params = pcs_params();
+        let heights = [64, 64, 64, AND8_LOOKUP_TRACE_HEIGHT];
+        let capacities = zk_capacities(&heights, &params).unwrap();
+        let capacity = 2 * AND8_LOOKUP_TRACE_HEIGHT as u64;
+        let lde_rows = 8 * capacity;
+        let salt_bytes = 8 * miden_stark::config::LMCS_SALT_ELEMENTS as u64;
+        // Two interpolation buffers, R and composition, and salts for three private trees,
+        // all FRI layers (one full tree), and the And8 setup at the global height.
+        let extra = 2 * 16 * 8 * capacity + 2 * 16 * lde_rows + 5 * salt_bytes * lde_rows;
+        let expected = prover_peak_bytes(&capacities, &params).unwrap() + extra * 5 / 4;
+        let budget = blinded_budget(expected);
+        assert_eq!(budget.prover_peak_bytes(&heights), Some(expected));
+        assert!(budget.max_any_height() >= AND8_LOOKUP_TRACE_HEIGHT);
+        assert!(budget.prover_peak_bytes(&[3; MIDEN_AIR_COUNT]).is_none());
     }
 
     #[test]

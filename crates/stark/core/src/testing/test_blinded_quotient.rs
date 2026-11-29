@@ -15,7 +15,10 @@ use super::{
     test_witness_blinding::ORIGINAL,
 };
 use crate::{
-    air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, WindowAccess, log2_strict_u8},
+    air::{
+        AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, WindowAccess,
+        log2_strict_u8,
+    },
     blinding::BlindingPlan,
     domain::{Coset, TwoAdicSubgroup},
     lmcs::{Lmcs, LmcsTree},
@@ -35,11 +38,14 @@ use crate::{
     util::packing::row_to_packed_ext,
 };
 
-/// Each AIR has one public column p, one main column equal to p on the trace, and one
+mod native;
+
+/// Each AIR has a main column equal to its setup polynomial (zero when absent) and a
 /// constant auxiliary column. The window constraints below vanish on every original trace.
 struct QuotientAir {
     instance: usize,
     power: u64,
+    has_setup: bool,
 }
 
 impl QuotientAir {
@@ -102,13 +108,13 @@ impl BaseAir<Felt> for QuotientAir {
         1
     }
     fn preprocessed_width(&self) -> usize {
-        1
+        usize::from(self.has_setup)
     }
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        let h = TwoAdicSubgroup::<Felt>::new(log2_strict_u8(ORIGINAL[self.instance]));
-        Some(RowMajorMatrix::new_col(
-            h.points().into_iter().map(|t| self.public_column(t)).collect(),
-        ))
+        self.has_setup.then(|| {
+            let h = TwoAdicSubgroup::<Felt>::new(log2_strict_u8(ORIGINAL[self.instance]));
+            RowMajorMatrix::new_col(h.points().into_iter().map(|t| self.public_column(t)).collect())
+        })
     }
     fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
         Cow::Owned(vec![vec![Felt::ONE, Felt::NEG_ONE]])
@@ -119,11 +125,11 @@ impl LiftedAir<Felt, QuadFelt> for QuotientAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn log_preprocessed_height(&self) -> Option<u8> {
-        Some(log2_strict_u8(ORIGINAL[self.instance]))
+        self.has_setup.then(|| log2_strict_u8(ORIGINAL[self.instance]))
     }
 
     fn num_randomness(&self) -> usize {
-        0
+        1
     }
     fn aux_width(&self) -> usize {
         1
@@ -136,21 +142,35 @@ impl LiftedAir<Felt, QuadFelt> for QuotientAir {
         main: &RowMajorMatrix<Felt>,
         _: &[Felt],
         _: &[Felt],
-        _: &[QuadFelt],
+        challenges: &[QuadFelt],
     ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        (
-            RowMajorMatrix::new_col(vec![self.aux_value(); main.height()]),
-            vec![self.aux_value()],
-        )
+        assert_eq!(main.height(), ORIGINAL[self.instance]);
+        let value = self.aux_value() + challenges[0];
+        (RowMajorMatrix::new_col(vec![value; main.height()]), vec![value])
+    }
+
+    fn build_aux_trace_with_preprocessed(
+        &self,
+        main: &RowMajorMatrix<Felt>,
+        preprocessed: Option<&RowMajorMatrix<Felt>>,
+        air_inputs: &[Felt],
+        aux_inputs: &[Felt],
+        challenges: &[QuadFelt],
+    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+        assert_eq!(preprocessed, self.has_setup.then_some(main));
+        self.build_aux_trace(main, air_inputs, aux_inputs, challenges)
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
-        let public = builder.preprocessed();
         let local: AB::Expr = main.current_slice()[0].into();
         let next: AB::Expr = main.next_slice()[0].into();
-        let public_local: AB::Expr = public.current_slice()[0].into();
-        let public_next: AB::Expr = public.next_slice()[0].into();
+        let (public_local, public_next): (AB::Expr, AB::Expr) = if self.has_setup {
+            let public = builder.preprocessed();
+            (public.current_slice()[0].into(), public.next_slice()[0].into())
+        } else {
+            (AB::Expr::ZERO, AB::Expr::ZERO)
+        };
         let local_diff = local - public_local;
         let next_diff = next - public_next;
         let periodic: AB::Expr = builder.periodic_values()[0].into();
@@ -168,7 +188,11 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let mut config = test_config();
     config.pcs = PcsParams::new(3, 1, 2, 1, 1, 5, 1).unwrap();
     let powers = [2, 9, 3, 2];
-    let airs = core::array::from_fn::<_, 4, _>(|i| QuotientAir { instance: i, power: powers[i] });
+    let airs = core::array::from_fn::<_, 4, _>(|i| QuotientAir {
+        instance: i,
+        power: powers[i],
+        has_setup: true,
+    });
     let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &ORIGINAL).unwrap();
     let plan = BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 2, &config.pcs).unwrap();
     assert_eq!(order.instance_indices(), &[1, 2, 0, 3]);
@@ -193,7 +217,10 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
             .iter()
             .map(|&i| {
                 let rows = if auxiliary {
-                    airs[i].build_aux_trace(&setup_rows[i], &[], &[], &[]).0.flatten_to_base()
+                    airs[i]
+                        .build_aux_trace(&setup_rows[i], &[], &[], &[QuadFelt::ZERO])
+                        .0
+                        .flatten_to_base()
                 } else {
                     setup_rows[i].clone()
                 };
@@ -214,14 +241,15 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let aux_values = airs.each_ref().map(|air| vec![air.aux_value()]);
     let alpha = QuadFelt::new([Felt::TWO, Felt::ONE]);
     let beta = QuadFelt::new([Felt::ONE, Felt::TWO]);
+    let public_values = core::array::from_fn::<_, 4, _>(|_| Vec::new());
     let evaluator = BlindedQuotientEvaluator {
         plan: &plan,
         airs: &airs,
         main: &main,
         aux: &aux,
         preprocessed: Some((&setup, &setup_indices)),
-        public_values: &[],
-        randomness: &[],
+        public_values: &public_values,
+        randomness: &[QuadFelt::ZERO],
         aux_values: &aux_values,
         alpha,
     };

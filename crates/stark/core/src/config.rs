@@ -14,8 +14,9 @@ mod miden;
 use core::marker::PhantomData;
 
 pub use miden::{
-    Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, blake3_256_config,
-    eidos_config, keccak_config, observe_protocol_params, relation_digest,
+    Blake3Config, EidosConfig, EidosZkConfig, KeccakConfig, MidenStarkConfig, RelationDigest,
+    blake3_256_config, eidos_config, eidos_zk_config, keccak_config, observe_protocol_params,
+    relation_digest,
 };
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
@@ -148,6 +149,21 @@ pub type EidosLmcs = LmcsConfig<
     EidosLmcsCompressor,
     DIGEST_WIDTH,
     DIGEST_WIDTH,
+>;
+
+/// Number of fresh base-field salt elements per Eidos hiding LMCS leaf.
+pub const LMCS_SALT_ELEMENTS: usize = 4;
+
+/// Salted Eidos commitments used for blinded proofs.
+pub type EidosHidingLmcs<R> = crate::lmcs::hiding_config::HidingLmcsConfig<
+    PackedFelt,
+    [u64; PACKED_LANES],
+    EidosLmcsHasher,
+    EidosLmcsCompressor,
+    R,
+    DIGEST_WIDTH,
+    DIGEST_WIDTH,
+    LMCS_SALT_ELEMENTS,
 >;
 
 /// Creates the Eidos LMCS configuration used by Miden STARK proofs.

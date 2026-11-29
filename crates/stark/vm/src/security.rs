@@ -1,9 +1,12 @@
 //! Security reports for authenticated VM proofs.
-use miden_air::vm::security::{AIR_SHAPE, FIXED_LOOKUP_ERROR_TERMS, RAW_WIDTHS};
 #[cfg(test)]
 use miden_air::vm::security::{
     BITS_PER_QUERY, COLLISION_RESISTANCE, COMPOSITION_TERM, DEEP_BASE, FIXED_POINT_FRACTIONAL_BITS,
     FIXED_POINT_ONE, FOLDING_BASE, LOOKUP_BASE, OOD_BASE, SECURITY_CAP,
+};
+use miden_air::vm::{
+    MIDEN_AIR_COUNT,
+    security::{AIR_SHAPE, FIXED_LOOKUP_ERROR_TERMS, RAW_WIDTHS},
 };
 #[cfg(test)]
 use miden_air::vm::{
@@ -77,6 +80,36 @@ pub fn proof_security_parameters(
     )
 }
 
+/// Builds security parameters for the native blinded Eidos profile from the original AIR heights.
+///
+/// FRI tests capacity K = 2L. A divided difference can admit a source of degree K, so the OOD
+/// identity must allow one extra degree. The DEEP mask also reserves the constant batching slot.
+pub fn zk_proof_security_parameters(
+    pcs_params: &PcsParams,
+    log_heights: &[u8],
+    num_kernel_procedures: u32,
+    alignment: usize,
+) -> Option<ProofSecurityParameters> {
+    let logs: &[u8; MIDEN_AIR_COUNT] = log_heights.try_into().ok()?;
+    let mut heights = [0; MIDEN_AIR_COUNT];
+    for (&log_height, height) in logs.iter().zip(&mut heights) {
+        *height = 1usize.checked_shl(u32::from(log_height))?;
+    }
+    let capacities = crate::memory::zk_capacities(&heights, pcs_params)?;
+    let log_capacity = capacities.iter().max()?.ilog2();
+    let mut parameters = proof_security_parameters(
+        pcs_params,
+        log_capacity,
+        num_kernel_procedures,
+        alignment,
+        HashFunction::Eidos,
+    );
+    parameters.air_shape.num_deep_terms =
+        Some(parameters.air_shape.num_deep_terms?.checked_add(1)?);
+    parameters.source_degree_slack = 1;
+    Some(parameters)
+}
+
 fn mvm_security_parameters_from_protocol(
     protocol_params: ProtocolParams,
     log_final_degree: u32,
@@ -99,6 +132,7 @@ fn mvm_security_parameters_from_protocol(
             ..AIR_SHAPE
         },
         num_ood_points: NUM_OOD_POINTS,
+        source_degree_slack: 0,
         num_lookup_boundary_terms: FIXED_LOOKUP_ERROR_TERMS + num_kernel_procedures,
     }
 }
@@ -112,6 +146,84 @@ mod tests {
     use p3_security::{ErrorBits, fixed};
 
     use super::{testing::*, *};
+
+    #[test]
+    fn blinded_security_grades_capacity_mask_and_source_degree() {
+        use p3_security::budget::report::OUT_OF_DOMAIN_LABEL;
+
+        let pcs = config::pcs_params();
+        let ordinary =
+            proof_security_parameters(&pcs, 16, 0, COMMITMENT_ALIGNMENT, HashFunction::Eidos);
+        let blinded =
+            zk_proof_security_parameters(&pcs, &[6, 6, 6, 16], 0, COMMITMENT_ALIGNMENT).unwrap();
+        assert_eq!(ordinary.source_degree_slack, 0);
+        assert_eq!(blinded.source_degree_slack, 1);
+        assert_eq!(blinded.instance_shape.log_max_height, 17);
+        assert_eq!(blinded.protocol_params, ordinary.protocol_params);
+        assert_eq!(
+            blinded.air_shape.num_deep_terms,
+            Some(ordinary.air_shape.num_deep_terms.unwrap() + 1)
+        );
+        assert_eq!(blinded.num_ood_points, 2);
+        let nominal = ProofSecurityParameters { source_degree_slack: 0, ..blinded };
+        for (rounded, base) in blinded
+            .conjectured_security_report()
+            .terms()
+            .iter()
+            .zip(nominal.conjectured_security_report().terms())
+        {
+            let charge = if rounded.label == OUT_OF_DOMAIN_LABEL {
+                fixed::from_bits(1)
+            } else {
+                0
+            };
+            assert_eq!(rounded.bits, base.bits.saturating_sub(charge));
+        }
+        assert!(zk_proof_security_parameters(&pcs, &[6; 3], 0, COMMITMENT_ALIGNMENT).is_none());
+        assert!(
+            zk_proof_security_parameters(&pcs, &[u8::MAX; 4], 0, COMMITMENT_ALIGNMENT).is_none()
+        );
+    }
+
+    #[test]
+    fn proven_source_slack_charges_both_deep_bounds_at_each_list_size() {
+        use p3_security::{Regime, proximity::list_size_ldr_m, report::DEEP_LABEL};
+
+        let pcs = config::pcs_params();
+        let mut parameters =
+            zk_proof_security_parameters(&pcs, &[6, 6, 6, 16], 0, COMMITMENT_ALIGNMENT).unwrap();
+        let capacity = (1u64 << parameters.instance_shape.log_max_height) as f64;
+        let combo = f64::from(parameters.air_shape.max_combo.max(parameters.num_ood_points));
+        let chunks = f64::from(parameters.air_shape.num_quotient_chunks);
+        // Force first the quotient-split bound and then the AIR-degree bound to dominate.
+        for degree in [1, parameters.air_shape.num_quotient_chunks + 2] {
+            parameters.air_shape.max_constraint_degree = degree;
+            let report = parameters.proven_security_report();
+            let nominal = ProofSecurityParameters { source_degree_slack: 0, ..parameters }
+                .proven_security_report();
+            let ldr = report.ldr.as_ref().unwrap();
+            let Regime::ListDecoding { m } = ldr.regime else {
+                panic!("expected list decoding");
+            };
+            let list_size = list_size_ldr_m(usize::from(pcs.log_blowup()), m);
+            let k = capacity + f64::from(parameters.source_degree_slack);
+            let degree_bound = (f64::from(degree) * (k + combo - 1.0) + k - 1.0)
+                .max((chunks + 1.0) * k + combo - 1.0);
+            for (regime, list_size) in [(&report.udr, 1.0), (ldr, list_size)] {
+                let deep = regime.terms().iter().find(|term| term.label == DEEP_LABEL).unwrap();
+                assert!(deep.bits.bits() <= 125.0 - (degree_bound * list_size).log2() + 1e-12);
+            }
+            // Hold the capacity fixed: enlarging the source degree affects only the OOD test in
+            // UDR.
+            for (charged, base) in report.udr.terms().iter().zip(nominal.udr.terms()) {
+                if charged.label == DEEP_LABEL {
+                    assert!(charged.bits.bits() < base.bits.bits());
+                } else {
+                    assert_eq!(charged.bits.bits(), base.bits.bits());
+                }
+            }
+        }
+    }
 
     /// The deployed preset has about 57 proven query bits in LDR, versus about 39 in UDR.
     /// Selecting a regime must use the complete bound, including DEEP column batching.

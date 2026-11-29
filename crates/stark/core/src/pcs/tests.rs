@@ -235,10 +235,13 @@ fn deep_mask_can_be_the_only_full_height_matrix() {
 
 #[test]
 fn fri_rejects_composition_missing_authenticated_mask() {
-    use crate::transcript::{Channel, ProverChannel};
     use p3_field::PrimeCharacteristicRing;
 
-    use crate::{lmcs::tree_indices::TreeIndices, pcs::deep::prover::DeepPoly};
+    use crate::{
+        lmcs::tree_indices::TreeIndices,
+        pcs::deep::prover::DeepPoly,
+        transcript::{Channel, ProverChannel},
+    };
 
     let params = test_params();
     let lmcs = test_lmcs();

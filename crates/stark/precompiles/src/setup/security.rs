@@ -75,6 +75,7 @@ pub fn proof_security_parameters(
         hash_fn,
         air_shape: air_shape_for(alignment),
         num_ood_points: NUM_OOD_POINTS,
+        source_degree_slack: 0,
         num_lookup_boundary_terms: FIXED_LOOKUP_ERROR_TERMS,
     }
 }

@@ -38,6 +38,7 @@ miden-vm-stark = { workspace = true, features = ["prover"] }
 miden-processor.workspace = true
 
 # External dependencies
+rand.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
@@ -45,6 +46,7 @@ miden-air.workspace = true
 miden-air-definitions.workspace = true
 miden-crypto.workspace = true
 miden-stark.workspace = true
+rand_chacha.workspace = true
 rayon.workspace = true
 miden-assembly.workspace = true
 miden-debug-types = { workspace = true, features = ["std"] }

@@ -256,6 +256,8 @@ pub struct ExecutionProofCompatibility {
 impl ExecutionProofCompatibility {
     /// Execution proof transport format carrying portable singleton witnesses.
     pub const FORMAT_V2: u8 = 2;
+    /// Native blinded Eidos VM protocol, with a settled precompile root.
+    pub const FORMAT_ZK_V1: u8 = 3;
 
     /// Creates a proof compatibility declaration for format `2`.
     ///
@@ -284,6 +286,16 @@ impl ExecutionProofCompatibility {
     pub fn current() -> Self {
         Self::new(alloc::vec![CURRENT_VM_VERIFIER_ROOT], alloc::vec![CURRENT_PVM_VERIFIER_ROOT])
             .expect("current execution proof compatibility must not contain duplicate roots")
+    }
+
+    /// Compatibility of the native blinded VM protocol. Recursive verification requires a
+    /// verifier for the same transcript and commitment layout.
+    pub const fn native_zk() -> Self {
+        Self {
+            format: Self::FORMAT_ZK_V1,
+            vm_verifier_roots: Vec::new(),
+            pvm_verifier_roots: Vec::new(),
+        }
     }
 
     /// Returns the transport format.
@@ -349,6 +361,12 @@ impl ExecutionProof {
     /// Creates an execution proof with the compatibility declared by the current prover.
     pub fn new(vm: VmProof, precompile: PrecompileStatus) -> Self {
         Self::from_parts(ExecutionProofCompatibility::current(), vm, precompile)
+    }
+
+    /// Packages a blinded Eidos VM proof for an execution with a settled precompile root.
+    /// The native verifier authenticates the root and checks the selected protocol.
+    pub const fn new_zk(vm: VmProof) -> Self {
+        Self::from_parts(ExecutionProofCompatibility::native_zk(), vm, PrecompileStatus::Empty)
     }
 
     /// Creates an execution proof from its compatibility, VM proof, and precompile state.
@@ -429,37 +447,49 @@ impl Serializable for ExecutionProof {
         target.write_u8(self.compatibility.format);
         self.compatibility.vm_verifier_roots.write_into(target);
         self.compatibility.pvm_verifier_roots.write_into(target);
-        self.write_into_v2(target);
+        self.write_body(target);
     }
 }
 
 impl Deserializable for ExecutionProof {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         let format = source.read_u8()?;
-        if format != ExecutionProofCompatibility::FORMAT_V2 {
-            return Err(DeserializationError::InvalidValue(format!(
-                "unsupported execution proof format {format}"
-            )));
-        }
-
-        let vm_verifier_roots = Vec::<Word>::read_from(source)?;
-        let pvm_verifier_roots = Vec::<Word>::read_from(source)?;
-        let compatibility = ExecutionProofCompatibility::new(vm_verifier_roots, pvm_verifier_roots)
-            .map_err(|error| DeserializationError::InvalidValue(error.to_string()))?;
-
-        Self::read_from_v2(source, compatibility)
+        let compatibility = match format {
+            ExecutionProofCompatibility::FORMAT_V2 => {
+                let vm_verifier_roots = Vec::<Word>::read_from(source)?;
+                let pvm_verifier_roots = Vec::<Word>::read_from(source)?;
+                ExecutionProofCompatibility::new(vm_verifier_roots, pvm_verifier_roots)
+                    .map_err(|error| DeserializationError::InvalidValue(error.to_string()))?
+            },
+            ExecutionProofCompatibility::FORMAT_ZK_V1 => {
+                // This profile has exactly two empty recursive-verifier root lists.
+                if source.read_usize()? != 0 || source.read_usize()? != 0 {
+                    return Err(DeserializationError::InvalidValue(
+                        "native blinded proofs must have empty recursive verifier root lists"
+                            .into(),
+                    ));
+                }
+                ExecutionProofCompatibility::native_zk()
+            },
+            _ => {
+                return Err(DeserializationError::InvalidValue(format!(
+                    "unsupported execution proof format {format}"
+                )));
+            },
+        };
+        Self::read_body(source, compatibility)
     }
 
     fn min_serialized_size() -> usize {
         u8::min_serialized_size()
             + Vec::<Word>::min_serialized_size()
             + Vec::<Word>::min_serialized_size()
-            + ExecutionProof::min_serialized_size_v2()
+            + ExecutionProof::min_body_size()
     }
 }
 
 impl ExecutionProof {
-    fn write_into_v2<W: ByteWriter>(&self, target: &mut W) {
+    fn write_body<W: ByteWriter>(&self, target: &mut W) {
         match &self.precompile {
             PrecompileStatus::Deferred(precompile) => {
                 target.write_u8(DEFERRED_PROOF_DISCRIMINANT);
@@ -479,11 +509,28 @@ impl ExecutionProof {
         }
     }
 
-    fn read_from_v2<R: ByteReader>(
+    fn read_body<R: ByteReader>(
         source: &mut R,
         compatibility: ExecutionProofCompatibility,
     ) -> Result<Self, DeserializationError> {
         let discriminant = source.read_u8()?;
+        if compatibility.format() == ExecutionProofCompatibility::FORMAT_ZK_V1 {
+            if discriminant != COMPLETE_PROOF_DISCRIMINANT {
+                return Err(DeserializationError::InvalidValue(
+                    "the native blinded proof profile requires a complete VM proof".into(),
+                ));
+            }
+            let vm = VmProof::read_from(source)?;
+            if vm.proof.hash_fn() != HashFunction::Eidos
+                || vm.precompile_root != crate::deferred::TRUE_DIGEST
+                || source.read_bool()?
+            {
+                return Err(DeserializationError::InvalidValue(
+                    "the native blinded proof profile requires Eidos and an empty precompile obligation".into(),
+                ));
+            }
+            return Ok(Self::new_zk(vm));
+        }
         if !matches!(discriminant, DEFERRED_PROOF_DISCRIMINANT | COMPLETE_PROOF_DISCRIMINANT) {
             return Err(DeserializationError::InvalidValue(format!(
                 "invalid execution proof discriminant {discriminant}"
@@ -505,7 +552,7 @@ impl ExecutionProof {
         Ok(Self { compatibility, vm, precompile })
     }
 
-    fn min_serialized_size_v2() -> usize {
+    fn min_body_size() -> usize {
         u8::min_serialized_size()
             + VmProof::min_serialized_size()
             + Option::<PrecompileProof>::min_serialized_size()
@@ -780,8 +827,41 @@ mod tests {
     }
 
     #[test]
+    fn native_zk_wire_profile_requires_eidos_and_empty_obligations() {
+        let proof = ExecutionProof::new_zk(vm_proof(TRUE_DIGEST));
+        let bytes = proof.to_bytes();
+        assert_eq!(bytes[0], ExecutionProofCompatibility::FORMAT_ZK_V1);
+        assert_eq!(ExecutionProof::read_from_bytes(&bytes).unwrap(), proof);
+        assert!(proof.compatibility().vm_verifier_roots().is_empty());
+        assert!(proof.compatibility().pvm_verifier_roots().is_empty());
+
+        let mut with_roots = versioned(vm_proof(TRUE_DIGEST), PrecompileStatus::Empty).to_bytes();
+        with_roots[0] = ExecutionProofCompatibility::FORMAT_ZK_V1;
+        assert!(ExecutionProof::read_from_bytes(&with_roots).is_err());
+        let mut wrong_hash = vm_proof(TRUE_DIGEST);
+        wrong_hash.proof = StarkProof::new(Vec::new(), HashFunction::Blake3_256);
+        let (deferred, deferred_root) = wire();
+        for malformed in [
+            ExecutionProof::new_zk(wrong_hash),
+            ExecutionProof::new_zk(vm_proof(deferred_root)),
+            ExecutionProof::from_parts(
+                ExecutionProofCompatibility::native_zk(),
+                vm_proof(deferred_root),
+                PrecompileStatus::Deferred(deferred),
+            ),
+            ExecutionProof::from_parts(
+                ExecutionProofCompatibility::native_zk(),
+                vm_proof(TRUE_DIGEST),
+                PrecompileStatus::Proven(precompile_proof(&[root(1)])),
+            ),
+        ] {
+            assert!(ExecutionProof::read_from_bytes(&malformed.to_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn versioned_proof_decoder_rejects_unknown_format_before_body() {
-        for version in [0, 1, ExecutionProofCompatibility::FORMAT_V2 + 1] {
+        for version in [0, 1, ExecutionProofCompatibility::FORMAT_ZK_V1 + 1] {
             let error = ExecutionProof::read_from_bytes(&[version]).unwrap_err();
             assert!(matches!(error, DeserializationError::InvalidValue(message)
                 if message.contains("unsupported execution proof format")));

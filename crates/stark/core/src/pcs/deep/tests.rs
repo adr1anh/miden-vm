@@ -2,7 +2,6 @@
 
 use alloc::vec;
 
-use crate::transcript::TranscriptData;
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_util::reverse_bits_len;
 use proof::DeepProof;
@@ -22,6 +21,7 @@ use crate::{
             verifier_channel_with_commitment,
         },
     },
+    transcript::TranscriptData,
 };
 
 /// End-to-end: prover's `DeepPoly.open()` must match verifier's channel-based openings.
