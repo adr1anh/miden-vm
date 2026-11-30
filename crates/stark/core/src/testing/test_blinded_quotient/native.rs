@@ -68,7 +68,7 @@ fn inputs(
             has_setup: setup_instances.contains(&instance),
         })
         .collect();
-    let traces = airs
+    let traces: Vec<_> = airs
         .iter()
         .map(|air| {
             air.preprocessed_trace().unwrap_or_else(|| {
@@ -76,7 +76,9 @@ fn inputs(
             })
         })
         .collect();
-    let statement = Statement::new(QuotientBatch(airs), vec![], vec![]).unwrap();
+    let first_rows =
+        traces.iter().enumerate().map(|(i, trace)| (i, vec![trace.values[0]])).collect();
+    let statement = Statement::new(QuotientBatch(airs), first_rows, vec![]).unwrap();
     ProverStatement::new(statement, traces).unwrap()
 }
 
@@ -169,6 +171,23 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
     let make_inputs = || inputs(&[0, 1, 2, 3], &[1, 2]);
     let first = make_inputs();
     let setup = Preprocessed::build_for_blinding(first.statement(), &config).unwrap().unwrap();
+    // AIRs 1 and 2 claim different first rows and occupy private commitment slots 2 and 0.
+    let mut swapped = first.statement().air_inputs().to_vec();
+    assert_ne!(swapped[1], swapped[2]);
+    swapped.swap(1, 2);
+    let swapped_statement = Statement::new(
+        QuotientBatch(first.statement().airs().to_vec()),
+        swapped.into_iter().enumerate().collect(),
+        vec![],
+    )
+    .unwrap();
+    let swapped_verifier = VerifierInstance::new_blinded(
+        &config,
+        &swapped_statement,
+        Some(setup.commitment()),
+        params,
+    )
+    .unwrap();
     let tree = setup.committed().tree();
     assert_eq!(tree.leaves().iter().map(Matrix::height).collect::<Vec<_>>(), [128, 256]);
     let legacy = Preprocessed::build(first.statement(), &config).unwrap();
@@ -187,6 +206,7 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
             VerifierInstance::new_blinded(&config, &statement, Some(setup.commitment()), params)
                 .unwrap();
         assert_eq!(verifier.verify(&output.proof, test_challenger()).unwrap(), output.digest);
+        assert!(swapped_verifier.verify(&output.proof, test_challenger()).is_err());
         let (parsed, digest) =
             StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
         assert_eq!(digest, output.digest);

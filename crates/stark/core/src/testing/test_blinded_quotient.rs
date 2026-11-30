@@ -41,7 +41,8 @@ use crate::{
 mod native;
 
 /// Each AIR has a main column equal to its setup polynomial (zero when absent) and a
-/// constant auxiliary column. The window constraints below vanish on every original trace.
+/// constant auxiliary column. Its public input claims the first value of the main column.
+#[derive(Clone)]
 struct QuotientAir {
     instance: usize,
     power: u64,
@@ -79,9 +80,15 @@ impl QuotientAir {
         let n = ORIGINAL[self.instance];
         let last = TwoAdicSubgroup::<Felt>::new(log2_strict_u8(n)).generator_inverse();
         let v = t.exp_u64(n as u64) - QuadFelt::ONE;
+        // local_diff is main(t) - setup(t). The first-row claim is setup(1).
+        let setup_delta = if self.has_setup {
+            t.square() - QuadFelt::ONE
+        } else {
+            QuadFelt::ZERO
+        };
         let constraints = [
             (t - last) * next_diff.exp_u64(self.power),
-            v / (t - QuadFelt::ONE) * local_diff,
+            v / (t - QuadFelt::ONE) * (local_diff + setup_delta),
             t.exp_u64((n / 2) as u64) * local_diff, // periodic column [1, -1]
             v / (t - last) * aux_diff,
         ];
@@ -105,6 +112,9 @@ impl QuotientAir {
 
 impl BaseAir<Felt> for QuotientAir {
     fn width(&self) -> usize {
+        1
+    }
+    fn num_public_values(&self) -> usize {
         1
     }
     fn preprocessed_width(&self) -> usize {
@@ -171,14 +181,14 @@ impl LiftedAir<Felt, QuadFelt> for QuotientAir {
         } else {
             (AB::Expr::ZERO, AB::Expr::ZERO)
         };
-        let local_diff = local - public_local;
         let next_diff = next - public_next;
+        let first = builder.public_values()[0];
         let periodic: AB::Expr = builder.periodic_values()[0].into();
         let aux: AB::ExprEF = builder.permutation().current_slice()[0].into();
         let expected: AB::ExprEF = builder.permutation_values()[0].clone().into();
         builder.when_transition().assert_zero(next_diff.exp_u64(self.power));
-        builder.when_first_row().assert_zero(local_diff.clone());
-        builder.assert_zero(periodic * local_diff);
+        builder.when_first_row().assert_eq(local.clone(), first);
+        builder.assert_zero(periodic * (local - public_local));
         builder.when_last_row().assert_eq_ext(aux, expected);
     }
 }
@@ -200,6 +210,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     assert_eq!(plan.quotient_bound, 575);
 
     let setup_rows = airs.each_ref().map(|air| air.preprocessed_trace().unwrap());
+    let public_values = setup_rows.each_ref().map(|rows| vec![rows.values[0]]);
     let setup_ldes = order
         .instance_indices()
         .iter()
@@ -218,7 +229,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
             .map(|&i| {
                 let rows = if auxiliary {
                     airs[i]
-                        .build_aux_trace(&setup_rows[i], &[], &[], &[QuadFelt::ZERO])
+                        .build_aux_trace(&setup_rows[i], &public_values[i], &[], &[QuadFelt::ZERO])
                         .0
                         .flatten_to_base()
                 } else {
@@ -241,7 +252,6 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let aux_values = airs.each_ref().map(|air| vec![air.aux_value()]);
     let alpha = QuadFelt::new([Felt::TWO, Felt::ONE]);
     let beta = QuadFelt::new([Felt::ONE, Felt::TWO]);
-    let public_values = core::array::from_fn::<_, 4, _>(|_| Vec::new());
     let evaluator = BlindedQuotientEvaluator {
         plan: &plan,
         airs: &airs,
