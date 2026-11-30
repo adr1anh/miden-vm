@@ -236,12 +236,18 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
                     setup_rows[i].clone()
                 };
                 let width = rows.width();
-                blinded_trace_lde(&config.dft, rows, &plan.airs[i], &mut |limbs| {
-                    for (j, slot) in limbs.iter_mut().enumerate() {
-                        *slot =
-                            airs[i].mask_coefficient(j / width, usize::from(auxiliary) + j % width);
-                    }
-                })
+                blinded_trace_lde(
+                    &config.dft,
+                    rows,
+                    &plan.airs[i],
+                    plan.hiding_coefficients,
+                    &mut |limbs| {
+                        for (j, slot) in limbs.iter_mut().enumerate() {
+                            *slot = airs[i]
+                                .mask_coefficient(j / width, usize::from(auxiliary) + j % width);
+                        }
+                    },
+                )
                 .unwrap()
             })
             .collect();

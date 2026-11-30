@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     air::log2_strict_u8,
-    blinding::{AirBlindingPlan, BlindingPlan},
+    blinding::BlindingPlan,
     domain::{Coset, TwoAdicSubgroup},
     lmcs::{Lmcs, LmcsTree},
     order::TraceOrder,
@@ -35,7 +35,6 @@ pub(super) const ORIGINAL: [usize; 4] = [32, 8, 16, 64];
 const QUOTIENT_CHUNKS: [usize; 4] = [1, 8, 2, 1];
 const PHYSICAL_LIFT: [usize; 4] = [1, 4, 1, 1];
 const REPEATED: [usize; 4] = [32, 32, 16, 64];
-const EXCESS: [usize; 4] = [8, 32, 11, 8];
 const VIRTUAL_LIFT: [usize; 4] = [2, 2, 4, 1];
 const H: usize = 4;
 
@@ -56,7 +55,7 @@ fn masked_witness<F: Field>(y: F, instance: usize, tag: usize) -> F {
 
 fn encode_and_check(
     dft: &Dft,
-    plan: &AirBlindingPlan<Felt>,
+    plan: &BlindingPlan<Felt>,
     group: usize,
     instance: usize,
 ) -> <Dft as TwoAdicSubgroupDft<Felt>>::Evaluations {
@@ -70,7 +69,8 @@ fn encode_and_check(
     };
     let width = trace.width();
     let mut draws = 0;
-    let lde = blinded_trace_lde(dft, trace.clone(), plan, &mut |limbs| {
+    let air = &plan.airs[instance];
+    let lde = blinded_trace_lde(dft, trace.clone(), air, plan.hiding_coefficients, &mut |limbs| {
         for limb in limbs {
             let tag = column_tag(group, instance, draws % width);
             *limb = Felt::from_usize(H * tag + draws / width);
@@ -79,7 +79,7 @@ fn encode_and_check(
     })
     .unwrap();
     assert_eq!(draws, H * width);
-    let native = plan.pcs_domain();
+    let native = air.pcs_domain();
     assert_eq!(lde.dimensions(), p3_matrix::Dimensions { width, height: native.lde_height() });
     for (row, y) in native.lde_coset().points().into_iter().enumerate() {
         for (col, &actual) in lde.row_slice(row).unwrap().iter().enumerate() {
@@ -108,9 +108,13 @@ fn encoder_requires_original_rows_before_sampling_masks() {
     let plan =
         BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 2, &TEST_PCS_PARAMS).unwrap();
     let repeated = RowMajorMatrix::new_col(vec![Felt::ZERO; plan.airs[0].repeated_height()]);
-    let result = blinded_trace_lde(&Dft::default(), repeated, &plan.airs[0], &mut |_| {
-        panic!("a rejected trace must not consume randomness")
-    });
+    let result = blinded_trace_lde(
+        &Dft::default(),
+        repeated,
+        &plan.airs[0],
+        plan.hiding_coefficients,
+        &mut |_| panic!("a rejected trace must not consume randomness"),
+    );
     assert!(matches!(
         result,
         Err(BlindedTraceError::InvalidShape { original_height: 8, .. })
@@ -129,13 +133,12 @@ fn mixed_height_blinded_witness_openings() {
     assert_eq!(plan.commitment_order, [2, 0, 1, 3]);
     assert_eq!(plan.pcs_max.trace_height(), 128);
     assert_eq!(plan.pcs_max.lde_height(), 1024);
+    assert_eq!(plan.hiding_coefficients, H);
     for (i, air) in plan.airs.iter().enumerate() {
         assert_eq!(air.original_height(), ORIGINAL[i]);
         assert_eq!(1usize << air.log_quotient_degree(), QUOTIENT_CHUNKS[i]);
         assert_eq!(air.physical_lift(), PHYSICAL_LIFT[i]);
         assert_eq!(air.repeated_height(), REPEATED[i]);
-        assert_eq!(air.quotient_excess(), EXCESS[i]);
-        assert_eq!(air.hiding_coefficients(), H);
         assert_eq!(air.pcs_domain().trace_height(), 2 * REPEATED[i]);
         assert_eq!(
             air.pcs_domain().lde_shift(),
@@ -149,7 +152,7 @@ fn mixed_height_blinded_witness_openings() {
         let ldes = plan
             .commitment_order
             .iter()
-            .map(|&i| encode_and_check(&dft, &plan.airs[i], group, i))
+            .map(|&i| encode_and_check(&dft, &plan, group, i))
             .collect();
         lmcs.build_aligned_tree(ldes)
     });

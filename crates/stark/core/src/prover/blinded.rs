@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     StarkConfig,
-    air::{LiftedAir, MultiAir, ProverStatement, Statement, log2_strict_u8},
+    air::{LiftedAir, MultiAir, ProverStatement, Statement},
     blinding::{BlindingParams, BlindingPlan, BlindingPlanError},
     domain::Coset,
     lmcs::Lmcs,
@@ -67,18 +67,8 @@ where
     /// Evaluate the folded numerator divided by `Y^M - 1` on its `2 D_i M` native samples.
     pub(crate) fn native_evals(&self, commitment_position: usize) -> Vec<EF> {
         let instance = self.plan.commitment_order[commitment_position];
-        let entry = &self.plan.airs[instance];
         let air = &self.airs[instance];
-        let air_max = self.plan.reconstruction.lifted();
-        let log_sampling_factor = entry.log_quotient_degree() + 1;
-        let native = air_max
-            .try_sub_domain(log2_strict_u8(entry.repeated_height()))
-            .expect("the batch includes the repeated height")
-            .evaluation_domain(log_sampling_factor);
-        let original = air_max
-            .try_sub_domain(log2_strict_u8(entry.original_height()))
-            .expect("the original height divides the repeated height")
-            .evaluation_domain(log_sampling_factor);
+        let (native, original) = self.plan.quotient_sampling_domains(instance);
 
         let main = self.main.evals_on_quotient_domain(commitment_position, &native);
         let aux = self.aux.evals_on_quotient_domain(commitment_position, &native);
@@ -281,7 +271,9 @@ where
     let ldes = plan
         .commitment_order
         .iter()
-        .map(|&i| blinded_trace_lde(config.dft(), trace(i), &plan.airs[i], fill))
+        .map(|&i| {
+            blinded_trace_lde(config.dft(), trace(i), &plan.airs[i], plan.hiding_coefficients, fill)
+        })
         .collect::<Result<_, _>>()?;
     Ok(Committed::new(config.lmcs().build_aligned_tree(ldes)))
 }

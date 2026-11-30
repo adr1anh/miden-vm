@@ -39,7 +39,8 @@ impl<F: TwoAdicField> PeriodicLde<F> {
     /// columns with smaller periods have been repeated cyclically to the maximum period.
     ///
     /// # Arguments
-    /// - `domain`: The evaluation domain (trace + LDE + constraint degree)
+    /// - `domain` is the native quotient grid. Its trace height, shift, and sampling factor
+    ///   determine where the periodic columns are evaluated.
     /// - `repeated_matrix`: Periodic columns extended to a common height (max period), or `None` if
     ///   there are no periodic columns
     ///
@@ -57,7 +58,7 @@ impl<F: TwoAdicField> PeriodicLde<F> {
             "periodic column period ({max_period}) exceeds trace height ({})",
             1 << domain.log_trace_height() as usize,
         );
-        let log_blowup = domain.log_quotient_degree() as usize;
+        let log_sampling_factor = usize::from(domain.log_sampling_factor());
 
         // Compute the coset shift for the max-period subgroup.
         //
@@ -69,7 +70,7 @@ impl<F: TwoAdicField> PeriodicLde<F> {
 
         // Compute LDE
         let ldes = Radix2DFTSmallBatch::<F>::default()
-            .coset_lde_batch(repeated_matrix, log_blowup, period_shift)
+            .coset_lde_batch(repeated_matrix, log_sampling_factor, period_shift)
             .to_row_major_matrix();
 
         Self { ldes: Some(ldes) }

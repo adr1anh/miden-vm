@@ -46,8 +46,6 @@ impl BlindingParams {
 pub(crate) struct AirBlindingPlan<F: TwoAdicField> {
     original_height: usize,
     log_quotient_degree: u8,
-    hiding_coefficients: usize,
-    quotient_excess: usize,
     pcs_domain: LiftedDomain<F>,
 }
 
@@ -68,15 +66,6 @@ impl<F: TwoAdicField> AirBlindingPlan<F> {
         self.log_quotient_degree
     }
 
-    pub(crate) fn hiding_coefficients(&self) -> usize {
-        self.hiding_coefficients
-    }
-
-    /// The honest quotient has degree strictly below `D * M + quotient_excess`.
-    pub(crate) fn quotient_excess(&self) -> usize {
-        self.quotient_excess
-    }
-
     pub(crate) fn pcs_domain(&self) -> &LiftedDomain<F> {
         &self.pcs_domain
     }
@@ -86,6 +75,8 @@ impl<F: TwoAdicField> AirBlindingPlan<F> {
 pub(crate) struct BlindingPlan<F: TwoAdicField> {
     /// Entries indexed by the original statement's AIR index.
     pub(crate) airs: Vec<AirBlindingPlan<F>>,
+    /// Coefficients per witness mask and per independent quotient mask in this batch.
+    pub(crate) hiding_coefficients: usize,
     pub(crate) pcs_max: LiftedDomain<F>,
     /// The D cosets of height L defining the verifier's quotient reconstruction.
     pub(crate) reconstruction: EvaluationDomain<F>,
@@ -150,8 +141,6 @@ impl<F: TwoAdicField> BlindingPlan<F> {
             let entry = AirBlindingPlan {
                 original_height,
                 log_quotient_degree,
-                hiding_coefficients,
-                quotient_excess,
                 pcs_domain,
             };
             let repeated_height = entry.repeated_height();
@@ -159,8 +148,7 @@ impl<F: TwoAdicField> BlindingPlan<F> {
             // Q_i has degree at most D_i M_i + Δ_i − 1. Composing with X^ℓ_i
             // multiplies its degree by ℓ_i. All sizes below fit the validated 2BL
             // domain because Δ_i ≤ M_i and D_i ≤ B.
-            let native_degree =
-                (repeated_height << log_quotient_degree) + entry.quotient_excess() - 1;
+            let native_degree = (repeated_height << log_quotient_degree) + quotient_excess - 1;
             quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
             max_log_degree = max_log_degree.max(log_quotient_degree);
             airs.push(entry);
@@ -169,11 +157,29 @@ impl<F: TwoAdicField> BlindingPlan<F> {
         commitment_order.sort_unstable_by_key(|&i| (airs[i].repeated_height(), i));
         Ok(Self {
             airs,
+            hiding_coefficients,
             pcs_max,
             reconstruction: air_max.evaluation_domain(max_log_degree),
             quotient_bound,
             commitment_order,
         })
+    }
+
+    /// The witness grid has `2 Dᵢ Mᵢ` points. Raising each point to the physical lift
+    /// `mᵢ = Mᵢ / Nᵢ` gives the `2 Dᵢ Nᵢ`-point grid for selectors and preprocessed columns.
+    pub(crate) fn quotient_sampling_domains(
+        &self,
+        instance: usize,
+    ) -> (EvaluationDomain<F>, EvaluationDomain<F>) {
+        let air = &self.airs[instance];
+        let sample = |height| {
+            self.reconstruction
+                .lifted()
+                .try_sub_domain(log2_strict_u8(height))
+                .expect("each original and repeated height divides the batch height")
+                .evaluation_domain(air.log_quotient_degree + 1)
+        };
+        (sample(air.repeated_height()), sample(air.original_height))
     }
 
     /// All 2DL samples used by the prover's aggregate coset IFFT.
@@ -211,25 +217,54 @@ pub enum BlindingPlanError {
 mod tests {
     use alloc::vec;
 
+    use p3_field::PrimeCharacteristicRing;
+
     use super::*;
-    use crate::testing::{
-        configs::goldilocks_poseidon2::{Felt, QuadFelt},
-        params::TEST_PCS_PARAMS,
-        test_per_air_degree::PowerAir,
+    use crate::{
+        domain::Coset,
+        testing::{
+            configs::goldilocks_poseidon2::{Felt, QuadFelt},
+            params::TEST_PCS_PARAMS,
+            test_per_air_degree::PowerAir,
+        },
     };
 
     #[test]
-    fn one_coefficient_mask_fits_the_smallest_trace() {
-        let airs = [PowerAir { power: 9 }];
-        let order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![1]).unwrap();
-        let plan =
-            BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 0, &TEST_PCS_PARAMS).unwrap();
-        let air = &plan.airs[0];
-        assert_eq!(air.hiding_coefficients(), 1);
-        assert_eq!(air.physical_lift(), 1);
-        assert_eq!(air.repeated_height(), 2);
-        assert_eq!(air.quotient_excess(), 2);
-        assert_eq!(BlindingParams { log_h: 0 }.repeated_height(2, 3), Some(air.repeated_height()));
+    fn single_air_geometry() {
+        // A single AIR has no virtual lift, so the aggregate quotient bound is D*M + excess.
+        for (n, power, log_h, m, d, excess) in [
+            (2, 9, 0, 1, 8, 2), // A one-coefficient mask fits the smallest trace.
+            (8, 3, 2, 2, 2, 12),
+            (32, 2, 2, 1, 1, 8),
+            (8, 9, 2, 4, 8, 32),
+            (16, 3, 2, 1, 2, 11),
+            (64, 2, 2, 1, 1, 8),
+        ] {
+            let airs = [PowerAir { power }];
+            let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &[n]).unwrap();
+            let plan =
+                BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, log_h, &TEST_PCS_PARAMS)
+                    .unwrap();
+            let air = &plan.airs[0];
+            let repeated = m * n;
+            assert_eq!(
+                BlindingParams { log_h }.repeated_height(n, air.log_quotient_degree()),
+                Some(repeated)
+            );
+            assert_eq!(plan.hiding_coefficients, 1 << log_h);
+            assert_eq!(air.physical_lift(), m);
+            assert_eq!(air.pcs_domain().trace_height(), 2 * repeated);
+            assert_eq!(plan.quotient_bound, d * repeated + excess);
+
+            let (native, original) = plan.quotient_sampling_domains(0);
+            assert_eq!(native.size(), 2 * d * repeated);
+            assert_eq!(original.size(), 2 * d * n);
+            assert_eq!(native.point_at(1).exp_u64(m as u64), original.point_at(1));
+            assert_eq!(plan.aggregate_grid(), native);
+            assert_eq!(plan.reconstruction.size(), d * repeated);
+            assert_eq!(plan.reconstruction.quotient_degree(), d);
+            assert_eq!(plan.reconstruction.point_at(1), native.point_at(2));
+        }
     }
 
     #[test]

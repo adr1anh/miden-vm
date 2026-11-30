@@ -46,7 +46,7 @@ where
         &coeffs,
         &plan.reconstruction,
         plan.quotient_bound,
-        plan.airs[0].hiding_coefficients(),
+        plan.hiding_coefficients,
         fill_random,
     )?;
     drop(coeffs);

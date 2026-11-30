@@ -82,12 +82,8 @@ where
 {
     /// Return a zero-copy view of matrix `m` on the quotient evaluation domain.
     ///
-    /// This returns evaluations over the quotient coset `gJ ⊆ gK` for matrix `m`,
-    /// sized to the per-matrix trace height times `eval_domain.quotient_degree()`.
-    ///
-    /// The tree commits to LDE evaluations on `gK` (size `N·B`). The `RowMajorMatrix`
-    /// stores bit-reversed evaluations; `gJ` appears as the first `N·D` rows, so this is
-    /// a zero-copy prefix view followed by `bit_reverse_rows()` to expose natural order.
+    /// The quotient coset is contained in the matrix's committed LDE coset. In bit-reversed
+    /// storage it occupies the first `eval_domain.size()` rows. The view exposes natural order.
     ///
     /// # Panics
     ///
@@ -214,8 +210,9 @@ where
 ///
 /// The input rows interpolate `w` on the original subgroup of size `N`. Spacing its
 /// coefficients by the physical lift `m = M/N` repeats the original rows on the subgroup
-/// of size `M`, where the mask vanishes. The filler supplies one independent base-field
-/// coefficient per column for each of the `h` coefficients of `r`, in row-major order.
+/// of size `M`, where the mask vanishes. Each column's mask polynomial `r` has
+/// `h = hiding_coefficients` independent base-field coefficients, with `1 ≤ h ≤ M` by
+/// construction. Row `k` of the filler's buffer holds the coefficient of `Y^k` for each column.
 /// Flattened extension-field columns use the same encoding for each basis coordinate.
 ///
 /// Returns an error if the trace shape disagrees with the plan or the output matrix size
@@ -224,6 +221,7 @@ pub(crate) fn blinded_trace_lde<F, D>(
     dft: &D,
     trace: RowMajorMatrix<F>,
     plan: &crate::blinding::AirBlindingPlan<F>,
+    hiding_coefficients: usize,
     fill_random: &mut dyn FnMut(&mut [F]),
 ) -> Result<D::Evaluations, BlindedTraceError>
 where
@@ -255,7 +253,8 @@ where
 
     // The upper rows store Y^M r(Y). Subtract the same r(Y) from the low coefficients.
     let (low, high) = coefficients.values.split_at_mut(plan.repeated_height() * width);
-    let mask = &mut high[..plan.hiding_coefficients() * width];
+    debug_assert!((1..=plan.repeated_height()).contains(&hiding_coefficients));
+    let mask = &mut high[..hiding_coefficients * width];
     fill_random(mask);
     for (coefficient, &random) in low.iter_mut().zip(mask.iter()) {
         *coefficient -= random;

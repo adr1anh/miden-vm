@@ -484,15 +484,13 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         self.lde_coset.shift()
     }
 
-    /// Pair this domain with a quotient degree to form an
-    /// `EvaluationDomain<F>`, the value carried through the constraint /
-    /// quotient layer of the protocol.
+    /// Select the evaluation coset with `2^log_sampling_factor` samples per trace row.
     ///
     /// # Panics
-    /// Panics if `log_quotient_degree > self.log_blowup()`.
+    /// Panics if `log_sampling_factor > self.log_blowup()`.
     #[inline]
-    pub fn evaluation_domain(self, log_quotient_degree: u8) -> EvaluationDomain<F> {
-        EvaluationDomain::new(self, log_quotient_degree)
+    pub fn evaluation_domain(self, log_sampling_factor: u8) -> EvaluationDomain<F> {
+        EvaluationDomain::new(self, log_sampling_factor)
     }
 
     // ============ Selector computation ============
@@ -642,9 +640,12 @@ pub fn quotient_recomposition_inputs<F: TwoAdicField>(
 // EvaluationDomain
 // ============================================================================
 
-/// The order-`2^(log_trace_height + log_quotient_degree)` coset on which the
-/// quotient polynomial is evaluated, paired with its protocol context (the
-/// parent [`LiftedDomain`] for OOD lifting and PCS interop).
+/// An evaluation coset of `trace_height * sampling_factor` points. Advancing by the
+/// sampling factor in natural order rotates the trace by one row.
+///
+/// For an AIR, [`log_quotient_degree`] gives the log₂ chunk count. With `D` chunks,
+/// the reconstruction domain consists of `D` cosets of the trace subgroup. Ordinary
+/// quotient sampling uses factor `D`, and blinded quotient sampling uses `2D`.
 ///
 /// Implements [`Coset`] directly: `&eval_domain` *is* the evaluation coset,
 /// sharing the parent's LDE shift. Use [`Coset::points`], [`Coset::shift`],
@@ -656,30 +657,27 @@ pub fn quotient_recomposition_inputs<F: TwoAdicField>(
 ///
 /// # Invariant
 ///
-/// `log_quotient_degree ≤ lifted.log_blowup()` (enforced at construction).
-/// The "quotient degree" `D = 2^log_quotient_degree` is the number of chunks
-/// the quotient polynomial Q is decomposed into; the value comes from
-/// [`log_quotient_degree`].
+/// `log_sampling_factor ≤ lifted.log_blowup()` (enforced at construction).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EvaluationDomain<F: TwoAdicField> {
     domain: LiftedDomain<F>,
-    log_quotient_degree: u8,
+    log_sampling_factor: u8,
 }
 
 impl<F: TwoAdicField> EvaluationDomain<F> {
-    /// Pair `domain` with `log_quotient_degree`.
+    /// Pair `domain` with its log sampling factor.
     ///
     /// # Panics
     ///
-    /// Panics if `log_quotient_degree > domain.log_blowup()`.
+    /// Panics if `log_sampling_factor > domain.log_blowup()`.
     #[inline]
-    pub fn new(domain: LiftedDomain<F>, log_quotient_degree: u8) -> Self {
+    pub fn new(domain: LiftedDomain<F>, log_sampling_factor: u8) -> Self {
         let log_blowup = domain.log_blowup();
         assert!(
-            log_quotient_degree <= log_blowup,
-            "quotient log degree {log_quotient_degree} exceeds blowup {log_blowup}"
+            log_sampling_factor <= log_blowup,
+            "log sampling factor {log_sampling_factor} exceeds blowup {log_blowup}"
         );
-        Self { domain, log_quotient_degree }
+        Self { domain, log_sampling_factor }
     }
 
     /// The parent [`LiftedDomain`] — used to reach trace/LDE-side accessors
@@ -689,17 +687,28 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
         &self.domain
     }
 
-    /// Log₂ of the quotient degree (number of chunks Q is decomposed into).
+    /// Log₂ of the ratio of evaluation coset size to trace height.
     #[inline]
-    pub fn log_quotient_degree(&self) -> u8 {
-        self.log_quotient_degree
+    pub(crate) fn log_sampling_factor(&self) -> u8 {
+        self.log_sampling_factor
     }
 
-    /// Quotient degree: `2^log_quotient_degree` — the number of chunks Q is
-    /// decomposed into.
+    /// Number of samples per trace row, also the stride to the next row in natural order.
+    #[inline]
+    pub(crate) fn sampling_factor(&self) -> usize {
+        1 << self.log_sampling_factor
+    }
+
+    /// Log₂ of the quotient chunk count when this coset defines the reconstruction basis.
+    #[inline]
+    pub fn log_quotient_degree(&self) -> u8 {
+        self.log_sampling_factor()
+    }
+
+    /// Number of quotient chunks when this coset defines the reconstruction basis.
     #[inline]
     pub fn quotient_degree(&self) -> usize {
-        1 << self.log_quotient_degree as usize
+        self.sampling_factor()
     }
 
     /// Derive the nodes and weights of the quotient reconstruction basis on this coset.
@@ -731,7 +740,7 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     }
 
     /// The evaluation coset's underlying subgroup (order
-    /// `2^(log_trace_height + log_quotient_degree)`).
+    /// `2^(log_trace_height + log_sampling_factor)`).
     #[inline]
     pub fn subgroup(&self) -> TwoAdicSubgroup<F> {
         TwoAdicSubgroup::new(self.log_size())
@@ -741,29 +750,25 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     /// point of this coset (natural order).
     ///
     /// For each coset point `xᵢ = s · ωⁱ` (where `s = self.shift()` is the LDE
-    /// shift and `ω = self.generator()` generates this coset's size-`2^(N+D)`
-    /// subgroup):
+    /// shift and `ω = self.generator()` generates this coset's subgroup):
     /// - `is_first_row[i]  = Z_H(xᵢ) / (xᵢ − 1)`
     /// - `is_last_row[i]   = Z_H(xᵢ) / (xᵢ − ω_H⁻¹)`
     /// - `is_transition[i] = xᵢ − ω_H⁻¹`
     ///
     /// where `Z_H(x) = x^N_H − 1` is the trace subgroup's vanishing and `ω_H`
-    /// is its generator. `Z_H(xᵢ)` is periodic with `2^log_quotient_degree`
-    /// distinct values across the coset; we batch-invert the unique
-    /// denominators.
+    /// is its generator. The numerator `Z_H(xᵢ)` repeats every `sampling_factor` points.
+    /// For each boundary selector we batch-invert its denominators across the full coset.
     pub fn selectors(&self) -> Selectors<Vec<F>> {
         let log_trace_height = self.log_trace_height();
         let coset_size = self.size();
         let shift = self.shift();
 
-        // Z_H(x) = x^N_H − 1 over this coset is periodic with
-        // 2^log_quotient_degree distinct values.
         let s_pow_n = shift.exp_power_of_2(log_trace_height as usize);
         let blowup_subgroup = self.subgroup().shrink(log_trace_height);
         let z_h_periodic: Vec<F> = blowup_subgroup
             .generator()
             .shifted_powers(s_pow_n)
-            .take(1 << self.log_quotient_degree as usize)
+            .take(self.sampling_factor())
             .map(|x| x - F::ONE)
             .collect();
         let period = z_h_periodic.len();
@@ -789,14 +794,12 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
         }
     }
 
-    /// The `D = self.quotient_degree()` distinct values of `1 / Z_H` on this
-    /// evaluation coset, where `Z_H(X) = X^N − 1` and `N = 2^log_trace_height`.
-    ///
-    /// `Z_H` cycles with period `D` over the `N · D` points of the coset, so
-    /// callers index with `evals[i & (D − 1)]` to get `1 / Z_H(xᵢ)` for the
-    /// `i`-th point of the domain.
+    /// Return the `sampling_factor` distinct values of `1 / Z_H(xᵢ)` in natural order.
+    /// For trace height `N`, the powers `xᵢᴺ` repeat after that many points, so one
+    /// batch inversion of `Z_H(xᵢ) = xᵢᴺ − 1` covers the full coset. Read entry
+    /// `i % sampling_factor` for point `xᵢ`.
     pub fn inv_vanishing_evals(&self) -> Vec<F> {
-        let num_distinct = self.quotient_degree();
+        let num_distinct = self.sampling_factor();
         let s_pow_n = self.shift().exp_power_of_2(self.log_trace_height() as usize);
         let omega_d = self.subgroup().shrink(self.log_trace_height()).generator();
         let z_h_evals: Vec<F> =
@@ -806,12 +809,12 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
 
     /// Reconstruct `Q(z)` from `D` quotient chunk evaluations.
     ///
-    /// The quotient `Q` is committed as `D = self.quotient_degree()` chunk
-    /// polynomials `qₜ` of degree `< N`, one per `H`-coset inside `J`: `qₜ`
-    /// agrees with `Q` on the coset `g · ω_Jᵗ · H`. The verifier opens all
-    /// `qₜ(z)` at the same OOD point `z` and recombines them into `Q(z)` here.
+    /// Each chunk `qₜ` agrees with `Q` on the `t`-th trace coset. The blinding update
+    /// vanishes on that coset. The encoder correlates the updates so that the chunks
+    /// satisfy `Q(X) = Σₜ Lₜ(X) qₜ(X)` everywhere, where `Lₜ` selects coset `t`.
+    /// The verifier evaluates this identity using all chunk openings at the same OOD point `z`.
     ///
-    /// The map `x → xᴺ` collapses each coset `g · ω_Jᵗ · H` to a single
+    /// The map `x → (x/s)ᴺ` collapses each coset `s · ω_Jᵗ · H` to a single
     /// `D`-th root of unity. Let `ωₛ = ω_Jᴺ` (a `D`-th root of unity) and
     /// `u = (z / s)ᴺ` where `s = self.shift()`. Then `Q(z)` is the
     /// barycentric interpolation of the values `qₜ(z)` at the points `ωₛᵗ`:
@@ -852,10 +855,10 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
 }
 
 impl<F: TwoAdicField> Coset<F> for EvaluationDomain<F> {
-    /// `log_trace_height + log_quotient_degree` — the eval coset's order.
+    /// Log₂ of the number of evaluation points.
     #[inline]
     fn log_size(&self) -> u8 {
-        self.domain.log_trace_height() + self.log_quotient_degree
+        self.domain.log_trace_height() + self.log_sampling_factor
     }
 
     /// The evaluation coset shares the parent LDE coset's shift.
