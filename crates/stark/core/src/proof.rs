@@ -160,7 +160,7 @@ where
     Ch: VerifierChannel<F = F>,
 {
     let main = channel.receive_commitment()?.clone();
-    let num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
     let randomness = (0..num_randomness).map(|_| channel.sample_algebra_element()).collect();
     let aux = channel.receive_commitment()?.clone();
     let aux_values = geometry

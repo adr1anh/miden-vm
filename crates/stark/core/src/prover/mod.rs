@@ -411,7 +411,7 @@ where
     MA: MultiAir<F, EF>,
 {
     let airs = statement.airs();
-    let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
 
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
