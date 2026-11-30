@@ -12,7 +12,7 @@ and application acceptance policy.
 
 ## Trace construction and budgets
 
-Low-level processor callers supply a budget before trace construction:
+For an ordinary VM proof, supply the canonical budget when building the trace.
 
 ```rust,ignore
 let budget = miden_vm_stark::memory::canonical_budget(max_prover_memory_bytes);
@@ -42,3 +42,20 @@ at runtime.
 constants live in `miden_air::vm::security`; this backend's `security` module constructs the
 VM-specific inputs to the shared estimator. Generic configuration factories and security estimators
 live in `miden_stark::{config,security}`.
+
+## Native blinded Eidos proofs
+
+For an execution with no deferred precompile work, build the trace with
+`memory::blinded_budget(max_prover_memory_bytes)` and pass it to `prover::prove_zk(trace, rng)`
+with fresh private randomness. The execution claim, original AIR heights, and LogUp summaries
+are public.
+
+For each AIR, the prover and memory model start from its padded height and use the mask budget
+and quotient degree to compute the height after physical repetition. The PCS coefficient capacity
+is twice that height. The memory estimate uses these capacities and includes quotient interpolation,
+the DEEP mask and composition, and commitment salts.
+
+`verifier::verify_zk(claim, proof_bytes)` selects the blinded Eidos configuration and its public
+And8 setup root. The returned security parameters use the maximum coefficient capacity checked by
+FRI. The DEEP batching count includes the mask, and the out-of-domain bound accounts for one extra
+source degree.

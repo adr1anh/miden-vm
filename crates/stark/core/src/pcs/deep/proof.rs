@@ -7,9 +7,8 @@ use p3_matrix::dense::RowMajorMatrix;
 
 use crate::{
     pcs::{
-        DeepMaskLocation,
         deep::{DeepParams, read_eval_matrices},
-        verifier::CommitmentGroup,
+        verifier::AlignedCommitment,
     },
     transcript::{TranscriptError, VerifierChannel},
 };
@@ -54,23 +53,14 @@ where
     /// location against the logical commitment layout.
     pub(in crate::pcs) fn read_from_channel<Ch>(
         params: DeepParams,
-        commitments: &[CommitmentGroup<Ch::Commitment>],
+        commitments: &[AlignedCommitment<'_, Ch::Commitment>],
         num_eval_points: usize,
-        mask: Option<DeepMaskLocation>,
         channel: &mut Ch,
     ) -> Result<Self, TranscriptError>
     where
         Ch: VerifierChannel<F = F>,
     {
-        let mut group_widths: Vec<&[usize]> =
-            commitments.iter().map(|g| g.widths.as_slice()).collect();
-        let mut source_widths;
-        if let Some(location) = mask {
-            source_widths = commitments[location.group].widths.clone();
-            source_widths.remove(location.matrix);
-            group_widths[location.group] = &source_widths;
-        }
-        let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, num_eval_points, channel)?;
+        let evals = read_eval_matrices::<F, EF, Ch>(commitments, num_eval_points, channel)?;
 
         let pow_witness = channel.grind(params.deep_pow_bits)?;
         let challenge_columns: EF = channel.sample_algebra_element();

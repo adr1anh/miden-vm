@@ -8,7 +8,9 @@ use thiserror::Error;
 
 use crate::{
     air::{LiftedAir, log2_strict_u8},
-    domain::{DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
+    domain::{
+        DomainError, EvaluationDomain, LiftedDomain, checked_log_lde_height, log_quotient_degree,
+    },
     order::{ShapeError, TraceOrder},
     pcs::params::PcsParams,
 };
@@ -16,7 +18,8 @@ use crate::{
 /// The caller's coefficient budget for each private witness and independent quotient mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlindingParams {
-    /// Base-two logarithm of the number of independent coefficients in each mask.
+    /// Base-two logarithm of the coefficient count per witness mask and per independent
+    /// quotient-chunk mask. The DEEP mask uses the full batch PCS coefficient capacity.
     pub log_h: u8,
 }
 
@@ -26,17 +29,85 @@ impl BlindingParams {
     /// before allocating the witness. Invalid heights and arithmetic overflow return
     /// `None`; the full planner also checks the field and PCS domain limits.
     pub fn repeated_height(self, original_height: usize, log_quotient_degree: u8) -> Option<usize> {
-        if original_height < 2 || !original_height.is_power_of_two() {
-            return None;
-        }
-        let h = 1usize.checked_shl(self.log_h.into())?;
+        let h = self.hiding_coefficients().ok()?;
         repeated_shape(original_height, log_quotient_degree, h).map(|(height, _)| height)
+    }
+
+    fn hiding_coefficients(self) -> Result<usize, BlindingPlanError> {
+        1usize
+            .checked_shl(self.log_h.into())
+            .ok_or(BlindingPlanError::MaskSizeOverflow { log_h: self.log_h })
     }
 
     /// Bind the profile even when two budgets induce the same commitment geometry.
     pub(crate) fn observe<F: Field, C: CanObserve<F>>(self, challenger: &mut C) {
         challenger.observe(F::from_u32(u32::from_be_bytes(*b"BLND")));
         challenger.observe(F::from_u8(self.log_h));
+    }
+}
+
+/// Numerical limits shared by proof planning and preallocation estimates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BlindingSizing {
+    hiding_coefficients: usize,
+    log_blowup: u8,
+    two_adicity: usize,
+}
+
+pub(crate) struct BlindedAirSize {
+    original_height: usize,
+    log_quotient_degree: u8,
+    pub(crate) log_capacity: u8,
+    quotient_excess: usize,
+}
+
+impl BlindingSizing {
+    pub(crate) fn new<F: TwoAdicField>(
+        blinding: BlindingParams,
+        pcs: &PcsParams,
+    ) -> Result<Self, BlindingPlanError> {
+        let hiding_coefficients = blinding.hiding_coefficients()?;
+        let log_blowup = pcs.log_blowup();
+        checked_log_lde_height(0, log_blowup, F::TWO_ADICITY)?;
+        Ok(Self {
+            hiding_coefficients,
+            log_blowup,
+            two_adicity: F::TWO_ADICITY,
+        })
+    }
+
+    pub(crate) fn log_quotient_degree<F: Field, EF, A: LiftedAir<F, EF>>(
+        &self,
+        air: &A,
+    ) -> Result<u8, DomainError> {
+        let log_quotient = log_quotient_degree::<F, EF, A>(air);
+        if log_quotient > self.log_blowup {
+            return Err(DomainError::ConstraintDegreeTooHigh {
+                log_quotient,
+                log_blowup: self.log_blowup,
+            });
+        }
+        Ok(log_quotient)
+    }
+
+    /// Size the PCS coefficient capacity 2M and the excess above D·M quotient coefficients.
+    pub(crate) fn air_size(
+        &self,
+        index: usize,
+        original_height: usize,
+        log_quotient_degree: u8,
+    ) -> Result<BlindedAirSize, BlindingPlanError> {
+        let (repeated_height, quotient_excess) =
+            repeated_shape(original_height, log_quotient_degree, self.hiding_coefficients)
+                .ok_or(BlindingPlanError::LiftOverflow { air: index })?;
+        let log_capacity = log2_strict_u8(repeated_height) + 1;
+        checked_log_lde_height(log_capacity, self.log_blowup, self.two_adicity)?;
+        Ok(BlindedAirSize {
+            original_height,
+            log_quotient_degree,
+            log_capacity,
+            quotient_excess,
+        })
     }
 }
 
@@ -103,30 +174,17 @@ impl<F: TwoAdicField> BlindingPlan<F> {
             .into());
         }
 
-        let hiding_coefficients = 1usize
-            .checked_shl(u32::from(log_h))
-            .ok_or(BlindingPlanError::MaskSizeOverflow { log_h })?;
+        let sizing = BlindingSizing::new::<F>(BlindingParams { log_h }, pcs_params)?;
         let log_blowup = pcs_params.log_blowup();
         let mut shapes = Vec::with_capacity(airs.len());
         for (index, (air, &log_n)) in airs.iter().zip(original_order.log_heights()).enumerate() {
-            let log_d = log_quotient_degree::<F, EF, A>(air);
-            if log_d > log_blowup {
-                return Err(DomainError::ConstraintDegreeTooHigh {
-                    log_quotient: log_d,
-                    log_blowup,
-                }
-                .into());
-            }
-            let n = 1usize << log_n;
-            let (repeated_height, excess) = repeated_shape(n, log_d, hiding_coefficients)
-                .ok_or(BlindingPlanError::LiftOverflow { air: index })?;
-            // Compute log(2M) before materializing 2M. try_canonical checks host and field size.
-            shapes.push((n, log_d, log2_strict_u8(repeated_height) + 1, excess));
+            let log_d = sizing.log_quotient_degree::<F, EF, A>(air)?;
+            shapes.push(sizing.air_size(index, 1usize << log_n, log_d)?);
         }
 
         let max_log_capacity = shapes
             .iter()
-            .map(|&(_, _, log_capacity, _)| log_capacity)
+            .map(|shape| shape.log_capacity)
             .max()
             .expect("TraceOrder requires at least one AIR");
         let pcs_max = LiftedDomain::try_canonical(max_log_capacity, log_blowup)?;
@@ -136,7 +194,13 @@ impl<F: TwoAdicField> BlindingPlan<F> {
         let mut airs = Vec::with_capacity(shapes.len());
         let mut max_log_degree = 0;
         let mut quotient_bound = 0;
-        for (original_height, log_quotient_degree, log_capacity, quotient_excess) in shapes {
+        for BlindedAirSize {
+            original_height,
+            log_quotient_degree,
+            log_capacity,
+            quotient_excess,
+        } in shapes
+        {
             let pcs_domain = pcs_max.try_sub_domain(log_capacity)?;
             let entry = AirBlindingPlan {
                 original_height,
@@ -157,7 +221,7 @@ impl<F: TwoAdicField> BlindingPlan<F> {
         commitment_order.sort_unstable_by_key(|&i| (airs[usize::from(i)].repeated_height(), i));
         Ok(Self {
             airs,
-            hiding_coefficients,
+            hiding_coefficients: sizing.hiding_coefficients,
             pcs_max,
             reconstruction: air_max.evaluation_domain(max_log_degree),
             quotient_bound,
@@ -177,7 +241,7 @@ impl<F: TwoAdicField> BlindingPlan<F> {
                 .lifted()
                 .try_sub_domain(log2_strict_u8(height))
                 .expect("each original and repeated height divides the batch height")
-                .evaluation_domain(air.log_quotient_degree + 1)
+                .evaluation_domain(air.log_quotient_degree() + 1)
         };
         (sample(air.repeated_height()), sample(air.original_height))
     }
@@ -195,6 +259,9 @@ impl<F: TwoAdicField> BlindingPlan<F> {
 /// Δ = (D+1)(h−1) + 1 + m. We need Δ ≤ mN. After moving m to the right hand side,
 /// rounding up by N−1 gives the least admissible lift before power-of-two rounding.
 fn repeated_shape(n: usize, log_d: u8, h: usize) -> Option<(usize, usize)> {
+    if n < 2 || !n.is_power_of_two() {
+        return None;
+    }
     let d = 1usize.checked_shl(u32::from(log_d))?;
     let a = (d + 1).checked_mul(h - 1)?.checked_add(1)?;
     let m = a.div_ceil(n - 1).checked_next_power_of_two()?;

@@ -76,6 +76,20 @@ pub enum DomainError {
     ConstraintDegreeTooHigh { log_quotient: u8, log_blowup: u8 },
 }
 
+/// Check the LDE order before constructing either the domain or a coefficient buffer.
+pub(crate) fn checked_log_lde_height(
+    log_trace_height: u8,
+    log_blowup: u8,
+    two_adicity: usize,
+) -> Result<u8, DomainError> {
+    let log_lde_order = usize::from(log_trace_height) + usize::from(log_blowup);
+    let bound = two_adicity.min((usize::BITS - 1) as usize);
+    if log_lde_order > bound {
+        return Err(DomainError::LdeOrderTooLarge { log_lde_order, bound });
+    }
+    Ok(log_lde_order as u8)
+}
+
 // ============================================================================
 // Coset trait
 // ============================================================================
@@ -385,13 +399,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
     /// `testing::canonical_domain` helper.
     #[inline]
     pub(crate) fn try_canonical(log_trace_height: u8, log_blowup: u8) -> Result<Self, DomainError> {
-        let log_lde_order = log_trace_height as usize + log_blowup as usize;
-        let bound = F::TWO_ADICITY.min((usize::BITS - 1) as usize);
-        if log_lde_order > bound {
-            return Err(DomainError::LdeOrderTooLarge { log_lde_order, bound });
-        }
-        // Bound check passed → both sub-sizes fit in u8 and inside F's two-adicity.
-        let log_lde_height = log_lde_order as u8;
+        let log_lde_height = checked_log_lde_height(log_trace_height, log_blowup, F::TWO_ADICITY)?;
         let shift = Self::canonical_lde_shift(log_lde_height)
             .expect("log_lde_order ≤ F::TWO_ADICITY validated above");
         Ok(Self {

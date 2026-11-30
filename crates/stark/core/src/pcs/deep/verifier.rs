@@ -9,12 +9,11 @@ use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        DeepMaskLocation,
         deep::{
             DeepParams,
             proof::{DeepProof, OpenedValues},
         },
-        verifier::CommitmentGroup,
+        verifier::AlignedCommitment,
     },
     transcript::{TranscriptError, VerifierChannel},
 };
@@ -38,15 +37,12 @@ use crate::{
 ///
 /// Full-height groups live on the max domain. Shorter groups are interpreted by
 /// folding query indices to their committed depth.
-pub(in crate::pcs) struct DeepOracle<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> {
+pub(in crate::pcs) struct DeepOracle<'a, F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> {
     /// Committed groups (root + widths + tree depth), one per tree.
     ///
-    /// Widths must match the committed rows (including any alignment padding if
-    /// `build_aligned_tree` was used). A group's `log_height` may be below the
+    /// The full widths authenticate aligned rows. A group's `log_height` may be below the
     /// query depth — a virtually-lifted, setup-fixed preprocessed tree.
-    commitments: Vec<CommitmentGroup<L::Commitment>>,
-    /// The matrix whose authenticated base-field limbs encode the additive mask.
-    mask: Option<DeepMaskLocation>,
+    commitments: &'a [AlignedCommitment<'a, L::Commitment>],
 
     /// Max LDE coset; query indices are sampled at `domain.log_lde_height()` and
     /// folded down to each group's committed depth when shorter.
@@ -63,7 +59,7 @@ pub(in crate::pcs) struct DeepOracle<F: TwoAdicField, EF: ExtensionField<F>, L: 
     _marker: PhantomData<F>,
 }
 
-impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L> {
+impl<'a, F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<'a, F, EF, L> {
     /// Construct by reading evaluations, checking PoW, and sampling challenges.
     ///
     /// Commitment widths must match the committed rows (including any alignment padding).
@@ -79,9 +75,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     pub fn new<Ch>(
         params: DeepParams,
         eval_points: &[EF],
-        commitments: Vec<CommitmentGroup<L::Commitment>>,
+        commitments: &'a [AlignedCommitment<'a, L::Commitment>],
         domain: &LiftedDomain<F>,
-        mask: Option<DeepMaskLocation>,
         channel: &mut Ch,
     ) -> Result<(Self, OpenedValues<EF>), DeepError>
     where
@@ -92,7 +87,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
             challenge_columns,
             challenge_points,
             ..
-        } = DeepProof::read_from_channel(params, &commitments, eval_points.len(), mask, channel)?;
+        } = DeepProof::read_from_channel(params, commitments, eval_points.len(), channel)?;
 
         // Horner reduction: fold across all evals for each evaluation point
         let reduced_openings: Vec<(EF, EF)> = eval_points
@@ -110,7 +105,6 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
 
         let oracle = Self {
             commitments,
-            mask,
             domain: *domain,
             reduced_openings,
             challenge_columns,
@@ -141,15 +135,15 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     where
         Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
     {
-        let mut reduced_rows: BTreeMap<usize, (EF, EF)> =
-            tree_indices.iter().map(|&idx| (idx, (EF::ZERO, EF::ZERO))).collect();
+        let mut reduced_rows: BTreeMap<usize, (EF, Option<EF>)> =
+            tree_indices.iter().map(|&idx| (idx, (EF::ZERO, None))).collect();
 
         for (group_idx, group) in self.commitments.iter().enumerate() {
             // `open_lifted_batch` returns rows keyed by the original query indices, even when
             // this group is committed at a shorter depth, so the reduction is uniform.
             let opened_rows = lmcs
                 .open_lifted_batch(
-                    &group.root,
+                    group.root,
                     &group.widths,
                     tree_indices,
                     group.log_height,
@@ -168,13 +162,14 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 let rows_for_query = opened_rows
                     .get(tree_idx)
                     .ok_or(DeepError::InvalidOpening { tree: group_idx, tree_index: *tree_idx })?;
-                for (matrix, row) in rows_for_query.iter_rows().enumerate() {
-                    if self.mask == Some(DeepMaskLocation { group: group_idx, matrix }) {
-                        // LMCS authenticated the aligned row. Its first e limbs form R(x).
-                        *mask_value = EF::from_basis_coefficients_fn(|i| row[i]);
-                    } else {
-                        *acc = row.iter().copied().rev().horner_acc(*acc, self.challenge_columns);
-                    }
+                let mut rows = rows_for_query.iter_rows();
+                if group.has_deep_mask() {
+                    // LMCS authenticated the whole mask row, including padding.
+                    let row = rows.next_back().expect("validated trailing mask row");
+                    *mask_value = Some(EF::from_basis_coefficients_fn(|i| row[i]));
+                }
+                for row in rows {
+                    *acc = row.iter().copied().rev().horner_acc(*acc, self.challenge_columns);
                 }
             }
         }
@@ -199,7 +194,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                         .ok_or(DeepError::EvalPointOnDomain { tree_index: tree_idx })?;
                     deep_eval += coeff_point * (*reduced_eval - reduced_row) * denom_inv;
                 }
-                if self.mask.is_some() {
+                if let Some(mask_value) = mask_value {
                     deep_eval = mask_value + self.challenge_points * deep_eval;
                 }
                 Ok((tree_idx, deep_eval))

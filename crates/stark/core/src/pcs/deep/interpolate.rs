@@ -194,8 +194,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
     ///
     /// Here `r = domain_size / matrix_height` is the lift factor for that matrix.
     ///
-    /// Returns evaluations grouped by commitment: `groups[group_idx][matrix_idx][col_idx]`
-    /// where each element is a `FieldArray<EF, N>` containing evaluations at all N points.
+    /// Returns one row per source matrix in commitment order, with each column holding
+    /// its evaluations at all N points in a `FieldArray<EF, N>`.
     /// This batches N evaluation points together, using `columnwise_dot_product_batched<N>`
     /// for better cache utilization than N separate calls.
     ///
@@ -204,11 +204,11 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
     /// share the same precomputed point quotients `1/(zⱼ − xᵢ)`.
     pub fn batch_eval_lifted<M: Matrix<F>>(
         &self,
-        matrices_groups: &[Vec<&M>],
+        sources: &[&M],
         coset_points: &[F],
         log_blowup: u8,
     ) -> RowList<FieldArray<EF, N>> {
-        let _span = trace_span!(target: "miden::vm::prove", "batch_eval_lifted", n_groups = matrices_groups.len()).entered();
+        let _span = trace_span!(target: "miden::vm::prove", "batch_eval_lifted", num_sources = sources.len()).entered();
         let n = coset_points.len();
         let d = n >> log_blowup as usize;
         let log_d = log2_strict_usize(d);
@@ -224,11 +224,10 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
             point * t.div_2exp_u64(log_d as u64)
         });
 
-        let used_degrees: BTreeSet<usize> = matrices_groups
+        let smaller_degrees: BTreeSet<usize> = sources
             .iter()
-            .flat_map(|g| g.iter().map(|m| m.height() >> log_blowup as usize))
-            // Weight folding starts on the full domain even when the mask is its only matrix.
-            .chain(core::iter::once(d))
+            .map(|matrix| matrix.height() >> log_blowup as usize)
+            .filter(|&degree| degree < d)
             .collect();
 
         // Compute factored barycentric weights for each point at each height:
@@ -242,11 +241,11 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
                 let top_weights: Vec<FieldArray<EF, N>> =
                     self.point_quotient[..d].par_iter().map(|invs| *invs - inv_points).collect();
 
-                let mut weights = Vec::with_capacity(used_degrees.len());
+                let mut weights = Vec::with_capacity(1 + smaller_degrees.len());
                 weights.push(top_weights);
 
                 // Descending order: progressively sum chunks to shrink weights
-                for &next_degree in used_degrees.iter().rev().skip(1) {
+                for &next_degree in smaller_degrees.iter().rev() {
                     let prev_weights = weights.last().unwrap();
                     let chunk_size = prev_weights.len() / next_degree;
                     let next_weights = prev_weights
@@ -260,24 +259,20 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
             });
 
         // f(zⱼʳ) = sⱼ(zⱼ)·Σᵢ wᵢⱼ(zⱼ)·f(xᵢ)
-        // For each group, evaluate at all N points using columnwise_dot_product_batched
-        // Returns Vec<[EF; N]> where result[col][point] = eval of column col at point point
-        let all_evals: Vec<Vec<FieldArray<EF, N>>> = matrices_groups
+        let all_evals: Vec<Vec<FieldArray<EF, N>>> = sources
             .iter()
-            .flat_map(|group| {
-                group.iter().map(|m| {
-                    let degree = m.height() >> log_blowup as usize;
-                    let weights = &barycentric_weights[&degree];
-                    let _guard =
-                        debug_span!(target: "miden::vm::prove", "evaluate matrix", height = weights.len(), width = m.width())
-                            .entered();
-                    let coset_rows = RowPrefix { inner: *m, height: degree };
-                    let mut results = coset_rows.columnwise_dot_product_batched(weights);
-                    for batch_evals in results.iter_mut() {
-                        *batch_evals *= barycentric_scalings;
-                    }
-                    results
-                })
+            .map(|&m| {
+                let degree = m.height() >> log_blowup as usize;
+                let weights = &barycentric_weights[&degree];
+                let _guard =
+                    debug_span!(target: "miden::vm::prove", "evaluate matrix", height = weights.len(), width = m.width())
+                        .entered();
+                let coset_rows = RowPrefix { inner: m, height: degree };
+                let mut results = coset_rows.columnwise_dot_product_batched(weights);
+                for batch_evals in results.iter_mut() {
+                    *batch_evals *= barycentric_scalings;
+                }
+                results
             })
             .collect();
 
@@ -287,8 +282,6 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-
     use p3_dft::{NaiveDft, TwoAdicSubgroupDft};
     use p3_field::PrimeCharacteristicRing;
     use p3_matrix::{
@@ -355,8 +348,7 @@ mod tests {
 
             let quotient =
                 PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z]), &coset_points_br);
-            let result =
-                quotient.batch_eval_lifted(&[vec![&evals_br]], &coset_points_br, log_blowup);
+            let result = quotient.batch_eval_lifted(&[&evals_br], &coset_points_br, log_blowup);
             let our_evals: Vec<QuadFelt> = result.as_slice().iter().map(|arr| arr[0]).collect();
 
             // Standard interpolation on the lifted coset
@@ -412,7 +404,7 @@ mod tests {
         let evals_br = evals_std.clone().bit_reverse_rows();
 
         // Our barycentric evaluation (no lifting since lde_height = n)
-        let result = quotient.batch_eval_lifted(&[vec![&evals_br]], &coset_points_br, log_blowup);
+        let result = quotient.batch_eval_lifted(&[&evals_br], &coset_points_br, log_blowup);
         // Unwrap FieldArray<EF, 1> → EF
         let our_evals: Vec<QuadFelt> = result.as_slice().iter().map(|arr| arr[0]).collect();
 
@@ -436,8 +428,6 @@ mod tests {
     /// calls.
     #[test]
     fn point_quotients_matches_single_point() {
-        use alloc::vec::Vec;
-
         use p3_matrix::Matrix;
 
         let rng = &mut SmallRng::seed_from_u64(999);
@@ -474,17 +464,17 @@ mod tests {
             NaiveDft.coset_dft_batch(RowMajorMatrix::new(coeffs2, width), lifted_shift_2);
         let evals2_br: RowMajorMatrix<Felt> = evals2_std.bit_reverse_rows().to_row_major_matrix();
 
-        let matrices_groups: Vec<Vec<&RowMajorMatrix<Felt>>> = vec![vec![&evals1_br, &evals2_br]];
+        let sources = [&evals1_br, &evals2_br];
 
         // --- Single-point evaluation using PointQuotients<1> (baseline) ---
         let sq1 = PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z1]), &coset_points_br);
         let sq2 = PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z2]), &coset_points_br);
-        let single_evals1 = sq1.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
-        let single_evals2 = sq2.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
+        let single_evals1 = sq1.batch_eval_lifted(&sources, &coset_points_br, log_blowup);
+        let single_evals2 = sq2.batch_eval_lifted(&sources, &coset_points_br, log_blowup);
 
         // --- Multi-point evaluation ---
         let mq = PointQuotients::<Felt, QuadFelt, 2>::new(FieldArray([z1, z2]), &coset_points_br);
-        let multi_evals = mq.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
+        let multi_evals = mq.batch_eval_lifted(&sources, &coset_points_br, log_blowup);
 
         // Verify point_quotient matches
         for (i, (sq1_q, sq2_q)) in
@@ -559,11 +549,11 @@ mod tests {
         let evals2_br: RowMajorMatrix<Felt> =
             evals2_std.clone().bit_reverse_rows().to_row_major_matrix();
 
-        let matrices_groups: Vec<Vec<&RowMajorMatrix<Felt>>> = vec![vec![&evals1_br, &evals2_br]];
+        let sources = [&evals1_br, &evals2_br];
 
         // Evaluate at both points using PointQuotients<2>
         let pq = PointQuotients::<Felt, QuadFelt, 2>::new(FieldArray([z1, z2]), &coset_points_br);
-        let result = pq.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
+        let result = pq.batch_eval_lifted(&sources, &coset_points_br, log_blowup);
         let rows: Vec<&[FieldArray<QuadFelt, 2>]> = result.iter_rows().collect();
         assert_eq!(rows.len(), 2, "expected 2 matrix rows");
 

@@ -61,14 +61,11 @@ use crate::{
     domain::{Coset, DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::{AirPosition, ShapeError, TraceOrder},
-    pcs::{
-        DeepMaskLocation,
-        verifier::{CommitmentGroup, PcsError, verify_aligned},
-    },
+    pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
-    proof::{StarkDigest, StarkProofData, quotient_mask_location},
-    protocol::{observe_instance, opening_points},
-    transcript::{Channel, TranscriptError, VerifierChannel, VerifierTranscript},
+    proof::{StarkDigest, StarkHeader, StarkProofData, read_header},
+    protocol::observe_instance,
+    transcript::{TranscriptError, VerifierTranscript},
     util::packing::row_to_packed_ext,
 };
 
@@ -93,8 +90,15 @@ where
     config: &'a SC,
     statement: &'a Statement<F, EF, MA>,
     preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
-    pub(crate) deep_mask: Option<DeepMaskLocation>,
     blinding: Option<BlindingParams>,
+}
+
+/// Transcript digest and PCS coefficient capacity authenticated by STARK verification.
+#[derive(Debug)]
+pub struct VerifiedStark<D> {
+    pub digest: D,
+    /// Log₂ of the largest coefficient capacity tested by FRI, before the PCS blowup.
+    pub log_max_capacity: u8,
 }
 
 /// Setup uses original trace heights. Main and auxiliary commitments use repeated heights
@@ -148,18 +152,8 @@ where
             config,
             statement,
             preprocessed_commitment,
-            deep_mask: None,
             blinding: None,
         })
-    }
-
-    /// Expect an additive DEEP mask committed alongside the quotient chunks.
-    /// This selects the layout for both verification and structured proof replay.
-    /// The trace openings and auxiliary scalar messages retain their ordinary semantics.
-    #[must_use]
-    pub fn with_deep_mask(mut self) -> Self {
-        self.deep_mask = Some(quotient_mask_location(self.preprocessed_commitment.is_some()));
-        self
     }
 
     /// Expect blinded main, auxiliary and quotient polynomials. The caller
@@ -170,9 +164,13 @@ where
         preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
         params: BlindingParams,
     ) -> Result<Self, PreprocessedValidationError> {
-        let mut instance = Self::new(config, statement, preprocessed_commitment)?.with_deep_mask();
+        let mut instance = Self::new(config, statement, preprocessed_commitment)?;
         instance.blinding = Some(params);
         Ok(instance)
+    }
+
+    pub(crate) fn is_blinded(&self) -> bool {
+        self.blinding.is_some()
     }
 
     /// Derive domains and both permutations from validated proof-carried original heights.
@@ -216,15 +214,12 @@ where
     }
 
     pub(crate) fn observe_statement(&self, order: &TraceOrder, challenger: &mut SC::Challenger) {
-        if let Some(params) = self.blinding {
-            params.observe::<F, _>(challenger);
-        }
         observe_instance(
             challenger,
             self.statement,
             order,
             self.preprocessed_commitment().cloned(),
-            self.deep_mask,
+            self.blinding,
         );
     }
 
@@ -234,6 +229,15 @@ where
         proof: &StarkProofData<F, EF, SC>,
         challenger: SC::Challenger,
     ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
+        Ok(self.verify_with_capacity(proof, challenger)?.digest)
+    }
+
+    /// Verify the proof and return the digest and log₂ of the maximum PCS coefficient capacity.
+    pub fn verify_with_capacity(
+        &self,
+        proof: &StarkProofData<F, EF, SC>,
+        challenger: SC::Challenger,
+    ) -> Result<VerifiedStark<StarkDigest<F, EF, SC>>, VerifierError> {
         verify(self, proof, challenger)
     }
 
@@ -275,7 +279,7 @@ where
             })
             .unzip();
         let mut quotient_widths = vec![geometry.reconstruction.quotient_degree() * EF::DIMENSION];
-        if self.deep_mask.is_some() {
+        if self.is_blinded() {
             quotient_widths.push(EF::DIMENSION);
         }
         commitments.push(CommitmentGroup {
@@ -353,27 +357,15 @@ pub enum VerifierError {
 /// [`Statement::observe`], then the instance count and proof's log trace heights
 /// are observed in instance order.
 ///
-/// The verifier mirrors the prover's protocol:
+/// After reading the STARK header, verification authenticates PCS openings and folds the
+/// AIR constraints in witness commitment order. For original height `n`, repeated witness
+/// height `M`, and maximum witness height `L`, the witness point is `z^(L/M)`. Setup and row
+/// selectors use `z^(L/n)`. Ordinary witnesses have `M = n`.
 ///
-/// 1. Validate runtime statement/proof shape data, absorb statement-owned inputs, and observe the
-///    instance count plus log trace heights in instance order
-/// 2. Receive commitments and sample challenges in the same order as the prover
-/// 3. Visit AIRs in main and auxiliary commitment order and evaluate constraints at the lifted
-///    OOD point yⱼ = z^{rⱼ}
-/// 4. Accumulate folded constraints with β: acc = acc·β + foldedⱼ
-/// 5. Check quotient identity: `acc == Q(z) * Z_{H_max}(z)`
-/// 6. Evaluate [`Statement::eval_external`] with aux values in instance order
-///
-/// Lifting: for a trace of height nⱼ lifted by factor rⱼ, the committed
-/// codeword encodes `p_lift(X) = p(X^{rⱼ})`; opening at `[z, z · h_max]`
-/// yields the local/next row pair for the original trace domain.
-///
-/// **Statement-bound heights:** this function does not compare the proof's
-/// declared heights against any caller expectation. If your statement fixes
-/// trace dimensions, parse via
-/// [`StarkProof::from_data`](crate::proof::StarkProof::from_data) using this instance and check
-/// `proof.log_trace_heights()` before calling this. See the module-level docs for the full
-/// contract.
+/// Verification checks [`Statement::eval_external`] with auxiliary scalars in instance order,
+/// then checks the reconstructed quotient times `z^L - 1` against the folded constraints.
+/// Applications that require particular heights can check [`StarkProofData::log_trace_heights`]
+/// directly alongside successful verification.
 ///
 /// # Trust contract
 ///
@@ -397,7 +389,7 @@ fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, EF, SC>,
     mut challenger: SC::Challenger,
-) -> Result<StarkDigest<F, EF, SC>, VerifierError>
+) -> Result<VerifiedStark<StarkDigest<F, EF, SC>>, VerifierError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -418,38 +410,16 @@ where
     instance.observe_statement(original_order, &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &proof.transcript);
 
-    // 1. Receive main trace commitment
-    let main_commit = channel.receive_commitment()?.clone();
-
-    // 2. Sample randomness for aux traces
-    let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-
-    let randomness: Vec<EF> = (0..max_num_randomness)
-        .map(|_| channel.sample_algebra_element::<EF>())
-        .collect();
-
-    // 3. Receive aux trace commitment
-    let aux_commit = channel.receive_commitment()?.clone();
-
-    // Scalars arrive in commitment order. Store each list with its statement AIR.
-    let mut all_aux_values = vec![Vec::new(); airs.len()];
-    for position in geometry.positions() {
-        let count = airs[position.instance].num_aux_values();
-        all_aux_values[position.instance] = channel.receive_algebra_slice::<EF>(count)?;
-    }
-
-    // 4. Sample constraint folding alpha and accumulation beta
-    let alpha: EF = channel.sample_algebra_element::<EF>();
-    let beta: EF = channel.sample_algebra_element::<EF>();
-
-    // 5. Receive quotient commitment
-    let quotient_commit = channel.receive_commitment()?.clone();
-
-    // 6. Sample OOD point (outside max trace domain H and max LDE coset gK)
-    let [z, z_next] = opening_points::<F, EF>(&geometry.pcs_max, air_max, &mut channel);
-
-    let commitments =
-        instance.commitment_groups(&geometry, [main_commit, aux_commit, quotient_commit]);
+    let StarkHeader {
+        roots,
+        randomness,
+        aux_values,
+        alpha,
+        beta,
+        points,
+    } = read_header(airs, &geometry, &mut channel)?;
+    let z = points[0];
+    let commitments = instance.commitment_groups(&geometry, roots);
     let s = preprocessed_commitment.is_some() as usize;
     let (preproc_g, main_g, aux_g, quot_g) =
         (preprocessed_commitment.is_some().then_some(0), s, s + 1, s + 2);
@@ -460,8 +430,8 @@ where
         config.lmcs(),
         &commitments,
         &geometry.pcs_max,
-        [z, z_next],
-        instance.deep_mask,
+        points,
+        instance.is_blinded(),
         &mut channel,
     )?;
 
@@ -473,6 +443,7 @@ where
     debug_assert_eq!(opened[main_g].len(), airs.len());
     debug_assert_eq!(opened[aux_g].len(), airs.len());
     let mut accumulated = EF::ZERO;
+    let mut aux_views = vec![&[][..]; airs.len()];
 
     for position in geometry.positions() {
         let air = &airs[position.instance];
@@ -502,7 +473,8 @@ where
         let periodic_polys = PeriodicPolys::new(&air.periodic_columns());
         let periodic_values = periodic_polys.eval_at::<EF>(max_trace_height, z);
 
-        let aux_values_j = &all_aux_values[position.instance];
+        let aux_values_j = &aux_values[position.commitment];
+        aux_views[position.instance] = aux_values_j;
         let num_rand = air.num_randomness();
 
         // Setup openings follow original trace height, including when blinding reorders the
@@ -545,7 +517,6 @@ where
     }
 
     // 11. Evaluate external assertions with the original heights and scalars in instance order.
-    let aux_views: Vec<_> = all_aux_values.iter().map(Vec::as_slice).collect();
     let assertions = statement
         .eval_external(&randomness, &aux_views, original_order.log_heights())
         .map_err(VerifierError::Reduction)?;
@@ -567,6 +538,8 @@ where
         return Err(VerifierError::ConstraintMismatch);
     }
 
-    // 13. Finalize transcript: check emptiness and return digest
-    Ok(channel.finalize()?)
+    Ok(VerifiedStark {
+        digest: channel.finalize()?,
+        log_max_capacity: geometry.pcs_max.log_trace_height(),
+    })
 }

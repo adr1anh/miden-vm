@@ -9,7 +9,7 @@ use tracing::{instrument, trace_span};
 use crate::{
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsTree, tree_indices::TreeIndices},
-    pcs::{DeepMaskLocation, deep::prover::DeepPoly, fri::prover::FriPolys, params::PcsParams},
+    pcs::{deep::prover::DeepPoly, fri::prover::FriPolys, params::PcsParams},
     transcript::ProverChannel,
 };
 
@@ -29,13 +29,13 @@ pub fn open_sources_with_channel<F, EF, L, M, Ch, const N: usize>(
     M: Matrix<F>,
     Ch: ProverChannel<F = F, Commitment = L::Commitment>,
 {
-    open_with_channel(params, lmcs, domain, eval_points, trace_trees, None, channel);
+    open_with_channel(params, lmcs, domain, eval_points, trace_trees, false, channel);
 }
 
 /// Open committed matrices at N evaluation points, writing to a prover channel.
 ///
-/// When `mask` is present, the designated matrix holds a full-height extension-field mask
-/// authenticated with the ordinary sources. Only ordinary sources are opened at `eval_points`.
+/// In a blinded batch the final tree contains the quotient chunks and a full-height
+/// extension-field mask. Only source matrices are opened at `eval_points`.
 ///
 /// # Preconditions
 /// - `eval_points` must lie outside both the trace-domain subgroup `H` and the LDE evaluation coset
@@ -59,7 +59,7 @@ pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
     trace_trees: &[&L::Tree<M>],
-    mask: Option<DeepMaskLocation>,
+    has_deep_mask: bool,
     channel: &mut Ch,
 ) where
     F: TwoAdicField,
@@ -83,7 +83,7 @@ pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
             domain,
             trace_trees,
             eval_points,
-            mask,
+            has_deep_mask,
             channel,
         )
     });

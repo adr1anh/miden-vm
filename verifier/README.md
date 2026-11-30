@@ -14,6 +14,9 @@ verifier evaluates the portable witness and checks its root. The outcome exposes
 authenticated root and VM security parameters. For a complete proof, the verifier also checks the
 aggregate precompile STARK when present and returns its security parameters.
 
+`Verifier::verify` also dispatches native blinded Eidos proofs to their matching verifier.
+Use `Verifier::new().verify_zk(&claim, &proof)` to require that profile.
+
 Use `Verifier::new().verify_precompile(&proof, expected_root)` to validate a `PrecompileProof`
 without first attaching it to an execution proof. It checks the expected-root membership and full
 ordered aggregate statement, verifies the precompile STARK, and returns its authenticated security
@@ -41,9 +44,10 @@ parameters, so callers can estimate the corresponding security levels themselves
 level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
 selects the stronger complete bound, including DEEP batching and lookup soundness. Proven bounds
 retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
-can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
-conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
-exposes that procedure's root. The built-in native minimum policy uses conjectured security.
+of ordinary Eidos proofs can pass the verified descriptor to
+`stark::security::compute_proven_security_level` and compare its conservative whole-bit bound
+with their own threshold. `miden_core_lib::proven_security_estimator_root()` exposes that
+procedure's root. The built-in native minimum policy uses conjectured security.
 Deferred verification exposes the authenticated obligation through
 `outstanding_precompile_root()`; complete verification returns no outstanding root. See the
 [deferred-proof semantics](../docs/src/design/deferred/semantics.md) for the full proof policy.

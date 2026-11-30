@@ -277,15 +277,11 @@ fn budget_and_mode_are_bound_even_with_identical_commitment_geometry() {
     assert_eq!(parsed.all_aux_values[0][0], statement.airs()[0].aux_value() + actual);
     assert_ne!(actual, different_budget);
     assert!(other.verify(&output.proof, test_challenger()).is_err());
-    let plain = || VerifierInstance::new(&config, &statement, None).unwrap();
-    assert!(plain().verify(&output.proof, test_challenger()).is_err());
-    assert!(plain().with_deep_mask().verify(&output.proof, test_challenger()).is_err());
+    let plain = VerifierInstance::new(&config, &statement, None).unwrap();
+    assert!(plain.verify(&output.proof, test_challenger()).is_err());
     let ordinary = ProverInstance::new(&config, make_inputs(), None).unwrap();
     let (plain_proof, _) = ordinary.prove(test_challenger()).unwrap();
     assert!(verifier.verify(&plain_proof.proof, test_challenger()).is_err());
-    let ordinary = ProverInstance::new(&config, make_inputs(), None).unwrap();
-    let (deep_proof, _) = ordinary.prove_with_deep_mask(test_challenger(), &mut rng).unwrap();
-    assert!(verifier.verify(&deep_proof.proof, test_challenger()).is_err());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Native verification of a VM STARK against an explicit execution claim.
 use alloc::vec;
 
-use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
+use miden_air::vm::{MidenMultiAir, config};
 use miden_air_definitions::vm::PublicInputs;
 use miden_core::{
     Felt,
@@ -87,12 +87,10 @@ pub fn verify(
             )
         },
     }
-    .map(|(log_heights, alignment)| {
-        let log_max_height =
-            u32::from(*log_heights.iter().max().expect("Miden has at least one AIR"));
+    .map(|(log_max_capacity, alignment)| {
         security::proof_security_parameters(
             &pcs_params,
-            log_max_height,
+            u32::from(log_max_capacity),
             num_kernel_procedures,
             alignment,
             stark.hash_fn(),
@@ -103,14 +101,14 @@ pub fn verify(
 /// Verifies a blinded Eidos VM STARK against `claim` and the settled precompile root.
 ///
 /// The verifier selects the fixed blinding parameters, PCS configuration and public setup root.
-/// The returned security parameters use the original AIR heights authenticated by this profile.
+/// The returned security parameters use the PCS coefficient capacity authenticated by this profile.
 pub fn verify_zk(
     claim: &ExecutionClaim,
     proof_bytes: &[u8],
 ) -> Result<ProofSecurityParameters, VerificationError> {
     // The seed supplies salts during commitment construction. Verification reads the proof's salts.
     let config = eidos_zk_config([0; 32]);
-    let (log_heights, alignment) = verify_stark_proof(
+    let (log_max_capacity, alignment) = verify_stark_proof(
         &config,
         &public_inputs(claim, TRUE_DIGEST),
         proof_bytes,
@@ -119,7 +117,7 @@ pub fn verify_zk(
     )?;
     security::zk_proof_security_parameters(
         config.pcs(),
-        &log_heights,
+        u32::from(log_max_capacity),
         claim.kernel().proc_hashes().len() as u32,
         alignment,
     )
@@ -135,8 +133,8 @@ fn public_inputs(claim: &ExecutionClaim, precompile_root: DeferredRoot) -> Publi
     )
 }
 
-/// Verifies a multi-AIR STARK proof for the Miden VM statement, returning the original AIR log
-/// heights and the LMCS's column alignment for grading.
+/// Verifies a multi-AIR STARK proof for the Miden VM statement, returning its maximum log
+/// coefficient capacity and the LMCS's column alignment for grading.
 ///
 /// Pre-seeds the challenger with protocol parameters, AIR public values, and statement
 /// `aux_inputs` (program hash, final deferred root, and kernel-procedure digests). Then
@@ -147,7 +145,7 @@ fn verify_stark_proof<SC>(
     proof_bytes: &[u8],
     preprocessed_commitment: PreprocessedCommitment<SC>,
     blinding: Option<BlindingParams>,
-) -> Result<([u8; MIDEN_AIR_COUNT], usize), VerificationError>
+) -> Result<(u8, usize), VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: DeserializeOwned,
@@ -190,19 +188,16 @@ where
         )?,
         None => VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?,
     };
-    verifier.verify(&proof, challenger)?;
-
-    let log_heights = proof
-        .log_trace_heights()
-        .try_into()
-        .expect("verification checked the Miden AIR count");
-    Ok((log_heights, config.lmcs().alignment()))
+    let verified = verifier.verify_with_capacity(&proof, challenger)?;
+    Ok((verified.log_max_capacity, config.lmcs().alignment()))
 }
 
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
-    #[error("blinded VM geometry exceeds the security estimator's supported bounds")]
+    #[error(
+        "blinded VM DEEP batching term count exceeds the security estimator's supported bounds"
+    )]
     InvalidZkSecurityParameters,
     #[error("failed to deserialize proof: {0}")]
     Deserialization(#[from] wincode::error::ReadError),

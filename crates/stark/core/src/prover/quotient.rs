@@ -7,6 +7,7 @@
 //! - [`commit_quotient`]: Decompose Q(gJ) into chunks and commit on gK.
 
 pub(crate) mod blinded;
+pub(crate) mod evaluation;
 
 use alloc::{format, vec, vec::Vec};
 
@@ -155,24 +156,6 @@ where
     Committed::new(config.lmcs().build_aligned_tree(vec![chunks]))
 }
 
-/// Commit the quotient chunks and a full-height extension-field DEEP mask under one root.
-/// The mask is matrix 1. Its columns are the base-field coordinates in the extension basis.
-pub(super) fn commit_quotient_with_deep_mask<F, EF, SC>(
-    config: &SC,
-    q_evals: Vec<EF>,
-    domain: &EvaluationDomain<F>,
-    pcs_domain: &LiftedDomain<F>,
-    fill_mask_coefficients: impl FnOnce(&mut [F]),
-) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-{
-    let chunks = quotient_chunk_lde(config, q_evals, domain);
-    commit_chunks_with_deep_mask::<F, EF, SC>(config, chunks, pcs_domain, fill_mask_coefficients)
-}
-
 /// Commit the encoded quotient chunks as matrix 0 and a fresh DEEP mask as matrix 1.
 fn commit_chunks_with_deep_mask<F, EF, SC>(
     config: &SC,
@@ -274,7 +257,9 @@ mod tests {
     use p3_field::{Field, PrimeCharacteristicRing};
     use p3_matrix::dense::RowMajorMatrix;
 
-    use super::{commit_quotient, commit_quotient_with_deep_mask, upsample_evals};
+    use super::{
+        commit_chunks_with_deep_mask, commit_quotient, quotient_chunk_lde, upsample_evals,
+    };
     use crate::{
         domain::Coset,
         lmcs::LmcsTree,
@@ -296,10 +281,10 @@ mod tests {
         let quotient_evals = coeffs(quotient_domain.size());
         let plain = commit_quotient(&config, quotient_evals.clone(), &quotient_domain);
         let capacity = pcs_domain.trace_height();
-        let masked = commit_quotient_with_deep_mask(
+        let chunks = quotient_chunk_lde(&config, quotient_evals, &quotient_domain);
+        let masked = commit_chunks_with_deep_mask::<_, QuadFelt, _>(
             &config,
-            quotient_evals,
-            &quotient_domain,
+            chunks,
             &pcs_domain,
             |limbs: &mut [Felt]| {
                 // R(X) = 3 + u X + (2 + 5u) X^(K−1) in the extension basis (1, u).

@@ -290,7 +290,10 @@ mod tests {
         let decoded = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
         let verifier =
             miden_verifier::Verifier::new().with_min_conjectured_security_level_per_stark(96);
-        assert!(verifier.verify_zk(&claim, &decoded).unwrap().is_complete());
+        let verified = verifier.verify_zk(&claim, &decoded).unwrap();
+        assert!(verified.is_complete());
+        // The fixed And8 table has 2^16 rows and its blinded PCS capacity is twice that height.
+        assert_eq!(verified.vm_security_parameters().instance_shape.log_max_height, 17);
         assert!(verifier.verify(&claim, &decoded).unwrap().is_complete());
 
         // Reusing the deterministic public setup does not reuse any private proof randomness.

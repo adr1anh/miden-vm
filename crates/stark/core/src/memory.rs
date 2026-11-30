@@ -13,6 +13,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 use crate::{
     BlindingParams,
     air::{LiftedAir, MultiAir},
+    blinding::BlindingSizing,
     log_quotient_degree,
     pcs::PcsParams,
 };
@@ -234,9 +235,8 @@ fn height_cap(
 /// Geometry needed to convert the original padded heights to blinded polynomial capacities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BlindedHeights<const N: usize> {
-    blinding: BlindingParams,
+    sizing: BlindingSizing,
     log_degrees: [u8; N],
-    max_log_capacity: usize,
 }
 
 impl<const N: usize> BlindedHeights<N> {
@@ -247,32 +247,26 @@ impl<const N: usize> BlindedHeights<N> {
         MA: MultiAir<F, EF>,
     {
         let airs: &[_; N] = multi_air.airs().try_into().ok()?;
-        let log_degrees = airs.each_ref().map(log_quotient_degree::<F, EF, _>);
-        if log_degrees.iter().any(|&log_d| log_d > params.log_blowup()) {
-            return None;
+        let sizing = BlindingSizing::new::<F>(blinding, params).ok()?;
+        let mut log_degrees = [0; N];
+        for (degree, air) in log_degrees.iter_mut().zip(airs) {
+            *degree = sizing.log_quotient_degree::<F, EF, _>(air).ok()?;
         }
-        let max_log_capacity = F::TWO_ADICITY
-            .min((usize::BITS - 1) as usize)
-            .checked_sub(usize::from(params.log_blowup()))?;
-        Some(Self { blinding, log_degrees, max_log_capacity })
+        Some(Self { sizing, log_degrees })
     }
 
     fn capacities(&self, heights: &[usize; N]) -> Option<[usize; N]> {
         let mut capacities = [0; N];
-        for ((capacity, &height), log_degree) in
-            capacities.iter_mut().zip(heights).zip(self.log_degrees)
-        {
-            *capacity = self.blinding.repeated_height(height, log_degree)?.checked_mul(2)?;
-            if capacity.ilog2() as usize > self.max_log_capacity {
-                return None;
-            }
+        for (index, capacity) in capacities.iter_mut().enumerate() {
+            let size = self.sizing.air_size(index, heights[index], self.log_degrees[index]).ok()?;
+            *capacity = 1usize << size.log_capacity;
         }
         Some(capacities)
     }
 }
 
 /// Returns the native PCS capacities in AIR order, checking the host and field LDE limits.
-/// Used for estimates before witness allocation and for grading authenticated proof heights.
+/// Used for estimates before witness allocation.
 pub fn blinded_capacities<F, EF, MA, const N: usize>(
     multi_air: &MA,
     heights: &[usize; N],
@@ -376,6 +370,8 @@ impl<const N: usize> ProverMemoryModel<N> {
     }
 
     /// Returns estimated peak bytes for padded AIR heights, or `None` on arithmetic overflow.
+    /// A blinded model also requires power-of-two heights of at least two and capacities
+    /// whose LDEs fit both the host and the field.
     pub fn prover_peak_bytes(&self, heights: &[usize; N]) -> Option<u64> {
         let capacities;
         let heights = if let Some(blinded) = &self.blinded_heights {

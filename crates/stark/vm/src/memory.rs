@@ -15,19 +15,6 @@ pub fn prover_peak_bytes(heights: &[usize; MIDEN_AIR_COUNT], params: &PcsParams)
     memory_model(params)?.prover_peak_bytes(heights)
 }
 
-/// Native PCS capacities in instance order for the VM's blinded Eidos profile.
-pub(crate) fn zk_capacities(
-    heights: &[usize; MIDEN_AIR_COUNT],
-    params: &PcsParams,
-) -> Option<[usize; MIDEN_AIR_COUNT]> {
-    miden_stark::memory::blinded_capacities::<Felt, QuadFelt, _, MIDEN_AIR_COUNT>(
-        &MidenMultiAir::new(),
-        heights,
-        params,
-        crate::setup::config::ZK_BLINDING_PARAMS,
-    )
-}
-
 /// Supplies the blinded VM memory model with the caller's byte limit.
 #[cfg(feature = "prover")]
 pub fn blinded_budget(limit_bytes: u64) -> ProvingBudget<MIDEN_AIR_COUNT> {
@@ -64,6 +51,18 @@ mod tests {
     use miden_stark::log_quotient_degree;
 
     use super::*;
+
+    fn zk_capacities(
+        heights: &[usize; MIDEN_AIR_COUNT],
+        params: &PcsParams,
+    ) -> Option<[usize; MIDEN_AIR_COUNT]> {
+        miden_stark::memory::blinded_capacities::<Felt, QuadFelt, _, MIDEN_AIR_COUNT>(
+            &MidenMultiAir::new(),
+            heights,
+            params,
+            crate::setup::config::ZK_BLINDING_PARAMS,
+        )
+    }
 
     /// Pinned bytes/row figures for the current AIR shape: Core, Chiplets, EidosCompression, and
     /// And8 have 48/24/104/7 main columns, 4/4/19/4 extension-field auxiliary columns, and

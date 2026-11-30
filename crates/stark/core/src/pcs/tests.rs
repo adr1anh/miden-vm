@@ -46,7 +46,7 @@ fn test_params() -> PcsParams {
 fn run_pcs_case(
     params: &PcsParams,
     trees: &[TestTree],
-    mask: Option<DeepMaskLocation>,
+    has_deep_mask: bool,
     seed: u64,
 ) -> Result<(), PcsError> {
     let rng = &mut SmallRng::seed_from_u64(seed);
@@ -82,7 +82,7 @@ fn run_pcs_case(
         &max_domain,
         eval_points,
         &trace_trees,
-        mask,
+        has_deep_mask,
         &mut prover_channel,
     );
     let (prover_digest, transcript) = prover_channel.finalize();
@@ -100,7 +100,7 @@ fn run_pcs_case(
         &commitment_groups,
         &max_domain,
         eval_points,
-        mask,
+        has_deep_mask,
         &mut verifier_channel,
     );
 
@@ -122,7 +122,7 @@ fn run_pcs_case(
             &commitment_groups,
             &max_domain,
             eval_points,
-            mask,
+            has_deep_mask,
             &mut reparse_channel,
         )
         .expect("PcsProof re-parse should succeed");
@@ -149,7 +149,7 @@ fn test_pcs_cases() {
     let rng = &mut SmallRng::seed_from_u64(42);
     let matrix = random_lde_matrix(rng, 6, log_blowup, 3, lde_shift);
     let tree = lmcs.build_aligned_tree(vec![matrix.bit_reverse_rows()]);
-    run_pcs_case(&params, &[tree], None, 100).expect("single-tree roundtrip");
+    run_pcs_case(&params, &[tree], false, 100).expect("single-tree roundtrip");
 
     // Case 2: two separate trees with different column counts.
     let rng = &mut SmallRng::seed_from_u64(24);
@@ -157,18 +157,19 @@ fn test_pcs_cases() {
     let mat_b = random_lde_matrix(rng, 6, log_blowup, 4, lde_shift);
     let tree_a = lmcs.build_aligned_tree(vec![mat_a.bit_reverse_rows()]);
     let tree_b = lmcs.build_aligned_tree(vec![mat_b.bit_reverse_rows()]);
-    run_pcs_case(&params, &[tree_a, tree_b], None, 200).expect("multi-tree roundtrip");
+    run_pcs_case(&params, &[tree_a, tree_b], false, 200).expect("multi-tree roundtrip");
 
     // Case 3: mixed heights within and across commitment groups.
     let rng = &mut SmallRng::seed_from_u64(99);
     let short = random_lde_matrix(rng, 4, log_blowup, 2, lde_shift);
     let tall = random_lde_matrix(rng, 6, log_blowup, 3, lde_shift);
     let tree = lmcs.build_aligned_tree(vec![short.bit_reverse_rows(), tall.bit_reverse_rows()]);
-    run_pcs_case(&params, core::slice::from_ref(&tree), None, 300).expect("mixed-height roundtrip");
+    run_pcs_case(&params, core::slice::from_ref(&tree), false, 300)
+        .expect("mixed-height roundtrip");
 
     let medium = random_lde_matrix(rng, 5, log_blowup, 5, lde_shift);
     let other = lmcs.build_aligned_tree(vec![medium.bit_reverse_rows()]);
-    run_pcs_case(&params, &[tree, other], None, 301).expect("mixed-height multi-tree roundtrip");
+    run_pcs_case(&params, &[tree, other], false, 301).expect("mixed-height multi-tree roundtrip");
 
     // Case 4: random (non-low-degree) data — FRI should reject.
     let rng = &mut SmallRng::seed_from_u64(77);
@@ -186,51 +187,46 @@ fn test_pcs_cases() {
     let matrix = RowMajorMatrix::<Felt>::rand(rng, height, 3);
     let tree = lmcs.build_aligned_tree(vec![matrix.bit_reverse_rows()]);
     assert!(
-        run_pcs_case(&reject_params, &[tree], None, 400).is_err(),
+        run_pcs_case(&reject_params, &[tree], false, 400).is_err(),
         "should reject high-degree polynomial"
     );
 }
 
 #[test]
-fn mask_location_checks_logical_shape_before_alignment() {
-    let commitments = [
-        CommitmentGroup {
-            root: (),
-            widths: vec![3, 2],
-            log_height: 6,
-        },
-        CommitmentGroup { root: (), widths: vec![2], log_height: 4 },
-    ];
-    let align = |group, matrix| {
-        verifier::aligned_commitments(
-            &commitments,
-            4,
-            Some(DeepMaskLocation { group, matrix }),
-            2,
-            6,
-        )
-    };
-    assert_eq!(align(0, 1).unwrap()[0].widths, [4, 4]);
-    for (group, matrix) in [(0, 0), (1, 0), (0, 2), (2, 0)] {
-        assert!(matches!(align(group, matrix), Err(PcsError::InvalidMaskLocation { .. })));
+fn trailing_mask_checks_logical_shape_before_alignment() {
+    let group = |widths, log_height| CommitmentGroup { root: (), widths, log_height };
+    let valid = [group(vec![3, 2], 6)];
+    let groups = verifier::aligned_commitments(&valid, 4, true, 2, 6).unwrap();
+    assert_eq!(groups[0].widths, [4, 4]);
+    assert_eq!(groups[0].source_widths, [3]);
+    for group in [
+        group(vec![2, 3], 6), // same padded width, wrong logical width
+        group(vec![3, 2], 4), // below the query depth
+        group(vec![2], 6),    // missing chunks
+        group(vec![3, 3, 2], 6),
+    ] {
+        assert!(matches!(
+            verifier::aligned_commitments(&[group], 4, true, 2, 6),
+            Err(PcsError::InvalidMaskLocation { group: 0, matrix: 1 })
+        ));
     }
 }
 
 #[test]
-fn deep_mask_can_be_the_only_full_height_matrix() {
+fn masked_quotient_with_shorter_source() {
     let params = test_params();
     let domain = canonical_domain::<Felt>(6, params.log_blowup);
     let source_domain = domain.try_sub_domain(4).unwrap();
     let rng = &mut SmallRng::seed_from_u64(108);
     let source = random_lde_matrix(rng, 4, params.log_blowup, 3, source_domain.lde_shift());
+    let chunks = random_lde_matrix(rng, 6, params.log_blowup, 2, domain.lde_shift());
     let mask = random_lde_matrix(rng, 6, params.log_blowup, 2, domain.lde_shift());
     let lmcs = test_lmcs();
     let trees = [
         lmcs.build_aligned_tree(vec![source.bit_reverse_rows()]),
-        lmcs.build_aligned_tree(vec![mask.bit_reverse_rows()]),
+        lmcs.build_aligned_tree(vec![chunks.bit_reverse_rows(), mask.bit_reverse_rows()]),
     ];
-    run_pcs_case(&params, &trees, Some(DeepMaskLocation { group: 1, matrix: 0 }), 109)
-        .expect("lift shorter sources and preserve the empty OOD group through replay");
+    run_pcs_case(&params, &trees, true, 109).expect("masked roundtrip with a shorter source");
 }
 
 #[test]
@@ -251,7 +247,6 @@ fn fri_rejects_composition_missing_authenticated_mask() {
     let source = RowMajorMatrix::new_col(vec![Felt::ZERO; height]);
     let mask = RowMajorMatrix::new(vec![Felt::ONE; 2 * height], 2);
     let tree = lmcs.build_aligned_tree(vec![source, mask]);
-    let location = Some(DeepMaskLocation { group: 0, matrix: 1 });
     let points = [QuadFelt::new([Felt::ZERO, Felt::ONE])];
     let mut challenger = gl::test_challenger();
     challenger.observe(tree.root());
@@ -262,7 +257,7 @@ fn fri_rejects_composition_missing_authenticated_mask() {
         &domain,
         &[&tree],
         points,
-        location,
+        true,
         &mut prover,
     );
     // The source is zero, so omitting R gives the zero final polynomial at every query.
@@ -287,7 +282,7 @@ fn fri_rejects_composition_missing_authenticated_mask() {
         &groups,
         &domain,
         points,
-        location,
+        true,
         &mut verifier,
     );
     assert!(matches!(result, Err(PcsError::FriError(FriError::FinalPolyMismatch { .. }))));

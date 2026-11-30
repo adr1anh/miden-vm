@@ -41,6 +41,11 @@ let proof = Prover::new().prove_full(witness)?;
 The processor keeps final advice outside the witness, so callers can inspect or reuse it without
 changing the serialized proving input.
 
+For a native blinded Eidos proof, call `Prover::new().prove_zk(witness, &mut rng)` with private
+cryptographic randomness and an execution with no deferred precompile work. The claim, original
+AIR heights, and LogUp summaries are public. See the
+[VM backend guide](../crates/stark/vm/README.md#native-blinded-eidos-proofs).
+
 ### Deferred precompile workflow
 
 This example starts with an `ExecutionWitness` that authenticates precompile work.
@@ -118,7 +123,7 @@ To compile with `no_std`, disable default features via `--no-default-features` f
 ### Concurrent proof generation
 When compiled with the `concurrent` feature enabled, the prover generates STARK proofs using
 multiple threads. For the benefits of concurrent proof generation, see these
-[benchmarks](../README.md#Performance).
+[benchmarks](../README.md#performance).
 
 Internally, we use [rayon](https://github.com/rayon-rs/rayon) for parallel computations. Use the
 `RAYON_NUM_THREADS` environment variable to control the number of threads used to generate a STARK

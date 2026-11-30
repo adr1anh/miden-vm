@@ -185,7 +185,7 @@ fn mixed_height_blinded_witness_openings() {
         &groups,
         &plan.pcs_max,
         points,
-        None,
+        false,
         &mut verifier,
     )
     .unwrap();

@@ -2,7 +2,6 @@
 
 use alloc::vec::Vec;
 
-use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use rand::{
@@ -12,14 +11,13 @@ use rand::{
 use thiserror::Error;
 
 use super::{
-    AuxiliaryTraces, OpeningCommitments, ProverError, ProverInstance, build_auxiliary,
+    AuxiliaryTraces, OpeningCommitments, ProverError, ProverInstance, TraceCommitment,
+    build_auxiliary,
     commit::{BlindedTraceError, Committed, blinded_trace_lde},
-    constraints::{evaluate_constraints_into, layout::get_constraint_layout},
     open_proof,
-    periodic::PeriodicLde,
     quotient::{
         blinded::{BlindedQuotientError, commit_blinded_quotient},
-        cyclic_extend_and_accumulate, upsample_evals,
+        evaluation::QuotientEvaluator,
     },
     start_transcript,
 };
@@ -27,89 +25,13 @@ use crate::{
     StarkConfig,
     air::{LiftedAir, MultiAir, ProverStatement, Statement},
     blinding::{BlindingParams, BlindingPlan, BlindingPlanError},
-    domain::Coset,
     lmcs::Lmcs,
-    order::{AirPosition, TraceOrder},
+    order::TraceOrder,
     preprocessed::{Preprocessed, PreprocessedValidationError},
-    proof::{StarkOutput, quotient_mask_location},
+    proof::StarkOutput,
     protocol::opening_points,
     transcript::{Channel, ProverChannel},
 };
-
-type TraceCommitment<F, L> = Committed<F, RowMajorMatrix<F>, L>;
-
-/// The main and auxiliary matrices are in private commitment order. AIR definitions,
-/// public inputs, and auxiliary scalar lists use instance order.
-pub(crate) struct BlindedQuotientEvaluator<'a, F, EF, A, L>
-where
-    F: TwoAdicField,
-    L: Lmcs<F = F>,
-{
-    pub(crate) plan: &'a BlindingPlan<F>,
-    pub(crate) order: &'a TraceOrder,
-    pub(crate) airs: &'a [A],
-    pub(crate) main: &'a TraceCommitment<F, L>,
-    pub(crate) aux: &'a TraceCommitment<F, L>,
-    pub(crate) preprocessed: Option<&'a TraceCommitment<F, L>>,
-    pub(crate) public_values: &'a [Vec<F>],
-    pub(crate) randomness: &'a [EF],
-    pub(crate) aux_values: &'a [Vec<EF>],
-    pub(crate) alpha: EF,
-}
-
-impl<F, EF, A, L> BlindedQuotientEvaluator<'_, F, EF, A, L>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
-    A::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
-    L: Lmcs<F = F>,
-{
-    /// Evaluate the folded numerator divided by `Y^M - 1` on its `2 D_i M` native samples.
-    pub(crate) fn native_evals(&self, position: AirPosition) -> Vec<EF> {
-        let air = &self.airs[position.instance];
-        let (native, original) = self.plan.quotient_sampling_domains(position.instance);
-
-        let main = self.main.evals_on_quotient_domain(position.commitment, &native);
-        let aux = self.aux.evals_on_quotient_domain(position.commitment, &native);
-        // Y ↦ Y^m maps the private grid onto the public grid. In natural order the
-        // original grid repeats m times, preserving the same next-row stride.
-        let preprocessed = self
-            .preprocessed
-            .zip(position.preprocessed)
-            .map(|(committed, index)| committed.evals_on_quotient_domain(index, &original));
-        let mut evals = EF::zero_vec(native.size());
-        evaluate_constraints_into(
-            &mut evals,
-            air,
-            &main,
-            preprocessed.as_ref(),
-            &aux,
-            &native,
-            &original.selectors(),
-            self.alpha,
-            &self.randomness[..air.num_randomness()],
-            &self.public_values[position.instance],
-            &PeriodicLde::build(&native, air.periodic_columns_matrix()),
-            &get_constraint_layout::<F, EF, A>(air),
-            &self.aux_values[position.instance],
-            &native.inv_vanishing_evals(),
-        );
-        evals
-    }
-
-    /// Use native interpolation before lifting and Horner folding in commitment order.
-    pub(crate) fn aggregate(&self, dft: &impl TwoAdicSubgroupDft<F>, beta: EF) -> Vec<EF> {
-        let log_d = self.plan.reconstruction.log_quotient_degree();
-        let mut accumulator = Vec::new();
-        for position in self.order.positions_in(&self.plan.commitment_order) {
-            let added_bits = log_d - self.plan.airs[position.instance].log_quotient_degree();
-            let evals = upsample_evals(dft, self.native_evals(position), usize::from(added_bits));
-            cyclic_extend_and_accumulate(&mut accumulator, evals, beta);
-        }
-        accumulator
-    }
-}
 
 /// A validated original witness and the geometry selected for its blinded commitments.
 pub struct BlindedProverInstance<'a, F, EF, MA, SC>
@@ -166,7 +88,7 @@ where
     /// Draw independent coefficients for main and auxiliary witnesses, quotient chunks, and R.
     pub fn prove(
         self,
-        mut challenger: SC::Challenger,
+        challenger: SC::Challenger,
         rng: &mut impl CryptoRng,
     ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), BlindedProverError>
     where
@@ -175,14 +97,12 @@ where
     {
         let Self { instance, params, original_order, plan } = self;
         let ProverInstance { config, statement, traces, preprocessed } = instance;
-        let mask = Some(quotient_mask_location(preprocessed.is_some()));
-        params.observe::<F, _>(&mut challenger);
         let mut channel = start_transcript(
             challenger,
             &statement,
             &original_order,
             preprocessed.map(Preprocessed::commitment),
-            mask,
+            Some(params),
         );
 
         let mut fill = |limbs: &mut [F]| {
@@ -229,9 +149,7 @@ where
         let alpha = channel.sample_algebra_element::<EF>();
         let beta = channel.sample_algebra_element::<EF>();
 
-        let evaluator = BlindedQuotientEvaluator {
-            plan: &plan,
-            order: &original_order,
+        let evaluator = QuotientEvaluator {
             airs: statement.airs(),
             main: &main,
             aux: &aux,
@@ -241,7 +159,13 @@ where
             aux_values: &values,
             alpha,
         };
-        let evals = evaluator.aggregate(config.dft(), beta);
+        let evals = evaluator.aggregate(
+            config.dft(),
+            beta,
+            &plan.aggregate_grid(),
+            original_order.positions_in(&plan.commitment_order),
+            |position| plan.quotient_sampling_domains(position.instance),
+        );
         let quotient = commit_blinded_quotient(config, evals, &plan, &mut fill)?;
         channel.send_commitment(quotient.root());
         let points = opening_points(&plan.pcs_max, plan.reconstruction.lifted(), &mut channel);
@@ -256,7 +180,7 @@ where
                 aux: &aux,
                 quotient: &quotient,
             },
-            mask,
+            true,
             channel,
         );
         Ok((output, statement))

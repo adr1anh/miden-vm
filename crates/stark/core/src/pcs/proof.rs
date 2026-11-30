@@ -8,7 +8,6 @@ use crate::{
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        DeepMaskLocation,
         deep::proof::DeepProof,
         fri::proof::FriProof,
         params::PcsParams,
@@ -50,21 +49,20 @@ where
     L::F: TwoAdicField,
     EF: ExtensionField<L::F>,
 {
-    /// Parse a [`PcsProof`] from a verifier channel without validation.
+    /// Read the DEEP and FRI transcripts and the LMCS query witnesses.
     ///
-    /// Composes [`DeepProof`], [`FriProof`], and per-query LMCS batch proofs.
-    /// Does not verify any claims; validation happens in
-    /// [`verify`](crate::VerifierInstance::verify).
-    /// Commitment widths are the logical matrix widths, including the optional mask matrix.
-    /// Each commitment carries its tree depth; groups below the query domain are parsed
-    /// using folded leaf indices.
+    /// Replay checks the commitment layout and proof-of-work witnesses. The supplied widths
+    /// are logical matrix widths, including the trailing mask in the blinded quotient group.
+    /// Tree depths determine how query indices fold for shorter commitments.
+    /// [`VerifierInstance::verify`](crate::VerifierInstance::verify) authenticates these
+    /// openings and checks the DEEP composition and FRI folds.
     pub(crate) fn read_from_channel<Ch, const N: usize>(
         params: &PcsParams,
         lmcs: &L,
         commitments: &[CommitmentGroup<L::Commitment>],
         domain: &LiftedDomain<L::F>,
         eval_points: [EF; N],
-        mask: Option<DeepMaskLocation>,
+        has_deep_mask: bool,
         channel: &mut Ch,
     ) -> Result<Self, PcsError>
     where
@@ -75,7 +73,7 @@ where
         let commitments = aligned_commitments(
             commitments,
             lmcs.alignment(),
-            mask,
+            has_deep_mask,
             EF::DIMENSION,
             log_lde_height,
         )?;
@@ -83,7 +81,6 @@ where
             params.deep,
             &commitments,
             eval_points.len(),
-            mask,
             channel,
         )?;
 

@@ -6,11 +6,9 @@
 //! - [`StarkOutput`]: combined prover output (proof + digest)
 //! - [`StarkProof`]: structured parse-only view of the full protocol interaction
 //!
-//! [`StarkProof`] has a [`from_data`](StarkProof::from_data) constructor
-//! that parses it from a verifier instance, proof data, and a challenger, following
-//! the same pattern as [`PcsProof`] alongside the PCS verifier. After parsing,
-//! custom verifiers can use the structured proof plus the same
-//! [`VerifierInstance`] without replaying the challenger.
+//! [`StarkProof::from_data`] and [`VerifierInstance::verify`] read the same STARK header.
+//! Structured replay collects the PCS proof for inspection. Verification checks the PCS
+//! openings as it reads them.
 
 extern crate alloc;
 
@@ -27,23 +25,14 @@ use crate::{
     StarkConfig,
     air::{LiftedAir, MultiAir},
     lmcs::Lmcs,
-    pcs::{DeepMaskLocation, PcsError, proof::PcsProof},
+    pcs::{PcsError, proof::PcsProof},
     protocol::opening_points,
-    transcript::{Channel, VerifierChannel, VerifierTranscript},
-    verifier::{VerifierError, VerifierInstance},
+    transcript::{VerifierChannel, VerifierTranscript},
+    verifier::{ProtocolGeometry, VerifierError, VerifierInstance},
 };
 
 /// Commitment type alias for convenience.
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
-
-/// The STARK opens groups [preprocessed?, main, aux, quotient]. The quotient
-/// tree commits the chunk matrix first and the DEEP mask second.
-pub(crate) fn quotient_mask_location(has_preprocessed: bool) -> DeepMaskLocation {
-    DeepMaskLocation {
-        group: usize::from(has_preprocessed) + 2,
-        matrix: 1,
-    }
-}
 
 /// STARK proof: per-AIR log trace heights (instance order) plus the raw
 /// transcript data.
@@ -149,19 +138,55 @@ where
     }
 }
 
+/// Messages and challenges preceding the PCS proof. Auxiliary scalars follow commitment order.
+pub(crate) struct StarkHeader<C, EF> {
+    /// Main, auxiliary, and quotient commitments in transcript order.
+    pub(crate) roots: [C; 3],
+    pub(crate) randomness: Vec<EF>,
+    pub(crate) aux_values: Vec<Vec<EF>>,
+    pub(crate) alpha: EF,
+    pub(crate) beta: EF,
+    pub(crate) points: [EF; 2],
+}
+
+pub(crate) fn read_header<F, EF, Ch>(
+    airs: &[impl LiftedAir<F, EF>],
+    geometry: &ProtocolGeometry<F>,
+    channel: &mut Ch,
+) -> Result<StarkHeader<Ch::Commitment, EF>, TranscriptError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    Ch: VerifierChannel<F = F>,
+{
+    let main = channel.receive_commitment()?.clone();
+    let num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let randomness = (0..num_randomness).map(|_| channel.sample_algebra_element()).collect();
+    let aux = channel.receive_commitment()?.clone();
+    let aux_values = geometry
+        .positions()
+        .map(|position| channel.receive_algebra_slice(airs[position.instance].num_aux_values()))
+        .collect::<Result<_, _>>()?;
+    let alpha = channel.sample_algebra_element();
+    let beta = channel.sample_algebra_element();
+    let quotient = channel.receive_commitment()?.clone();
+    let points = opening_points(&geometry.pcs_max, geometry.reconstruction.lifted(), channel);
+    Ok(StarkHeader {
+        roots: [main, aux, quotient],
+        randomness,
+        aux_values,
+        alpha,
+        beta,
+        points,
+    })
+}
+
 /// Structured transcript view for the full lifted STARK protocol.
 ///
-/// Captures the proof-carried commitments, sampled challenges, OOD point, parsed
-/// PCS sub-transcript, and LMCS hint data needed to implement verification logic
-/// without replaying the Fiat-Shamir challenger. Verification context that is not
-/// proof data — the STARK config, statement, and optional preprocessed setup
-/// commitment — remains on [`VerifierInstance`].
-///
-/// Constructed via [`from_data`](Self::from_data), which mirrors the transcript
-/// steps of [`VerifierInstance::verify`](crate::VerifierInstance::verify),
-/// finalizes the challenger once, and returns the binding digest alongside this
-/// parsed view. Custom verifiers in external crates should use this type together
-/// with the same verifier instance to avoid re-parsing raw transcript data.
+/// Stores the original trace heights, commitment order, three proof-carried roots, auxiliary
+/// scalar claims, OOD point, and parsed PCS proof. The auxiliary randomness and STARK folding
+/// challenges are transient during replay. The STARK configuration, statement, and optional
+/// setup commitment come from the [`VerifierInstance`].
 pub struct StarkProof<EF, L>
 where
     L: Lmcs,
@@ -205,23 +230,10 @@ where
 
     /// Parse a STARK transcript from a verifier instance, proof data, and a challenger.
     ///
-    /// Mirrors the transcript-facing steps of
-    /// [`VerifierInstance::verify`](crate::VerifierInstance::verify):
-    /// 0. Reconstruct and validate AIR ordering from the proof heights, bind the mask location when
-    ///    present, then observe the optional setup, statement inputs, and trace shape.
-    /// 1. Receive the main trace commitment.
-    /// 2. Sample randomness for auxiliary traces.
-    /// 3. Receive the auxiliary trace commitment.
-    /// 4. Receive each AIR's auxiliary values in main and auxiliary commitment order.
-    /// 5. Sample the constraint folding challenge `alpha` and accumulation challenge `beta`.
-    /// 6. Receive the quotient commitment.
-    /// 7. Sample the OOD point `z`.
-    /// 8. Build PCS commitment groups, including per-group tree depths for any virtually lifted
-    ///    preprocessed tree.
-    /// 9. Parse the PCS sub-proof via `PcsProof::read_from_channel`.
-    ///
-    /// Does **not** verify constraints or check the quotient identity.
-    /// Finalizes the transcript and returns the digest alongside the parsed view.
+    /// Derives the commitment layout from the instance and proof heights, replays the header
+    /// challenges, and parses the PCS openings. Replay checks the proof-of-work witnesses and
+    /// consumes the entire transcript before returning the parsed view and binding digest.
+    /// Use [`VerifierInstance::verify`] to authenticate the openings and check the AIR constraints.
     #[allow(clippy::type_complexity)]
     pub fn from_data<MA, SC>(
         instance: &VerifierInstance<'_, L::F, EF, MA, SC>,
@@ -238,45 +250,14 @@ where
         instance.observe_statement(&geometry.original_order, &mut challenger);
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
-        // 1. Receive main trace commitment
-        let main_commit = channel.receive_commitment()?.clone();
-
-        // 2. Sample randomness for aux traces. Nothing in this crate reads the samples, but
-        // sampling advances the transcript, so the draws must stay.
-        let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-
-        for _ in 0..max_num_randomness {
-            let _: EF = channel.sample_algebra_element();
-        }
-
-        // 3. Receive aux trace commitment
-        let aux_commit = channel.receive_commitment()?.clone();
-
-        // 4. Receive aux values from the transcript (one EF element per aux value, per instance).
-        let all_aux_values: Vec<Vec<EF>> = geometry
-            .positions()
-            .map(|position| channel.receive_algebra_slice(airs[position.instance].num_aux_values()))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        // 5. Sample constraint folding alpha and accumulation beta; the draws stay because
-        // they advance the transcript.
-        let _: EF = channel.sample_algebra_element();
-        let _: EF = channel.sample_algebra_element();
-
-        // 6. Receive quotient commitment
-        let quotient_commit = channel.receive_commitment()?.clone();
-
-        // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
-        let [z, z_next] = opening_points::<L::F, EF>(
-            &geometry.pcs_max,
-            geometry.reconstruction.lifted(),
-            &mut channel,
-        );
-
-        let commitments = instance.commitment_groups(
-            &geometry,
-            [main_commit.clone(), aux_commit.clone(), quotient_commit.clone()],
-        );
+        let StarkHeader {
+            roots,
+            aux_values: all_aux_values,
+            points,
+            ..
+        } = read_header(airs, &geometry, &mut channel)?;
+        let commitments = instance.commitment_groups(&geometry, roots.clone());
+        let [main_commit, aux_commit, quotient_commit] = roots;
 
         // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
@@ -284,8 +265,8 @@ where
             config.lmcs(),
             &commitments,
             &geometry.pcs_max,
-            [z, z_next],
-            instance.deep_mask,
+            points,
+            instance.is_blinded(),
             &mut channel,
         )
         .map_err(|error| match error {
@@ -305,7 +286,7 @@ where
                 aux_commit,
                 all_aux_values,
                 quotient_commit,
-                z,
+                z: points[0],
                 pcs_proof,
             },
             digest,

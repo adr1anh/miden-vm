@@ -1,12 +1,9 @@
 //! Security reports for authenticated VM proofs.
+use miden_air::vm::security::{AIR_SHAPE, FIXED_LOOKUP_ERROR_TERMS, RAW_WIDTHS};
 #[cfg(test)]
 use miden_air::vm::security::{
     BITS_PER_QUERY, COLLISION_RESISTANCE, COMPOSITION_TERM, DEEP_BASE, FIXED_POINT_FRACTIONAL_BITS,
     FIXED_POINT_ONE, FOLDING_BASE, LOOKUP_BASE, OOD_BASE, SECURITY_CAP,
-};
-use miden_air::vm::{
-    MIDEN_AIR_COUNT,
-    security::{AIR_SHAPE, FIXED_LOOKUP_ERROR_TERMS, RAW_WIDTHS},
 };
 #[cfg(test)]
 use miden_air::vm::{
@@ -80,26 +77,20 @@ pub fn proof_security_parameters(
     )
 }
 
-/// Builds security parameters for the native blinded Eidos profile from the original AIR heights.
+/// Builds security parameters for the native blinded Eidos profile from the maximum log
+/// coefficient capacity returned by successful verification.
 ///
 /// FRI tests capacity K = 2L. A divided difference can admit a source of degree K, so the OOD
 /// identity must allow one extra degree. The DEEP mask also reserves the constant batching slot.
 pub fn zk_proof_security_parameters(
     pcs_params: &PcsParams,
-    log_heights: &[u8],
+    log_max_capacity: u32,
     num_kernel_procedures: u32,
     alignment: usize,
 ) -> Option<ProofSecurityParameters> {
-    let logs: &[u8; MIDEN_AIR_COUNT] = log_heights.try_into().ok()?;
-    let mut heights = [0; MIDEN_AIR_COUNT];
-    for (&log_height, height) in logs.iter().zip(&mut heights) {
-        *height = 1usize.checked_shl(u32::from(log_height))?;
-    }
-    let capacities = crate::memory::zk_capacities(&heights, pcs_params)?;
-    let log_capacity = capacities.iter().max()?.ilog2();
     let mut parameters = proof_security_parameters(
         pcs_params,
-        log_capacity,
+        log_max_capacity,
         num_kernel_procedures,
         alignment,
         HashFunction::Eidos,
@@ -154,8 +145,7 @@ mod tests {
         let pcs = config::pcs_params();
         let ordinary =
             proof_security_parameters(&pcs, 16, 0, COMMITMENT_ALIGNMENT, HashFunction::Eidos);
-        let blinded =
-            zk_proof_security_parameters(&pcs, &[6, 6, 6, 16], 0, COMMITMENT_ALIGNMENT).unwrap();
+        let blinded = zk_proof_security_parameters(&pcs, 17, 0, COMMITMENT_ALIGNMENT).unwrap();
         assert_eq!(ordinary.source_degree_slack, 0);
         assert_eq!(blinded.source_degree_slack, 1);
         assert_eq!(blinded.instance_shape.log_max_height, 17);
@@ -179,10 +169,6 @@ mod tests {
             };
             assert_eq!(rounded.bits, base.bits.saturating_sub(charge));
         }
-        assert!(zk_proof_security_parameters(&pcs, &[6; 3], 0, COMMITMENT_ALIGNMENT).is_none());
-        assert!(
-            zk_proof_security_parameters(&pcs, &[u8::MAX; 4], 0, COMMITMENT_ALIGNMENT).is_none()
-        );
     }
 
     #[test]
@@ -191,7 +177,7 @@ mod tests {
 
         let pcs = config::pcs_params();
         let mut parameters =
-            zk_proof_security_parameters(&pcs, &[6, 6, 6, 16], 0, COMMITMENT_ALIGNMENT).unwrap();
+            zk_proof_security_parameters(&pcs, 17, 0, COMMITMENT_ALIGNMENT).unwrap();
         let capacity = (1u64 << parameters.instance_shape.log_max_height) as f64;
         let combo = f64::from(parameters.air_shape.max_combo.max(parameters.num_ood_points));
         let chunks = f64::from(parameters.air_shape.num_quotient_chunks);

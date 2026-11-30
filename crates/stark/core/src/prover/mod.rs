@@ -1,12 +1,8 @@
 //! Lifted STARK prover.
 //!
-//! This module provides:
-//! - [`ProverInstance::prove`](crate::ProverInstance::prove): Prove one or more AIR instances with
-//!   traces of (possibly) different heights.
-//!
-//! [`ProverInstance::prove`](crate::ProverInstance::prove) writes the proof into a
-//! [`crate::transcript::ProverChannel`] (commitments, grinding witnesses,
-//! and openings).
+//! [`ProverInstance::prove`] proves ordinary witnesses. [`ProverInstance::new_blinded`]
+//! prepares a [`BlindedProverInstance`] whose [`prove`](BlindedProverInstance::prove) method
+//! takes a private RNG. Both support AIR batches with different trace heights.
 //!
 //! # Fiat-Shamir / transcript binding (initial challenger state)
 //!
@@ -22,13 +18,13 @@
 //!    caller MUST bind every AIR configuration into the challenger before calling
 //!    [`ProverInstance::prove`](crate::ProverInstance::prove) /
 //!    [`VerifierInstance::verify`](crate::VerifierInstance::verify). Bind the AIRs in instance
-//!    order. Both sides derive main and auxiliary commitment order from the AIRs, original
-//!    trace heights, and protocol parameters.
+//!    order. Both sides derive main and auxiliary commitment order from the AIRs, original trace
+//!    heights, and protocol parameters.
 //!
-//! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
-//! [`Statement::observe`](crate::air::Statement::observe), followed by protocol-level
-//! absorption of the instance count and each AIR's log trace height in instance
-//! order. Callers do not bind these themselves.
+//! The blinded profile first binds its mask budget and the DEEP mask's commitment coordinates.
+//! Both profiles then bind the optional setup root, absorb public inputs via
+//! [`Statement::observe`], and observe the instance count and original log trace heights in
+//! instance order.
 //!
 //! ## Recommended pattern
 //!
@@ -49,6 +45,7 @@
 //! let mut ch = Challenger::new(perm);
 //! ch.observe_slice(&b"MY_APP_V1".map(|b| F::from_u8(b)));
 //! ch.observe(F::from_u8(config.pcs().log_blowup()));
+//! // ... bind the same AIR configurations in instance order ...
 //! let verifier_instance = VerifierInstance::new(&config, &statement, None)?;
 //! let verifier_digest = verifier_instance.verify(&output.proof, ch)?;
 //! assert_eq!(output.digest, verifier_digest);
@@ -76,16 +73,11 @@ use alloc::vec::Vec;
 pub use blinded::{BlindedProverError, BlindedProverInstance};
 pub use commit::BlindedTraceError;
 use commit::{Committed, commit_traces};
-use constraints::{evaluate_constraints_into, layout::get_constraint_layout};
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
-use periodic::PeriodicLde;
 pub use quotient::blinded::BlindedQuotientError;
-use rand::{
-    CryptoRng,
-    distr::{Distribution, StandardUniform},
-};
+use quotient::evaluation::QuotientEvaluator;
 use thiserror::Error;
 use tracing::{instrument, trace_span};
 
@@ -94,12 +86,12 @@ use crate::{
     air::{
         BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
     },
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    domain::{DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::TraceOrder,
-    pcs::{DeepMaskLocation, prover::open_with_channel},
+    pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed_with_blowup},
-    proof::{StarkOutput, StarkProofData, quotient_mask_location},
+    proof::{StarkOutput, StarkProofData},
     transcript::{Channel, ProverChannel, ProverTranscript, TranscriptChallenger},
 };
 
@@ -176,33 +168,7 @@ where
     where
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
     {
-        prove(self, challenger, None)
-    }
-
-    /// Prove with an independent random polynomial added to the DEEP composition.
-    ///
-    /// The quotient commitment includes the mask as a second matrix. Supply a privately seeded
-    /// cryptographic RNG and verify with
-    /// [`VerifierInstance::with_deep_mask`](crate::VerifierInstance::with_deep_mask).
-    /// The underlying witness and quotient chunk encodings still expose their ordinary openings.
-    pub fn prove_with_deep_mask(
-        self,
-        challenger: SC::Challenger,
-        rng: &mut impl CryptoRng,
-    ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
-    where
-        <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
-        StandardUniform: Distribution<F>,
-    {
-        prove(
-            self,
-            challenger,
-            Some(&mut |limbs| {
-                for limb in limbs {
-                    *limb = StandardUniform.sample(rng);
-                }
-            }),
-        )
+        prove(self, challenger)
     }
 
     /// Borrow the STARK configuration.
@@ -272,7 +238,6 @@ where
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
     challenger: SC::Challenger,
-    fill_mask_coefficients: Option<&mut dyn FnMut(&mut [F])>,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
     F: TwoAdicField,
@@ -296,15 +261,12 @@ where
         .map(|position| max_lde_domain.try_sub_domain(trace_order.log_heights()[position.instance]))
         .collect::<Result<_, _>>()?;
 
-    let mask = fill_mask_coefficients
-        .as_ref()
-        .map(|_| quotient_mask_location(preprocessed.is_some()));
     let mut channel = start_transcript(
         challenger,
         &statement,
         &trace_order,
         preprocessed.map(Preprocessed::commitment),
-        mask,
+        None,
     );
 
     // Infer per-AIR quotient degrees from symbolic analysis (per-AIR optimization).
@@ -323,10 +285,6 @@ where
     }
 
     let max_eval_domain = max_lde_domain.evaluation_domain(log_quotient_degree);
-
-    // Quotient evaluation coset: a sub-coset of the LDE coset where Q is evaluated
-    // before being decomposed into D chunks and committed on the LDE coset itself.
-    let max_quotient_height = max_eval_domain.size();
 
     // 1. Commit all main traces (trace order — ascending height).
     //
@@ -398,123 +356,33 @@ where
     let alpha: EF = channel.sample_algebra_element::<EF>();
     let beta: EF = channel.sample_algebra_element::<EF>();
 
-    // 4. Evaluate constraints and accumulate quotient evaluations with beta folding.
-    //
-    // Per AIR (ascending height):
-    //   1. Evaluate Q_j = (alpha-folded constraints) / Z_{H_j} on the native quotient domain
-    //      (divide fused into the eval write).
-    //   2. If D_j < D_max, upsample Q_j to the per-trace target domain.
-    //   3. Cyclically extend the accumulator and Horner-fold: acc <- acc * beta + Q_j.
-    //
-    // Contributions supply the accumulator's storage, so reserving here would be discarded
-    // on the first fold.
-    let mut accumulator: Vec<EF> = Vec::new();
-
-    // Pre-compute per-AIR constraint layouts.
-    let layouts: Vec<_> = airs.iter().map(get_constraint_layout::<F, EF, _>).collect();
-
-    trace_span!(target: "miden::vm::prove", "evaluate constraints").in_scope(|| {
-        for position in trace_order.positions() {
-            let air = &airs[position.instance];
-            let this_log_quotient_degree = log_quotient_degrees[position.instance];
-            let this_quotient_degree = 1usize << this_log_quotient_degree;
-
-            // Per-AIR native quotient evaluation domain `gJ_j` (size n_j · D_j,
-            // before upsampling to n_j · D_max).
-            let domain = commitment_domains[position.commitment];
-            let this_quotient_eval_domain = domain.evaluation_domain(this_log_quotient_degree);
-            // Target after upsample to D_max (size n_j · D_max).
-            let this_target_quotient_height = domain.evaluation_domain(log_quotient_degree).size();
-
-            // Truncate the committed LDE to the AIR's native quotient evaluation domain gJ_j.
-            // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
-            // bit-reversed storage, so this is a zero-copy view.
-            let main_on_gj = main_committed
-                .evals_on_quotient_domain(position.commitment, &this_quotient_eval_domain);
-            let aux_on_gj = aux_committed
-                .evals_on_quotient_domain(position.commitment, &this_quotient_eval_domain);
-            let preproc_on_gj = preprocessed.zip(position.preprocessed).map(|(p, index)| {
-                p.committed().evals_on_quotient_domain(index, &this_quotient_eval_domain)
-            });
-
-            let periodic_lde =
-                PeriodicLde::build(&this_quotient_eval_domain, air.periodic_columns_matrix());
-
-            let mut quotient_evals = EF::zero_vec(this_quotient_eval_domain.size());
-            let inv_z_h = this_quotient_eval_domain.inv_vanishing_evals();
-
-            tracing::debug_span!(target: "miden::vm::prove",
-                "eval_instance",
-                instance = position.instance,
-                native_height = this_quotient_eval_domain.size(),
-                target_height = this_target_quotient_height,
-                native_degree = this_quotient_degree,
-                target_degree = 1 << log_quotient_degree as usize,
-            )
-            .in_scope(|| {
-                evaluate_constraints_into::<F, EF, _>(
-                    &mut quotient_evals,
-                    air,
-                    &main_on_gj,
-                    preproc_on_gj.as_ref(),
-                    &aux_on_gj,
-                    &this_quotient_eval_domain,
-                    &this_quotient_eval_domain.selectors(),
-                    alpha,
-                    &randomness[..air.num_randomness()],
-                    &air_inputs[position.instance],
-                    &periodic_lde,
-                    &layouts[position.instance],
-                    &all_aux_values[position.instance],
-                    &inv_z_h,
-                );
-            });
-
-            if this_log_quotient_degree < log_quotient_degree {
-                let added_bits = (log_quotient_degree - this_log_quotient_degree) as usize;
-                quotient_evals = tracing::debug_span!(target: "miden::vm::prove",
-                    "upsample_quotient",
-                    instance = position.instance,
-                    from = this_quotient_eval_domain.size(),
-                    to = this_target_quotient_height,
-                )
-                .in_scope(|| {
-                    quotient::upsample_evals::<F, EF, _>(config.dft(), quotient_evals, added_bits)
-                });
-            }
-
-            debug_assert_eq!(quotient_evals.len(), this_target_quotient_height);
-
-            // Cyclically extend the running accumulator to the per-AIR target height and
-            // Horner-fold this AIR's contribution in: acc <- acc * beta + Q_j.
-            tracing::debug_span!(target: "miden::vm::prove",
-                "cyclic_extend_and_accumulate",
-                acc_len = accumulator.len(),
-                target = this_target_quotient_height
-            )
-            .in_scope(|| {
-                quotient::cyclic_extend_and_accumulate(&mut accumulator, quotient_evals, beta);
-            });
-        }
-    });
-
-    debug_assert_eq!(accumulator.len(), max_quotient_height);
+    // 4. Fold the AIR quotients in witness commitment order.
+    let evaluator = QuotientEvaluator {
+        airs,
+        main: &main_committed,
+        aux: &aux_committed,
+        preprocessed: preprocessed.map(Preprocessed::committed),
+        public_values: air_inputs,
+        randomness: &randomness,
+        aux_values: &all_aux_values,
+        alpha,
+    };
+    let accumulator = evaluator.aggregate(
+        config.dft(),
+        beta,
+        &max_eval_domain,
+        trace_order.positions(),
+        |position| {
+            let domain = commitment_domains[position.commitment]
+                .evaluation_domain(log_quotient_degrees[position.instance]);
+            (domain, domain)
+        },
+    );
 
     // 5. Commit quotient.
     let quotient_committed =
-        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks").in_scope(|| {
-            if let Some(fill) = fill_mask_coefficients {
-                quotient::commit_quotient_with_deep_mask(
-                    config,
-                    accumulator,
-                    &max_eval_domain,
-                    &max_lde_domain,
-                    fill,
-                )
-            } else {
-                quotient::commit_quotient(config, accumulator, &max_eval_domain)
-            }
-        });
+        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks")
+            .in_scope(|| quotient::commit_quotient(config, accumulator, &max_eval_domain));
     channel.send_commitment(quotient_committed.root());
 
     // 6. Sample OOD point (outside H and gK)
@@ -531,7 +399,7 @@ where
             aux: &aux_committed,
             quotient: &quotient_committed,
         },
-        mask,
+        false,
         channel,
     );
     Ok((output, statement))
@@ -542,7 +410,7 @@ fn start_transcript<F, EF, MA, C, Ch>(
     statement: &Statement<F, EF, MA>,
     trace_order: &TraceOrder,
     setup_root: Option<C>,
-    mask: Option<DeepMaskLocation>,
+    blinding: Option<crate::blinding::BlindingParams>,
 ) -> ProverTranscript<F, C, Ch>
 where
     F: TwoAdicField,
@@ -550,7 +418,13 @@ where
     MA: MultiAir<F, EF>,
     Ch: TranscriptChallenger<F, C>,
 {
-    crate::protocol::observe_instance(&mut challenger, statement, trace_order, setup_root, mask);
+    crate::protocol::observe_instance(
+        &mut challenger,
+        statement,
+        trace_order,
+        setup_root,
+        blinding,
+    );
     ProverTranscript::new(challenger)
 }
 
@@ -634,6 +508,8 @@ where
     Ok(AuxiliaryTraces { randomness, traces, values })
 }
 
+type TraceCommitment<F, L> = Committed<F, RowMajorMatrix<F>, L>;
+
 struct OpeningCommitments<'a, F: TwoAdicField, L: Lmcs<F = F>> {
     preprocessed: Option<&'a Committed<F, RowMajorMatrix<F>, L>>,
     main: &'a Committed<F, RowMajorMatrix<F>, L>,
@@ -648,7 +524,7 @@ fn open_proof<F, EF, SC>(
     pcs_domain: &LiftedDomain<F>,
     points: [EF; 2],
     commitments: OpeningCommitments<'_, F, SC::Lmcs>,
-    mask: Option<DeepMaskLocation>,
+    has_deep_mask: bool,
     mut channel: ProverTranscript<F, <SC::Lmcs as Lmcs>::Commitment, SC::Challenger>,
 ) -> StarkOutput<F, EF, SC>
 where
@@ -669,7 +545,7 @@ where
             pcs_domain,
             points,
             &trees,
-            mask,
+            has_deep_mask,
             &mut channel,
         )
     });

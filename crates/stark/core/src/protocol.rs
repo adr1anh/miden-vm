@@ -2,9 +2,9 @@ use p3_field::{ExtensionField, TwoAdicField};
 
 use crate::{
     air::{MultiAir, Statement},
+    blinding::BlindingParams,
     domain::{Coset, LiftedDomain},
     order::TraceOrder,
-    pcs::{DeepMaskLocation, observe_deep_mask},
     transcript::{Channel, TranscriptChallenger},
 };
 
@@ -15,13 +15,20 @@ pub(crate) fn observe_instance<F, EF, MA, C>(
     statement: &Statement<F, EF, MA>,
     order: &TraceOrder,
     setup_root: Option<C>,
-    mask: Option<DeepMaskLocation>,
+    blinding: Option<BlindingParams>,
 ) where
     F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
-    observe_deep_mask::<F, _>(challenger, mask);
+    if let Some(params) = blinding {
+        params.observe::<F, _>(challenger);
+        // The mask is matrix 1 of the final [quotient chunks, R] commitment.
+        // Keep its physical coordinates in the Fiat–Shamir transcript.
+        challenger.observe(F::from_u32(u32::from_be_bytes(*b"DEEP")));
+        challenger.observe(F::from_usize(2 + usize::from(setup_root.is_some())));
+        challenger.observe(F::ONE);
+    }
     if let Some(root) = setup_root {
         challenger.observe(root);
     }

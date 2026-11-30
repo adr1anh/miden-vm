@@ -39,7 +39,9 @@ pub struct ProofSecurityParameters {
     pub protocol_params: ProtocolParams,
     /// Log2 of the configured final FRI polynomial degree.
     pub log_final_degree: u32,
-    /// Instance shape derived from the proof and its commitment scheme.
+    /// Instance shape derived from the proof and its commitment scheme. `log_max_height` is the
+    /// base-two logarithm of the maximum PCS coefficient capacity. For a blinded VM proof, this
+    /// capacity is twice the tallest physically repeated trace height.
     pub instance_shape: InstanceShape,
     /// Verified proof-hash configuration, which also selects the Fiat-Shamir challenger.
     pub hash_fn: HashFunction,

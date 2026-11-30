@@ -24,15 +24,13 @@ use crate::{
     lmcs::{Lmcs, LmcsTree},
     order::TraceOrder,
     pcs::{
-        DeepMaskLocation, observe_deep_mask,
         params::PcsParams,
         prover::open_with_channel,
         verifier::{CommitmentGroup, verify_aligned},
     },
     prover::{
-        blinded::BlindedQuotientEvaluator,
         commit::{Committed, blinded_trace_lde},
-        quotient::blinded::commit_blinded_quotient,
+        quotient::{blinded::commit_blinded_quotient, evaluation::QuotientEvaluator},
     },
     transcript::{ProverTranscript, VerifierTranscript},
     util::packing::row_to_packed_ext,
@@ -257,9 +255,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let aux_values = airs.each_ref().map(|air| vec![air.aux_value()]);
     let alpha = QuadFelt::new([Felt::TWO, Felt::ONE]);
     let beta = QuadFelt::new([Felt::ONE, Felt::TWO]);
-    let evaluator = BlindedQuotientEvaluator {
-        plan: &plan,
-        order: &order,
+    let evaluator = QuotientEvaluator {
         airs: &airs,
         main: &main,
         aux: &aux,
@@ -272,7 +268,8 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     for position in order.positions_in(&plan.commitment_order) {
         let i = position.instance;
         let entry = &plan.airs[i];
-        let values = evaluator.native_evals(position);
+        let (witness, public) = plan.quotient_sampling_domains(i);
+        let values = evaluator.native_evals(position, &witness, &public);
         let log_size = log2_strict_u8(2 * entry.repeated_height()) + entry.log_quotient_degree();
         let points = TwoAdicSubgroup::<Felt>::new(log_size).points();
         assert_eq!(values.len(), points.len());
@@ -282,8 +279,14 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         }
     }
 
-    let aggregate = evaluator.aggregate(&config.dft, beta);
     let grid = plan.aggregate_grid();
+    let aggregate = evaluator.aggregate(
+        &config.dft,
+        beta,
+        &grid,
+        order.positions_in(&plan.commitment_order),
+        |position| plan.quotient_sampling_domains(position.instance),
+    );
     assert_eq!(aggregate.len(), grid.size());
     for (&value, x) in aggregate.iter().zip(grid.points()) {
         let expected = [2, 0, 1, 3].into_iter().fold(QuadFelt::ZERO, |sum, i| {
@@ -323,9 +326,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         widths: tree.widths(),
         log_height: log2_strict_u8(tree.height()),
     });
-    let mask = Some(DeepMaskLocation { group: 3, matrix: 1 });
     let mut challenger = test_challenger();
-    observe_deep_mask::<Felt, _>(&mut challenger, mask);
     for group in &groups {
         challenger.observe(group.root);
     }
@@ -339,7 +340,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         &plan.pcs_max,
         points,
         &trees,
-        mask,
+        true,
         &mut prover,
     );
     let (digest, transcript) = prover.finalize();
@@ -351,7 +352,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         &groups,
         &plan.pcs_max,
         points,
-        mask,
+        true,
         &mut verifier,
     )
     .unwrap();
