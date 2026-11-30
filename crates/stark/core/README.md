@@ -57,6 +57,23 @@ wrap-around row (last -> first) unless that behavior is explicitly constrained.
 See the "Mathematical background" in `src/prover/README.md` and
 `src/verifier/README.md` for a deeper discussion and sufficient conditions.
 
+## AIR ordering
+
+**Instance order** is the order of AIRs in the statement. Traces and public inputs
+are indexed by their AIR's position. **Commitment order** is the order of trace
+matrices in a tree, shortest first, with ties broken by instance index.
+
+For ordinary witnesses, sorting by original trace height gives commitment order.
+Witness blinding can repeat each trace by a different factor. For example, repeating
+an 8-row trace four times gives it 32 rows, while a 16-row trace can stay at 16.
+The blinded LDE scales both repeated heights by the same factor, so the 16-row trace
+now comes first in the main and auxiliary commitments. Public setup still sorts its
+matrices by original height.
+
+The caller binds the AIR list into the Fiat-Shamir challenger in instance order.
+Both sides derive commitment order from that list, the original heights in the proof,
+and the protocol parameters.
+
 ## Protocol Summary
 
 ### Prover (`prove`)
@@ -197,7 +214,7 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `MultiAir::eval_external` | Cross-AIR assertion hook: returns assertion expression values to be checked for zero (default: no assertions) |
 | `Statement::air_inputs` | Public-input vectors in AIR instance order; only AIRs with no public inputs may be omitted |
 | `Statement::aux_inputs` | Auxiliary public inputs consumed only by `eval_external` (empty unless provided) |
-| `StarkProof` | Structured parse-only view of the proof; `log_trace_heights()` exposes instance-order heights and `air_order()` exposes the derived proof-order mapping |
+| `StarkProof` | Structured proof view. `log_trace_heights()` gives original heights in instance order. `air_order()[j]` identifies the AIR in main and auxiliary commitment slot `j`. |
 | `StarkConfig` | PCS params + LMCS + DFT configuration |
 | `pcs` | Structured PCS sub-proof types (DEEP / FRI) for inspection and error matching |
 
@@ -222,11 +239,6 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 
 ## Conventions & Assumptions
 
-- **AIR ordering** — The proof orders AIR instances deterministically by trace
-  height (stable sort on `(log_trace_height, instance_index)`), materialised
-  internally from the heights stored on `StarkProof`; the ordering type is
-  crate-private. The caller must bind the AIR list into the Fiat-Shamir
-  challenger. See the prover module-level docs.
 - **Power-of-two heights** — All trace heights are powers of two and at least 2 rows.
 - **Bit-reversed storage** — All evaluation matrices are in bit-reversed order.
 - **Quotient degree** — Derived per AIR from symbolic constraint-degree analysis

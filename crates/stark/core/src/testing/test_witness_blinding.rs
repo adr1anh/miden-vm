@@ -152,7 +152,7 @@ fn mixed_height_blinded_witness_openings() {
         let ldes = plan
             .commitment_order
             .iter()
-            .map(|&i| encode_and_check(&dft, &plan, group, i))
+            .map(|&i| encode_and_check(&dft, &plan, group, usize::from(i)))
             .collect();
         lmcs.build_aligned_tree(ldes)
     });
@@ -195,6 +195,7 @@ fn mixed_height_blinded_witness_openings() {
     for (g, matrices) in opened.iter().enumerate() {
         assert_eq!(matrices.len(), ORIGINAL.len());
         for (mat, &i) in matrices.iter().zip(&plan.commitment_order) {
+            let i = usize::from(i);
             assert_eq!(mat.width(), g + 1);
             assert_eq!(mat.height(), points.len());
             for (row, pt) in points.iter().enumerate() {

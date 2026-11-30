@@ -38,9 +38,11 @@ use crate::{
 /// Fixed per-AIR preprocessed data: the cached raw matrices plus their
 /// committed LDE tree.
 ///
-/// `traces[i]` is `Some` exactly when AIR `i` declares preprocessed columns;
-/// the LDE tree commits one LDE trace per such AIR, in proof order. Built at
-/// setup via [`Preprocessed::build`] and borrowed by prover instances.
+/// `traces[i]` is `Some` exactly when AIR `i` declares preprocessed columns.
+/// The setup tree commits those matrices shortest first by original trace height,
+/// breaking ties by instance index. Blinded proofs use this same setup order
+/// even when physical lifting changes the order of the private matrices.
+/// Prover instances borrow the setup built by [`Self::build`] or [`Self::build_for_blinding`].
 ///
 /// Parameterized over the LMCS `L` rather than a full [`StarkConfig`] so the
 /// value can be borrowed by prover instances with the same commitment type. The
@@ -69,10 +71,8 @@ where
     /// Build the preprocessed bundle from a statement's AIRs, or `None` when no
     /// AIR declares preprocessed columns.
     ///
-    /// Calls [`BaseAir::preprocessed_trace`] once per AIR (caching the by-value
-    /// result), then LDEs the declared matrices — sorted height-ascending,
-    /// tiebroken by AIR index, the committed trace order both sides reproduce —
-    /// and builds the aligned tree.
+    /// Calls [`BaseAir::preprocessed_trace`] once per AIR, caches the returned matrices,
+    /// and builds the aligned tree from their LDEs in setup order.
     ///
     /// # Panics
     ///
@@ -139,10 +139,8 @@ where
             return Ok(None);
         }
 
-        // Sort by (native height, AIR index), matching the preprocessed subset of proof order.
-        // TraceOrder requires each preprocessed AIR's main trace height to equal the declared
-        // height checked above. AIRs without preprocessing can vary in height without changing
-        // this subset's order.
+        // TraceOrder uses original main trace heights to derive the same setup slots.
+        // It checks that each AIR with preprocessing has the height declared above.
         let mut pairs: Vec<(usize, &RowMajorMatrix<F>)> = traces
             .iter()
             .enumerate()
@@ -253,8 +251,6 @@ where
     // Validate fixed preprocessing heights before reconstructing the table-to-AIR mapping.
     let heights: Vec<usize> = main_traces.iter().map(Matrix::height).collect();
     let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &heights)?;
-    let preprocessed_trace_to_air = trace_order.preprocessed_air_for_trace_index::<F, EF, _>(airs);
-    let air_to_preprocessed_trace = trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs);
 
     // Raw cached matrices must line up with AIR declarations in instance order.
     for (air_idx, (air, raw_preprocessed)) in airs.iter().zip(&preprocessed.traces).enumerate() {
@@ -272,11 +268,12 @@ where
             continue;
         };
 
-        let trace = air_to_preprocessed_trace[air_idx]
-            .expect("presence validation guarantees a declared preprocessed AIR");
         let expected_width = air.preprocessed_width();
         let actual_width = raw_preprocessed.width();
         if actual_width != expected_width {
+            let trace = trace_order
+                .preprocessed_index(air_idx)
+                .expect("presence validation guarantees a declared preprocessed AIR");
             return Err(PreprocessedValidationError::WidthMismatch {
                 trace,
                 air: air_idx,
@@ -297,17 +294,21 @@ where
     }
 
     let committed_traces = preprocessed.committed.tree().leaves();
-    if committed_traces.len() != preprocessed_trace_to_air.len() {
+    let expected = preprocessed.traces.iter().flatten().count();
+    if committed_traces.len() != expected {
         return Err(PreprocessedValidationError::TreeLengthMismatch {
-            expected: preprocessed_trace_to_air.len(),
+            expected,
             actual: committed_traces.len(),
         });
     }
 
     // A cached setup may have been built for different AIRs or PCS parameters. Check committed
     // widths against the current AIRs and LDE heights against the current main traces and blowup.
-    for (preprocessed_trace_idx, &air_idx_u8) in preprocessed_trace_to_air.iter().enumerate() {
-        let air_idx = air_idx_u8 as usize;
+    for position in trace_order.positions() {
+        let Some(preprocessed_trace_idx) = position.preprocessed else {
+            continue;
+        };
+        let air_idx = position.instance;
         let expected_width = airs[air_idx].preprocessed_width();
         let committed_trace = &committed_traces[preprocessed_trace_idx];
         let actual_width = committed_trace.width();

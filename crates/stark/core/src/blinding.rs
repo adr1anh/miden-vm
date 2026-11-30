@@ -83,7 +83,7 @@ pub(crate) struct BlindingPlan<F: TwoAdicField> {
     /// The honestly aggregated quotient has degree strictly below this bound.
     pub(crate) quotient_bound: usize,
     /// Instance indices sorted by (repeated height, instance index).
-    pub(crate) commitment_order: Vec<usize>,
+    pub(crate) commitment_order: Vec<u8>,
 }
 
 impl<F: TwoAdicField> BlindingPlan<F> {
@@ -153,8 +153,8 @@ impl<F: TwoAdicField> BlindingPlan<F> {
             max_log_degree = max_log_degree.max(log_quotient_degree);
             airs.push(entry);
         }
-        let mut commitment_order: Vec<_> = (0..airs.len()).collect();
-        commitment_order.sort_unstable_by_key(|&i| (airs[i].repeated_height(), i));
+        let mut commitment_order = original_order.instance_indices().to_vec();
+        commitment_order.sort_unstable_by_key(|&i| (airs[usize::from(i)].repeated_height(), i));
         Ok(Self {
             airs,
             hiding_coefficients,

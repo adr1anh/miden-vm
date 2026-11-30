@@ -60,7 +60,7 @@ use crate::{
     blinding::{BlindingParams, BlindingPlan, BlindingPlanError},
     domain::{Coset, DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
-    order::{ShapeError, TraceOrder, to_instance_order},
+    order::{AirPosition, ShapeError, TraceOrder},
     pcs::{
         DeepMaskLocation,
         verifier::{CommitmentGroup, PcsError, verify_aligned},
@@ -97,8 +97,8 @@ where
     blinding: Option<BlindingParams>,
 }
 
-/// Public matrices are sorted by original height. Private matrices and scalar
-/// messages are sorted by the height of the committed witness polynomial.
+/// Setup uses original trace heights. Main and auxiliary commitments use repeated heights
+/// when witnesses are blinded. Auxiliary scalar messages follow the main and auxiliary matrices.
 pub(crate) struct ProtocolGeometry<F: TwoAdicField> {
     pub(crate) original_order: TraceOrder,
     blinded_order: Option<Vec<u8>>,
@@ -107,15 +107,12 @@ pub(crate) struct ProtocolGeometry<F: TwoAdicField> {
 }
 
 impl<F: TwoAdicField> ProtocolGeometry<F> {
-    pub(crate) fn private_order(&self) -> &[u8] {
-        if let Some(order) = &self.blinded_order {
-            return order;
-        }
-        self.original_order.instance_indices()
-    }
-
-    pub(crate) fn private_airs<'a, A>(&self, airs: &'a [A]) -> Vec<&'a A> {
-        self.private_order().iter().map(|&i| &airs[usize::from(i)]).collect()
+    pub(crate) fn positions(&self) -> impl ExactSizeIterator<Item = AirPosition> + '_ {
+        let order = self
+            .blinded_order
+            .as_deref()
+            .unwrap_or_else(|| self.original_order.instance_indices());
+        self.original_order.positions_in(order)
     }
 
     pub(crate) fn into_proof_shape(self) -> (Vec<u8>, Vec<u8>) {
@@ -193,11 +190,9 @@ where
                         BlindingPlanError::Domain(domain) => VerifierError::Domain(domain),
                         other => VerifierError::Blinding(other),
                     })?;
-            // TraceOrder bounds the number of AIRs to 256 before constructing the plan.
-            let order = plan.commitment_order.into_iter().map(|i| i as u8).collect();
             return Ok(ProtocolGeometry {
                 original_order,
-                blinded_order: Some(order),
+                blinded_order: Some(plan.commitment_order),
                 pcs_max: plan.pcs_max,
                 reconstruction: plan.reconstruction,
             });
@@ -247,25 +242,22 @@ where
     pub(crate) fn commitment_groups(
         &self,
         geometry: &ProtocolGeometry<F>,
-        proof_ordered_airs: &[&MA::Air],
         roots: [<SC::Lmcs as Lmcs>::Commitment; 3],
     ) -> Vec<CommitmentGroup<<SC::Lmcs as Lmcs>::Commitment>> {
-        let trace_order = &geometry.original_order;
+        let airs = self.statement.airs();
         let full_log_height = geometry.pcs_max.log_lde_height();
         let mut commitments = Vec::with_capacity(4);
         if let Some(commitment) = self.preprocessed_commitment() {
-            let preprocessed_trace_to_air =
-                trace_order.preprocessed_air_for_trace_index::<F, EF, _>(self.statement.airs());
-            let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
-                .iter()
-                .map(|&air_idx| self.statement.airs()[air_idx as usize].preprocessed_width())
-                .collect();
             // The preprocessed tree is committed at its own setup-fixed depth, determined by the
-            // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
-            let preprocessed_log_height = preprocessed_trace_to_air
-                .iter()
-                .map(|&air_idx| trace_order.log_heights()[air_idx as usize])
-                .max()
+            // tallest preprocessed trace. Original trace heights increase in setup order.
+            let mut preprocessed_widths = Vec::new();
+            let mut tallest = None;
+            for position in geometry.original_order.positions().filter(|p| p.preprocessed.is_some())
+            {
+                preprocessed_widths.push(airs[position.instance].preprocessed_width());
+                tallest = Some(geometry.original_order.log_heights()[position.instance]);
+            }
+            let preprocessed_log_height = tallest
                 .expect("preprocessed group is non-empty when a commitment is present")
                 + geometry.reconstruction.lifted().log_blowup();
             commitments.push(CommitmentGroup {
@@ -275,9 +267,13 @@ where
             });
         }
         let [main_commit, aux_commit, quotient_commit] = roots;
-        let main_widths = proof_ordered_airs.iter().map(|air| air.width()).collect();
-        let aux_widths =
-            proof_ordered_airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect();
+        let (main_widths, aux_widths) = geometry
+            .positions()
+            .map(|position| {
+                let air = &airs[position.instance];
+                (air.width(), air.aux_width() * EF::DIMENSION)
+            })
+            .unzip();
         let mut quotient_widths = vec![geometry.reconstruction.quotient_degree() * EF::DIMENSION];
         if self.deep_mask.is_some() {
             quotient_widths.push(EF::DIMENSION);
@@ -350,11 +346,10 @@ pub enum VerifierError {
 
 /// Verify a [`Statement`].
 ///
-/// The verifier reads per-AIR log trace heights from the proof (in caller
-/// order, matching [`Statement::airs`]) and reconstructs the proof's AIR
-/// ordering deterministically from those heights. The caller's challenger
-/// must already be bound to protocol parameters and AIR configurations —
-/// see the prover module-level docs. The statement's inputs are absorbed via
+/// The verifier reads original log trace heights in [`Statement::airs`] order and uses
+/// the AIRs and protocol parameters to derive main and auxiliary commitment order.
+/// The caller's challenger must already be bound to protocol parameters and AIR configurations.
+/// See the prover module-level docs. The statement's inputs are absorbed via
 /// [`Statement::observe`], then the instance count and proof's log trace heights
 /// are observed in instance order.
 ///
@@ -363,10 +358,11 @@ pub enum VerifierError {
 /// 1. Validate runtime statement/proof shape data, absorb statement-owned inputs, and observe the
 ///    instance count plus log trace heights in instance order
 /// 2. Receive commitments and sample challenges in the same order as the prover
-/// 3. For each AIR (in proof order), evaluate constraints at the lifted OOD point yⱼ = z^{rⱼ}
+/// 3. Visit AIRs in main and auxiliary commitment order and evaluate constraints at the lifted
+///    OOD point yⱼ = z^{rⱼ}
 /// 4. Accumulate folded constraints with β: acc = acc·β + foldedⱼ
 /// 5. Check quotient identity: `acc == Q(z) * Z_{H_max}(z)`
-/// 6. Evaluate [`Statement::eval_external`] with aux values reordered back to instance order
+/// 6. Evaluate [`Statement::eval_external`] with aux values in instance order
 ///
 /// Lifting: for a trace of height nⱼ lifted by factor rⱼ, the committed
 /// codeword encodes `p_lift(X) = p(X^{rⱼ})`; opening at `[z, z · h_max]`
@@ -414,9 +410,7 @@ where
     let preprocessed_commitment = instance.preprocessed_commitment();
     let geometry = instance.geometry(proof.log_trace_heights.clone())?;
     let original_order = &geometry.original_order;
-    let air_to_preprocessed_trace =
-        original_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
-    let proof_ordered_airs = geometry.private_airs(statement.airs());
+    let airs = statement.airs();
     let air_inputs = statement.air_inputs();
     let air_max = geometry.reconstruction.lifted();
     let max_trace_height = air_max.trace_height();
@@ -428,8 +422,7 @@ where
     let main_commit = channel.receive_commitment()?.clone();
 
     // 2. Sample randomness for aux traces
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
@@ -438,17 +431,12 @@ where
     // 3. Receive aux trace commitment
     let aux_commit = channel.receive_commitment()?.clone();
 
-    // Receive aux values from the transcript (one EF element per aux value, per instance).
-    // When no AIR has aux columns, each entry is empty so nothing is received.
-    let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
-        .iter()
-        .map(|air| {
-            let count = air.num_aux_values();
-            (0..count)
-                .map(|_| channel.receive_algebra_element::<EF>())
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // Scalars arrive in commitment order. Store each list with its statement AIR.
+    let mut all_aux_values = vec![Vec::new(); airs.len()];
+    for position in geometry.positions() {
+        let count = airs[position.instance].num_aux_values();
+        all_aux_values[position.instance] = channel.receive_algebra_slice::<EF>(count)?;
+    }
 
     // 4. Sample constraint folding alpha and accumulation beta
     let alpha: EF = channel.sample_algebra_element::<EF>();
@@ -460,11 +448,8 @@ where
     // 6. Sample OOD point (outside max trace domain H and max LDE coset gK)
     let [z, z_next] = opening_points::<F, EF>(&geometry.pcs_max, air_max, &mut channel);
 
-    let commitments = instance.commitment_groups(
-        &geometry,
-        &proof_ordered_airs,
-        [main_commit, aux_commit, quotient_commit],
-    );
+    let commitments =
+        instance.commitment_groups(&geometry, [main_commit, aux_commit, quotient_commit]);
     let s = preprocessed_commitment.is_some() as usize;
     let (preproc_g, main_g, aux_g, quot_g) =
         (preprocessed_commitment.is_some().then_some(0), s, s + 1, s + 2);
@@ -485,24 +470,22 @@ where
     // opened[g] has one matrix per AIR (for main/aux) or one matrix total (quotient).
     // Each matrix has N=2 rows: row 0 = local (z), row 1 = next (z·h).
     //
-    // The private commitment order indexes both the AIR and its main/auxiliary openings.
-    debug_assert_eq!(opened[main_g].len(), proof_ordered_airs.len());
-    debug_assert_eq!(opened[aux_g].len(), proof_ordered_airs.len());
+    debug_assert_eq!(opened[main_g].len(), airs.len());
+    debug_assert_eq!(opened[aux_g].len(), airs.len());
     let mut accumulated = EF::ZERO;
 
-    for (j, air) in proof_ordered_airs.iter().enumerate() {
-        let instance_idx = usize::from(geometry.private_order()[j]);
+    for position in geometry.positions() {
+        let air = &airs[position.instance];
         // Selectors use the full lift L/N, including any physical repetition.
-        let domain_j = air_max.try_sub_domain(original_order.log_heights()[instance_idx])?;
+        let domain_j = air_max.try_sub_domain(original_order.log_heights()[position.instance])?;
 
-        // opened[main_g][j] is a 2-row RowMajorMatrix (local, next) already truncated.
-        let main_window = RowWindow::from_view(&opened[main_g][j].as_view());
+        let main_window = RowWindow::from_view(&opened[main_g][position.commitment].as_view());
 
         // Extract aux trace opened values (reconstitute EF from base field components).
         // Row widths were validated against `air.aux_width() * EF::DIMENSION`
         // by `verify_aligned` upstream; reaching here with a mismatch would
         // indicate a framework bug.
-        let aux_mat = &opened[aux_g][j];
+        let aux_mat = &opened[aux_g][position.commitment];
         let aux_local = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(0).expect("aux row 0"))
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
         let aux_next = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(1).expect("aux row 1"))
@@ -519,15 +502,12 @@ where
         let periodic_polys = PeriodicPolys::new(&air.periodic_columns());
         let periodic_values = periodic_polys.eval_at::<EF>(max_trace_height, z);
 
-        let aux_values_j = &all_aux_values[j];
+        let aux_values_j = &all_aux_values[position.instance];
         let num_rand = air.num_randomness();
 
-        // Extract the opened preprocessed window when this AIR declares
-        // preprocessed columns. The preprocessed trace index comes from the inverse
-        // `air_to_preprocessed_trace` mapping; the opened matrix is a 2-row
-        // `RowMajorMatrix` already truncated to the declared width by `verify_aligned`, so this
-        // is a zero-copy view (mirrors the main window above).
-        let preprocessed_window = match air_to_preprocessed_trace[instance_idx] {
+        // Setup openings follow original trace height, including when blinding reorders the
+        // private matrices. Each opening is already truncated to the AIR's declared width.
+        let preprocessed_window = match position.preprocessed {
             Some(preprocessed_trace_idx) => RowWindow::from_view(
                 &opened[preproc_g.expect("preproc group present")][preprocessed_trace_idx]
                     .as_view(),
@@ -540,7 +520,7 @@ where
             preprocessed: preprocessed_window,
             aux: aux_window,
             randomness: &randomness[..num_rand],
-            public_values: &air_inputs[instance_idx],
+            public_values: &air_inputs[position.instance],
             periodic_values: &periodic_values,
             permutation_values: aux_values_j,
             selectors,
@@ -550,9 +530,9 @@ where
         };
 
         #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(*air, &folder);
+        crate::air::debug::check_builder_shape(air, &folder);
         let public_values: Vec<EF> =
-            air_inputs[instance_idx].iter().copied().map(EF::from).collect();
+            air_inputs[position.instance].iter().copied().map(EF::from).collect();
         let data = air.prepare(crate::air::EvalInputs {
             public_values: &public_values,
             challenges: &randomness[..num_rand],
@@ -564,11 +544,8 @@ where
         accumulated = accumulated * beta + folder.accumulator;
     }
 
-    // 11. Evaluate the proof's external assertions. Aux values came off the
-    // wire in proof order; reorder them back to instance order before handing
-    // them to `eval_external`, which is defined in instance-order terms.
-    let aux_views =
-        to_instance_order(geometry.private_order(), all_aux_values.iter().map(Vec::as_slice));
+    // 11. Evaluate external assertions with the original heights and scalars in instance order.
+    let aux_views: Vec<_> = all_aux_values.iter().map(Vec::as_slice).collect();
     let assertions = statement
         .eval_external(&randomness, &aux_views, original_order.log_heights())
         .map_err(VerifierError::Reduction)?;

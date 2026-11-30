@@ -341,9 +341,8 @@ where
     ///   [`Statement::new`](crate::air::Statement::new).
     /// - `aux_inputs`: the extra inputs from the [`Statement`](crate::air::Statement).
     /// - `aux_values`, `log_trace_heights`: parallel per-AIR slices in instance order.
-    ///   `aux_values[i]` and `log_trace_heights[i]` both describe `self.airs()[i]`. The protocol
-    ///   derives proof order by stable-sorting instance indices by `(log_trace_height,
-    ///   instance_index)`.
+    ///   `aux_values[i]` and the original log trace height `log_trace_heights[i]` both describe
+    ///   `self.airs()[i]`, including in blinded proofs.
     ///
     /// Default: refuses to be called with non-empty `aux_inputs`; otherwise
     /// emits no assertions.

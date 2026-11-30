@@ -40,11 +40,11 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 
 ## Protocol flow
 
-0. Reconstruct `TraceOrder` from the proof's log trace heights and reorder caller AIRs into the proof's ascending-height ordering.
+0. Read the original heights in instance order and derive the [commitment order](../../README.md#air-ordering) for this proof.
 1. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger.
 2. Receive main trace commitment.
 3. Sample aux randomness.
-4. Receive aux trace commitment.
+4. Receive the aux trace commitment, then read each AIR's aux values in main/aux commitment order.
 5. Sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
 6. Receive quotient commitment.
 7. Sample OOD point `z` (rejection-sampled outside trace domain), derive `z_next`.

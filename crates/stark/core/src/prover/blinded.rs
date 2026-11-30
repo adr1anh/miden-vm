@@ -29,7 +29,7 @@ use crate::{
     blinding::{BlindingParams, BlindingPlan, BlindingPlanError},
     domain::Coset,
     lmcs::Lmcs,
-    order::TraceOrder,
+    order::{AirPosition, TraceOrder},
     preprocessed::{Preprocessed, PreprocessedValidationError},
     proof::{StarkOutput, quotient_mask_location},
     protocol::opening_points,
@@ -39,17 +39,18 @@ use crate::{
 type TraceCommitment<F, L> = Committed<F, RowMajorMatrix<F>, L>;
 
 /// The main and auxiliary matrices are in private commitment order. AIR definitions,
-/// auxiliary scalar lists, and the optional mapping to setup matrices use instance order.
+/// public inputs, and auxiliary scalar lists use instance order.
 pub(crate) struct BlindedQuotientEvaluator<'a, F, EF, A, L>
 where
     F: TwoAdicField,
     L: Lmcs<F = F>,
 {
     pub(crate) plan: &'a BlindingPlan<F>,
+    pub(crate) order: &'a TraceOrder,
     pub(crate) airs: &'a [A],
     pub(crate) main: &'a TraceCommitment<F, L>,
     pub(crate) aux: &'a TraceCommitment<F, L>,
-    pub(crate) preprocessed: Option<(&'a TraceCommitment<F, L>, &'a [Option<usize>])>,
+    pub(crate) preprocessed: Option<&'a TraceCommitment<F, L>>,
     pub(crate) public_values: &'a [Vec<F>],
     pub(crate) randomness: &'a [EF],
     pub(crate) aux_values: &'a [Vec<EF>],
@@ -65,18 +66,18 @@ where
     L: Lmcs<F = F>,
 {
     /// Evaluate the folded numerator divided by `Y^M - 1` on its `2 D_i M` native samples.
-    pub(crate) fn native_evals(&self, commitment_position: usize) -> Vec<EF> {
-        let instance = self.plan.commitment_order[commitment_position];
-        let air = &self.airs[instance];
-        let (native, original) = self.plan.quotient_sampling_domains(instance);
+    pub(crate) fn native_evals(&self, position: AirPosition) -> Vec<EF> {
+        let air = &self.airs[position.instance];
+        let (native, original) = self.plan.quotient_sampling_domains(position.instance);
 
-        let main = self.main.evals_on_quotient_domain(commitment_position, &native);
-        let aux = self.aux.evals_on_quotient_domain(commitment_position, &native);
+        let main = self.main.evals_on_quotient_domain(position.commitment, &native);
+        let aux = self.aux.evals_on_quotient_domain(position.commitment, &native);
         // Y ↦ Y^m maps the private grid onto the public grid. In natural order the
         // original grid repeats m times, preserving the same next-row stride.
-        let preprocessed = self.preprocessed.and_then(|(committed, mapping)| {
-            mapping[instance].map(|idx| committed.evals_on_quotient_domain(idx, &original))
-        });
+        let preprocessed = self
+            .preprocessed
+            .zip(position.preprocessed)
+            .map(|(committed, index)| committed.evals_on_quotient_domain(index, &original));
         let mut evals = EF::zero_vec(native.size());
         evaluate_constraints_into(
             &mut evals,
@@ -88,10 +89,10 @@ where
             &original.selectors(),
             self.alpha,
             &self.randomness[..air.num_randomness()],
-            &self.public_values[instance],
+            &self.public_values[position.instance],
             &PeriodicLde::build(&native, air.periodic_columns_matrix()),
             &get_constraint_layout::<F, EF, A>(air),
-            &self.aux_values[instance],
+            &self.aux_values[position.instance],
             &native.inv_vanishing_evals(),
         );
         evals
@@ -101,8 +102,8 @@ where
     pub(crate) fn aggregate(&self, dft: &impl TwoAdicSubgroupDft<F>, beta: EF) -> Vec<EF> {
         let log_d = self.plan.reconstruction.log_quotient_degree();
         let mut accumulator = Vec::new();
-        for (position, &instance) in self.plan.commitment_order.iter().enumerate() {
-            let added_bits = log_d - self.plan.airs[instance].log_quotient_degree();
+        for position in self.order.positions_in(&self.plan.commitment_order) {
+            let added_bits = log_d - self.plan.airs[position.instance].log_quotient_degree();
             let evals = upsample_evals(dft, self.native_evals(position), usize::from(added_bits));
             cyclic_extend_and_accumulate(&mut accumulator, evals, beta);
         }
@@ -189,7 +190,13 @@ where
                 *limb = StandardUniform.sample(rng);
             }
         };
-        let main = commit_blinded_traces(config, &plan, |i| traces[i].clone(), &mut fill)?;
+        let main = commit_blinded_traces(
+            config,
+            &plan,
+            &original_order,
+            |i| traces[i].clone(),
+            &mut fill,
+        )?;
         channel.send_commitment(main.root());
 
         let AuxiliaryTraces { randomness, traces: aux_traces, values } = build_auxiliary(
@@ -206,6 +213,7 @@ where
         let aux = commit_blinded_traces(
             config,
             &plan,
+            &original_order,
             |i| {
                 aux_traces[i]
                     .take()
@@ -215,20 +223,19 @@ where
             &mut fill,
         )?;
         channel.send_commitment(aux.root());
-        for &i in &plan.commitment_order {
-            channel.send_algebra_slice(&values[i]);
+        for position in original_order.positions_in(&plan.commitment_order) {
+            channel.send_algebra_slice(&values[position.instance]);
         }
         let alpha = channel.sample_algebra_element::<EF>();
         let beta = channel.sample_algebra_element::<EF>();
 
-        let airs = statement.airs();
-        let setup_indices = original_order.preprocessed_trace_index_for_air::<F, EF, _>(airs);
         let evaluator = BlindedQuotientEvaluator {
             plan: &plan,
-            airs,
+            order: &original_order,
+            airs: statement.airs(),
             main: &main,
             aux: &aux,
-            preprocessed: preprocessed.map(|p| (p.committed(), setup_indices.as_slice())),
+            preprocessed: preprocessed.map(Preprocessed::committed),
             public_values: statement.air_inputs(),
             randomness: &randomness,
             aux_values: &values,
@@ -260,6 +267,7 @@ where
 fn commit_blinded_traces<F, EF, SC>(
     config: &SC,
     plan: &BlindingPlan<F>,
+    order: &TraceOrder,
     mut trace: impl FnMut(usize) -> RowMajorMatrix<F>,
     fill: &mut dyn FnMut(&mut [F]),
 ) -> Result<TraceCommitment<F, SC::Lmcs>, BlindedTraceError>
@@ -268,10 +276,10 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    let ldes = plan
-        .commitment_order
-        .iter()
-        .map(|&i| {
+    let ldes = order
+        .positions_in(&plan.commitment_order)
+        .map(|position| {
+            let i = position.instance;
             blinded_trace_lde(config.dft(), trace(i), &plan.airs[i], plan.hiding_coefficients, fill)
         })
         .collect::<Result<_, _>>()?;

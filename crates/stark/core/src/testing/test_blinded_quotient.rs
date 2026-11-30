@@ -223,10 +223,10 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let setup: Committed<_, _, TestLmcs> =
         Committed::new(config.lmcs.build_aligned_tree(setup_ldes));
     let [main, aux] = [false, true].map(|auxiliary| {
-        let ldes = plan
-            .commitment_order
-            .iter()
-            .map(|&i| {
+        let ldes = order
+            .positions_in(&plan.commitment_order)
+            .map(|position| {
+                let i = position.instance;
                 let rows = if auxiliary {
                     airs[i]
                         .build_aux_trace(&setup_rows[i], &public_values[i], &[], &[QuadFelt::ZERO])
@@ -254,24 +254,25 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         Committed::<_, _, TestLmcs>::new(config.lmcs.build_aligned_tree(ldes))
     });
 
-    let setup_indices = order.preprocessed_trace_index_for_air::<Felt, QuadFelt, _>(&airs);
     let aux_values = airs.each_ref().map(|air| vec![air.aux_value()]);
     let alpha = QuadFelt::new([Felt::TWO, Felt::ONE]);
     let beta = QuadFelt::new([Felt::ONE, Felt::TWO]);
     let evaluator = BlindedQuotientEvaluator {
         plan: &plan,
+        order: &order,
         airs: &airs,
         main: &main,
         aux: &aux,
-        preprocessed: Some((&setup, &setup_indices)),
+        preprocessed: Some(&setup),
         public_values: &public_values,
         randomness: &[QuadFelt::ZERO],
         aux_values: &aux_values,
         alpha,
     };
-    for (j, &i) in plan.commitment_order.iter().enumerate() {
+    for position in order.positions_in(&plan.commitment_order) {
+        let i = position.instance;
         let entry = &plan.airs[i];
-        let values = evaluator.native_evals(j);
+        let values = evaluator.native_evals(position);
         let log_size = log2_strict_u8(2 * entry.repeated_height()) + entry.log_quotient_degree();
         let points = TwoAdicSubgroup::<Felt>::new(log_size).points();
         assert_eq!(values.len(), points.len());
@@ -285,7 +286,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let grid = plan.aggregate_grid();
     assert_eq!(aggregate.len(), grid.size());
     for (&value, x) in aggregate.iter().zip(grid.points()) {
-        let expected = plan.commitment_order.iter().fold(QuadFelt::ZERO, |sum, &i| {
+        let expected = [2, 0, 1, 3].into_iter().fold(QuadFelt::ZERO, |sum, i| {
             let entry = &plan.airs[i];
             let y = x.exp_u64((64 / entry.repeated_height()) as u64);
             sum * beta + airs[i].quotient_at(y.into(), entry.physical_lift(), alpha)
@@ -357,8 +358,9 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     assert_eq!(digest, verifier.finalize().unwrap());
 
     let mut folded = QuadFelt::ZERO;
-    for (j, &i) in plan.commitment_order.iter().enumerate() {
-        let public = &opened[0][setup_indices[i].unwrap()];
+    // In private commitment order, pair each AIR with its original-height setup slot.
+    for (j, (i, setup)) in [(2, 1), (0, 2), (1, 0), (3, 3)].into_iter().enumerate() {
+        let public = &opened[0][setup];
         let main = &opened[1][j];
         let aux = &opened[2][j];
         for (row, &point) in points.iter().enumerate() {

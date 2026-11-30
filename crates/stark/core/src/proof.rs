@@ -48,12 +48,11 @@ pub(crate) fn quotient_mask_location(has_preprocessed: bool) -> DeepMaskLocation
 /// STARK proof: per-AIR log trace heights (instance order) plus the raw
 /// transcript data.
 ///
-/// The proof's AIR ordering is *not* stored. Both sides reconstruct it with a
-/// stable sort by commitment height and instance index, where the index
-/// is the AIR's position in [`crate::air::Statement::airs`]. The derived
-/// order then drives commitment grouping, aux-value layout, quotient accumulation, and PCS
-/// opening widths. The proof therefore commits to the instance-order heights,
-/// not an explicit ordering permutation.
+/// The proof carries the original heights. Both sides use them with the AIRs and protocol
+/// parameters to derive main and auxiliary commitment order. They sort by original height
+/// for ordinary witnesses and by repeated height for blinded witnesses, breaking ties by
+/// instance index. The same order determines the auxiliary scalar messages, quotient fold,
+/// and main and auxiliary PCS openings.
 ///
 /// [`Self::log_trace_heights`] exposes the original heights. After replay,
 /// [`StarkProof::air_order`] maps each private commitment position to its AIR.
@@ -177,7 +176,7 @@ where
     pub(crate) main_commit: L::Commitment,
     /// Auxiliary trace commitment.
     pub(crate) aux_commit: L::Commitment,
-    /// Aux values per AIR instance, in the proof's AIR ordering.
+    /// Auxiliary values in commitment order. Entry `j` belongs to AIR `air_order()[j]`.
     pub all_aux_values: Vec<Vec<EF>>,
     /// Quotient polynomial commitment.
     pub quotient_commit: L::Commitment,
@@ -199,9 +198,7 @@ where
         &self.log_trace_heights
     }
 
-    /// The proof's AIR ordering: position `j` holds the instance index of the
-    /// AIR at proof position `j`. The selected protocol derives this order from
-    /// the statement and original heights.
+    /// Entry `j` is the statement index of the AIR in main and auxiliary commitment slot `j`.
     pub fn air_order(&self) -> Vec<u8> {
         self.air_order.clone()
     }
@@ -215,7 +212,7 @@ where
     /// 1. Receive the main trace commitment.
     /// 2. Sample randomness for auxiliary traces.
     /// 3. Receive the auxiliary trace commitment.
-    /// 4. Receive auxiliary values, per AIR instance in proof order.
+    /// 4. Receive each AIR's auxiliary values in main and auxiliary commitment order.
     /// 5. Sample the constraint folding challenge `alpha` and accumulation challenge `beta`.
     /// 6. Receive the quotient commitment.
     /// 7. Sample the OOD point `z`.
@@ -236,9 +233,8 @@ where
         SC: StarkConfig<L::F, EF, Lmcs = L>,
     {
         let config = instance.config();
-        let statement = instance.statement();
+        let airs = instance.statement().airs();
         let geometry = instance.geometry(data.log_trace_heights.clone())?;
-        let proof_ordered_airs = geometry.private_airs(statement.airs());
         instance.observe_statement(&geometry.original_order, &mut challenger);
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
@@ -247,8 +243,7 @@ where
 
         // 2. Sample randomness for aux traces. Nothing in this crate reads the samples, but
         // sampling advances the transcript, so the draws must stay.
-        let max_num_randomness =
-            proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+        let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
         for _ in 0..max_num_randomness {
             let _: EF = channel.sample_algebra_element();
@@ -258,14 +253,9 @@ where
         let aux_commit = channel.receive_commitment()?.clone();
 
         // 4. Receive aux values from the transcript (one EF element per aux value, per instance).
-        let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
-            .iter()
-            .map(|air| {
-                let count = air.num_aux_values();
-                (0..count)
-                    .map(|_| channel.receive_algebra_element::<EF>())
-                    .collect::<Result<Vec<_>, _>>()
-            })
+        let all_aux_values: Vec<Vec<EF>> = geometry
+            .positions()
+            .map(|position| channel.receive_algebra_slice(airs[position.instance].num_aux_values()))
             .collect::<Result<Vec<_>, _>>()?;
 
         // 5. Sample constraint folding alpha and accumulation beta; the draws stay because
@@ -285,7 +275,6 @@ where
 
         let commitments = instance.commitment_groups(
             &geometry,
-            &proof_ordered_airs,
             [main_commit.clone(), aux_commit.clone(), quotient_commit.clone()],
         );
 

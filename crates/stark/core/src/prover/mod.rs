@@ -21,10 +21,9 @@
 //! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
 //!    caller MUST bind every AIR configuration into the challenger before calling
 //!    [`ProverInstance::prove`](crate::ProverInstance::prove) /
-//!    [`VerifierInstance::verify`](crate::VerifierInstance::verify). The AIR ordering on the wire
-//!    is derived deterministically from the trace heights (stable sort on `(log_trace_height,
-//!    instance_index)`), so callers do not need to commit to it separately as long as they commit
-//!    to the AIR list and trace heights match.
+//!    [`VerifierInstance::verify`](crate::VerifierInstance::verify). Bind the AIRs in instance
+//!    order. Both sides derive main and auxiliary commitment order from the AIRs, original
+//!    trace heights, and protocol parameters.
 //!
 //! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
 //! [`Statement::observe`](crate::air::Statement::observe), followed by protocol-level
@@ -40,7 +39,7 @@
 //! let mut ch = Challenger::new(perm.clone());
 //! ch.observe_slice(&b"MY_APP_V1".map(|b| F::from_u8(b)));  // domain separator
 //! ch.observe(F::from_u8(config.pcs().log_blowup()));        // protocol parameters
-//! // ... bind AIR configurations + air ordering (see below) ...
+//! // ... bind AIR configurations in instance order (see below) ...
 //!
 //! // --- Prove ---
 //! let prover_instance = ProverInstance::new(&config, prover_statement, None)?;
@@ -58,9 +57,7 @@
 //! ## Multi-AIR binding example
 //!
 //! ```text
-//! // Commit to AIRs in instance order — the proof's wire-format ordering is
-//! // derived from the heights inside the framework, so binding the instance
-//! // order is enough.
+//! // Bind the AIR configurations in the order the statement supplies them.
 //! for air in statement.airs() {
 //!     challenger.observe(air.commitment());
 //! }
@@ -291,27 +288,12 @@ where
     let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
 
-    // Map each AIR to its preprocessed trace index. Only used when a preprocessed
-    // tree is present.
-    let air_to_preprocessed_trace = if preprocessed.is_some() {
-        trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs)
-    } else {
-        Vec::new()
-    };
-
-    // Borrow each AIR and trace, then reorder both into ascending-height (proof)
-    // order. AIRs are passed as `&MA::Air` (the existing constraint code expects
-    // a reference); traces likewise via `&RowMajorMatrix<F>`.
-    let air_refs: Vec<&MA::Air> = airs.iter().collect();
-    let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
-
     let log_blowup = config.pcs().log_blowup();
     let log_max_trace_height = trace_order.max_log_height();
     let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
-    let instance_domains: Vec<_> = trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
+    let commitment_domains: Vec<_> = trace_order
+        .positions()
+        .map(|position| max_lde_domain.try_sub_domain(trace_order.log_heights()[position.instance]))
         .collect::<Result<_, _>>()?;
 
     let mask = fill_mask_coefficients
@@ -326,10 +308,7 @@ where
     );
 
     // Infer per-AIR quotient degrees from symbolic analysis (per-AIR optimization).
-    let log_quotient_degrees: Vec<u8> = proof_ordered_airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .collect();
+    let log_quotient_degrees: Vec<u8> = airs.iter().map(log_quotient_degree::<F, EF, _>).collect();
     let log_quotient_degree = log_quotient_degrees
         .iter()
         .copied()
@@ -343,14 +322,7 @@ where
         .into());
     }
 
-    // Pair the max LDE domain with the quotient degree. The `EvaluationDomain`
-    // now flows through the constraint and quotient layers. Per-instance variants
-    // are pre-built so the constraint loop just indexes into a `Vec`.
     let max_eval_domain = max_lde_domain.evaluation_domain(log_quotient_degree);
-    let instance_eval_domains: Vec<_> = instance_domains
-        .iter()
-        .map(|d| d.evaluation_domain(log_quotient_degree))
-        .collect();
 
     // Quotient evaluation coset: a sub-coset of the LDE coset where Q is evaluated
     // before being decomposed into D chunks and committed on the LDE coset itself.
@@ -361,10 +333,9 @@ where
     // Clone with blowup × capacity so the DFT resize doesn't reallocate.
     let blowup = 1 << log_blowup as usize;
     let main_traces: Vec<_> = trace_order
-        .instance_indices()
-        .iter()
-        .map(|&instance_idx| {
-            let trace = &traces[instance_idx as usize];
+        .positions()
+        .map(|position| {
+            let trace = &traces[position.instance];
             let src = &trace.values;
             let mut values = Vec::with_capacity(src.len() * blowup);
             #[cfg(feature = "concurrent")]
@@ -381,13 +352,13 @@ where
         })
         .collect();
     let main_committed = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &instance_domains, main_traces));
+        .in_scope(|| commit_traces(config, &commitment_domains, main_traces));
     channel.send_commitment(main_committed.root());
 
     let AuxiliaryTraces {
         randomness,
         traces: mut aux_traces_ef,
-        values: mut all_aux_values,
+        values: all_aux_values,
     } = build_auxiliary(
         &statement,
         &traces,
@@ -400,10 +371,8 @@ where
     // them before the quotient and opening phases.
     drop(traces);
 
-    // External assertions are defined in instance-order terms; now reorder aux
-    // traces and aux values to proof order for commitment and the prover loop.
+    // Move the owned matrices into commitment order. Scalar claims stay with their AIR.
     trace_order.reorder_to_proof_in_place(&mut aux_traces_ef);
-    trace_order.reorder_to_proof_in_place(&mut all_aux_values);
 
     // Flatten EF -> F and commit aux traces
     let aux_traces: Vec<RowMajorMatrix<F>> = aux_traces_ef
@@ -416,15 +385,13 @@ where
         .collect();
 
     let aux_committed = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &instance_domains, aux_traces));
+        .in_scope(|| commit_traces(config, &commitment_domains, aux_traces));
     channel.send_commitment(aux_committed.root());
 
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
     // When no AIR has aux columns, each entry is empty so nothing is sent.
-    for vals in &all_aux_values {
-        for &val in vals {
-            channel.send_algebra_element(val);
-        }
+    for position in trace_order.positions() {
+        channel.send_algebra_slice(&all_aux_values[position.instance]);
     }
 
     // 3. Sample constraint folding alpha and accumulation beta
@@ -444,54 +411,41 @@ where
     let mut accumulator: Vec<EF> = Vec::new();
 
     // Pre-compute per-AIR constraint layouts.
-    let layouts: Vec<_> = proof_ordered_airs
-        .iter()
-        .map(|&air| get_constraint_layout::<F, EF, _>(air))
-        .collect();
+    let layouts: Vec<_> = airs.iter().map(get_constraint_layout::<F, EF, _>).collect();
 
     trace_span!(target: "miden::vm::prove", "evaluate constraints").in_scope(|| {
-        for (i, &air) in proof_ordered_airs.iter().enumerate() {
-            let this_log_quotient_degree = log_quotient_degrees[i];
+        for position in trace_order.positions() {
+            let air = &airs[position.instance];
+            let this_log_quotient_degree = log_quotient_degrees[position.instance];
             let this_quotient_degree = 1usize << this_log_quotient_degree;
 
             // Per-AIR native quotient evaluation domain `gJ_j` (size n_j · D_j,
             // before upsampling to n_j · D_max).
-            let this_quotient_eval_domain =
-                instance_domains[i].evaluation_domain(this_log_quotient_degree);
+            let domain = commitment_domains[position.commitment];
+            let this_quotient_eval_domain = domain.evaluation_domain(this_log_quotient_degree);
             // Target after upsample to D_max (size n_j · D_max).
-            let this_target_quotient_height = instance_eval_domains[i].size();
+            let this_target_quotient_height = domain.evaluation_domain(log_quotient_degree).size();
 
             // Truncate the committed LDE to the AIR's native quotient evaluation domain gJ_j.
             // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
             // bit-reversed storage, so this is a zero-copy view.
-            let main_on_gj = main_committed.evals_on_quotient_domain(i, &this_quotient_eval_domain);
-            let aux_on_gj = aux_committed.evals_on_quotient_domain(i, &this_quotient_eval_domain);
-
-            // Preprocessed view: fetched only when this AIR declares preprocessed
-            // columns. Resolve the committed trace via the inverse mapping
-            // `air_to_preprocessed_trace[instance_idx]`; it shares the max-LDE coset with
-            // the main trace, so `evals_on_quotient_domain` truncates it to this
-            // AIR's quotient domain the same way.
-            let preproc_on_gj = preprocessed.and_then(|p| {
-                let instance_idx = trace_order.instance_indices()[i] as usize;
-                air_to_preprocessed_trace[instance_idx].map(|preprocessed_trace_idx| {
-                    p.committed().evals_on_quotient_domain(
-                        preprocessed_trace_idx,
-                        &this_quotient_eval_domain,
-                    )
-                })
+            let main_on_gj = main_committed
+                .evals_on_quotient_domain(position.commitment, &this_quotient_eval_domain);
+            let aux_on_gj = aux_committed
+                .evals_on_quotient_domain(position.commitment, &this_quotient_eval_domain);
+            let preproc_on_gj = preprocessed.zip(position.preprocessed).map(|(p, index)| {
+                p.committed().evals_on_quotient_domain(index, &this_quotient_eval_domain)
             });
 
             let periodic_lde =
                 PeriodicLde::build(&this_quotient_eval_domain, air.periodic_columns_matrix());
 
             let mut quotient_evals = EF::zero_vec(this_quotient_eval_domain.size());
-            let aux_values_i = &all_aux_values[i];
             let inv_z_h = this_quotient_eval_domain.inv_vanishing_evals();
 
             tracing::debug_span!(target: "miden::vm::prove",
                 "eval_instance",
-                instance = i,
+                instance = position.instance,
                 native_height = this_quotient_eval_domain.size(),
                 target_height = this_target_quotient_height,
                 native_degree = this_quotient_degree,
@@ -508,10 +462,10 @@ where
                     &this_quotient_eval_domain.selectors(),
                     alpha,
                     &randomness[..air.num_randomness()],
-                    &air_inputs[trace_order.instance_indices()[i] as usize],
+                    &air_inputs[position.instance],
                     &periodic_lde,
-                    &layouts[i],
-                    aux_values_i,
+                    &layouts[position.instance],
+                    &all_aux_values[position.instance],
                     &inv_z_h,
                 );
             });
@@ -520,7 +474,7 @@ where
                 let added_bits = (log_quotient_degree - this_log_quotient_degree) as usize;
                 quotient_evals = tracing::debug_span!(target: "miden::vm::prove",
                     "upsample_quotient",
-                    instance = i,
+                    instance = position.instance,
                     from = this_quotient_eval_domain.size(),
                     to = this_target_quotient_height,
                 )

@@ -42,8 +42,9 @@ prescribe the *initial* challenger state used for Fiat-Shamir.
 ## Fiat-Shamir / transcript binding
 
 The caller must bind protocol parameters and AIR configurations into the
-challenger before calling `prove`. The wire-format AIR ordering is derived
-deterministically from the trace heights (no explicit `air_order` to bind).
+challenger before calling `prove`. Bind the AIRs in instance order. The prover
+and verifier derive [commitment order](../../README.md#air-ordering) from the
+AIRs, original heights, and protocol parameters.
 The statement's `air_inputs` and `aux_inputs` are absorbed by
 `Statement::observe` using the `MultiAir::observe` framing; the protocol then
 observes the instance count and log trace heights in instance order. See the
