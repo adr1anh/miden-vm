@@ -234,32 +234,30 @@ impl TraceOrder {
         let last = *self.instance_indices.last().expect("TraceOrder is non-empty");
         self.log_heights[last as usize]
     }
+}
 
-    /// Permute owned data, such as trace matrices, into original-height commitment order.
-    ///
-    /// After the call, `data[j] == data_original[instance_indices()[j]]`.
-    pub(crate) fn reorder_to_proof_in_place<T>(&self, data: &mut [T]) {
-        assert_eq!(data.len(), self.len());
-        let n = self.len();
-        let perm = &self.instance_indices;
-        let mut visited = alloc::vec![false; n];
-        // Cycle decomposition: each cycle of the permutation is rotated in
-        // place via swaps along the cycle.
-        for start in 0..n {
-            if visited[start] {
-                continue;
+/// Permute owned data from instance order into the supplied commitment order.
+/// After the call, `data[slot]` contains the original value at `order[slot]`.
+pub(crate) fn reorder_to_commitment<T>(data: &mut [T], order: &[u8]) {
+    let n = data.len();
+    assert_eq!(n, order.len());
+    let mut visited = alloc::vec![false; n];
+    // Cycle decomposition: each cycle of the permutation is rotated in
+    // place via swaps along the cycle.
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut current = start;
+        loop {
+            let next = usize::from(order[current]);
+            if next == start {
+                break;
             }
-            visited[start] = true;
-            let mut current = start;
-            loop {
-                let next = perm[current] as usize;
-                if next == start {
-                    break;
-                }
-                data.swap(current, next);
-                visited[next] = true;
-                current = next;
-            }
+            data.swap(current, next);
+            visited[next] = true;
+            current = next;
         }
     }
 }
@@ -452,7 +450,7 @@ mod tests {
             let expected: Vec<_> =
                 order.positions().map(|pos| instance_data[pos.instance]).collect();
             let mut data = instance_data;
-            order.reorder_to_proof_in_place(&mut data);
+            reorder_to_commitment(&mut data, order.instance_indices());
             assert_eq!(data, expected, "in-place mismatch for heights {heights:?}");
         }
     }

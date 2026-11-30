@@ -72,7 +72,7 @@ use alloc::vec::Vec;
 
 pub use blinded::{BlindedProverError, BlindedProverInstance};
 pub use commit::BlindedTraceError;
-use commit::{Committed, commit_traces};
+use commit::{Committed, OrdinaryEncoder};
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
@@ -86,13 +86,14 @@ use crate::{
     air::{
         BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
     },
-    domain::{DomainError, LiftedDomain, log_quotient_degree},
+    domain::DomainError,
     lmcs::Lmcs,
-    order::TraceOrder,
+    order::{TraceOrder, reorder_to_commitment},
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed_with_blowup},
     proof::{StarkOutput, StarkProofData},
-    transcript::{Channel, ProverChannel, ProverTranscript, TranscriptChallenger},
+    protocol::{ProtocolGeometry, opening_points},
+    transcript::{Channel, ProverChannel, ProverTranscript},
 };
 
 // ============================================================================
@@ -246,186 +247,148 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    let ProverInstance { config, statement, traces, preprocessed } = instance;
-    let airs = statement.airs();
-    let air_inputs = statement.air_inputs();
-    let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
+    let trace_heights: Vec<usize> = instance.traces.iter().map(Matrix::height).collect();
+    let airs = instance.statement.airs();
+    let order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
-
-    let log_blowup = config.pcs().log_blowup();
-    let log_max_trace_height = trace_order.max_log_height();
-    let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
-    let commitment_domains: Vec<_> = trace_order
-        .positions()
-        .map(|position| max_lde_domain.try_sub_domain(trace_order.log_heights()[position.instance]))
-        .collect::<Result<_, _>>()?;
-
-    let mut channel = start_transcript(
-        challenger,
-        &statement,
-        &trace_order,
-        preprocessed.map(Preprocessed::commitment),
-        None,
-    );
-
-    // Infer per-AIR quotient degrees from symbolic analysis (per-AIR optimization).
-    let log_quotient_degrees: Vec<u8> = airs.iter().map(log_quotient_degree::<F, EF, _>).collect();
-    let log_quotient_degree = log_quotient_degrees
-        .iter()
-        .copied()
-        .max()
-        .expect("TraceOrder construction rejects empty AIR sets");
-    if log_quotient_degree > log_blowup {
-        return Err(DomainError::ConstraintDegreeTooHigh {
-            log_quotient: log_quotient_degree,
-            log_blowup,
-        }
-        .into());
-    }
-
-    let max_eval_domain = max_lde_domain.evaluation_domain(log_quotient_degree);
-
-    // 1. Commit all main traces (trace order — ascending height).
-    //
-    // Clone with blowup × capacity so the DFT resize doesn't reallocate.
-    let blowup = 1 << log_blowup as usize;
-    let main_traces: Vec<_> = trace_order
-        .positions()
-        .map(|position| {
-            let trace = &traces[position.instance];
-            let src = &trace.values;
-            let mut values = Vec::with_capacity(src.len() * blowup);
-            #[cfg(feature = "concurrent")]
-            if current_num_threads() == 1 {
-                values.extend_from_slice(src);
-            } else {
-                // Indexed collection preserves row-major order while first-touching pages across
-                // the Rayon pool.
-                src.par_iter().copied().collect_into_vec(&mut values);
-            }
-            #[cfg(not(feature = "concurrent"))]
-            values.extend_from_slice(src);
-            RowMajorMatrix::new(values, trace.width())
-        })
-        .collect();
-    let main_committed = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &commitment_domains, main_traces));
-    channel.send_commitment(main_committed.root());
-
-    let AuxiliaryTraces {
-        randomness,
-        traces: mut aux_traces_ef,
-        values: all_aux_values,
-    } = build_auxiliary(
-        &statement,
-        &traces,
-        preprocessed.map(Preprocessed::raw_traces),
-        &trace_order,
-        &mut channel,
-    )?;
-
-    // Auxiliary trace construction is the last use of the main traces. Release
-    // them before the quotient and opening phases.
-    drop(traces);
-
-    // Move the owned matrices into commitment order. Scalar claims stay with their AIR.
-    trace_order.reorder_to_proof_in_place(&mut aux_traces_ef);
-
-    // Flatten EF -> F and commit aux traces
-    let aux_traces: Vec<RowMajorMatrix<F>> = aux_traces_ef
-        .into_iter()
-        .map(|aux| {
-            let base_width = aux.width() * EF::DIMENSION;
-            let base_values = <EF as BasedVectorSpace<F>>::flatten_to_base(aux.values);
-            RowMajorMatrix::new(base_values, base_width)
-        })
-        .collect();
-
-    let aux_committed = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &commitment_domains, aux_traces));
-    channel.send_commitment(aux_committed.root());
-
-    // Observe aux values into the transcript (binds to Fiat-Shamir state).
-    // When no AIR has aux columns, each entry is empty so nothing is sent.
-    for position in trace_order.positions() {
-        channel.send_algebra_slice(&all_aux_values[position.instance]);
-    }
-
-    // 3. Sample constraint folding alpha and accumulation beta
-    let alpha: EF = channel.sample_algebra_element::<EF>();
-    let beta: EF = channel.sample_algebra_element::<EF>();
-
-    // 4. Fold the AIR quotients in witness commitment order.
-    let evaluator = QuotientEvaluator {
-        airs,
-        main: &main_committed,
-        aux: &aux_committed,
-        preprocessed: preprocessed.map(Preprocessed::committed),
-        public_values: air_inputs,
-        randomness: &randomness,
-        aux_values: &all_aux_values,
-        alpha,
-    };
-    let accumulator = evaluator.aggregate(
-        config.dft(),
-        beta,
-        &max_eval_domain,
-        trace_order.positions(),
-        |position| {
-            let domain = commitment_domains[position.commitment]
-                .evaluation_domain(log_quotient_degrees[position.instance]);
-            (domain, domain)
-        },
-    );
-
-    // 5. Commit quotient.
-    let quotient_committed =
-        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks")
-            .in_scope(|| quotient::commit_quotient(config, accumulator, &max_eval_domain));
-    channel.send_commitment(quotient_committed.root());
-
-    // 6. Sample OOD point (outside H and gK)
-    let points = crate::protocol::opening_points(&max_lde_domain, &max_lde_domain, &mut channel);
-
-    let output = open_proof(
-        config,
-        &trace_order,
-        &max_lde_domain,
-        points,
-        OpeningCommitments {
-            preprocessed: preprocessed.map(Preprocessed::committed),
-            main: &main_committed,
-            aux: &aux_committed,
-            quotient: &quotient_committed,
-        },
-        false,
-        channel,
-    );
-    Ok((output, statement))
+    let geometry = ProtocolGeometry::ordinary::<EF, _>(airs, order, instance.config.pcs())?;
+    prove_rounds(instance, &geometry, challenger, OrdinaryEncoder)
 }
 
-fn start_transcript<F, EF, MA, C, Ch>(
-    mut challenger: Ch,
-    statement: &Statement<F, EF, MA>,
-    trace_order: &TraceOrder,
-    setup_root: Option<C>,
-    blinding: Option<crate::blinding::BlindingParams>,
-) -> ProverTranscript<F, C, Ch>
+trait Encode<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
+    type Error: From<ProverError>;
+
+    fn commit_traces(
+        &mut self,
+        config: &SC,
+        geometry: &ProtocolGeometry<F>,
+        traces: impl DoubleEndedIterator<Item = RowMajorMatrix<F>> + ExactSizeIterator,
+    ) -> Result<TraceCommitment<F, SC::Lmcs>, Self::Error>;
+
+    fn commit_quotient(
+        &mut self,
+        config: &SC,
+        geometry: &ProtocolGeometry<F>,
+        evals: Vec<EF>,
+    ) -> Result<TraceCommitment<F, SC::Lmcs>, Self::Error>;
+}
+
+fn prove_rounds<F, EF, MA, SC, E>(
+    instance: ProverInstance<'_, F, EF, MA, SC>,
+    geometry: &ProtocolGeometry<F>,
+    mut challenger: SC::Challenger,
+    mut encoder: E,
+) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), E::Error>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
-    Ch: TranscriptChallenger<F, C>,
+    SC: StarkConfig<F, EF>,
+    E: Encode<F, EF, SC>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    crate::protocol::observe_instance(
+    let ProverInstance { config, statement, traces, preprocessed } = instance;
+    let order = &geometry.original_order;
+    geometry.observe_statement(
         &mut challenger,
-        statement,
-        trace_order,
-        setup_root,
-        blinding,
+        &statement,
+        preprocessed.map(Preprocessed::commitment),
     );
-    ProverTranscript::new(challenger)
+    let mut channel = ProverTranscript::new(challenger);
+
+    let main_traces = geometry.commitment_order().iter().map(|&instance| {
+        let trace = &traces[usize::from(instance)];
+        if geometry.blinding().is_some() {
+            return trace.clone();
+        }
+        // Reserve LDE capacity while retaining the original rows for auxiliary construction.
+        let mut values =
+            Vec::with_capacity(trace.values.len() * (1usize << config.pcs().log_blowup()));
+        #[cfg(feature = "concurrent")]
+        if current_num_threads() > 1 {
+            // First-touch the reserved pages across the Rayon pool in row-major order.
+            trace.values.par_iter().copied().collect_into_vec(&mut values);
+        } else {
+            values.extend_from_slice(&trace.values);
+        }
+        #[cfg(not(feature = "concurrent"))]
+        values.extend_from_slice(&trace.values);
+        RowMajorMatrix::new(values, trace.width())
+    });
+    let main = trace_span!(target: "miden::vm::prove", "commit to main traces")
+        .in_scope(|| encoder.commit_traces(config, geometry, main_traces))?;
+    channel.send_commitment(main.root());
+
+    let AuxiliaryTraces { randomness, traces: mut aux, values } = build_auxiliary(
+        &statement,
+        &traces,
+        preprocessed.map(Preprocessed::raw_traces),
+        order,
+        &mut channel,
+    )?;
+    // Only the commitments and auxiliary scalars are needed for the remaining rounds.
+    drop(traces);
+    reorder_to_commitment(&mut aux, geometry.commitment_order());
+    let aux_traces = aux.into_iter().map(|trace| {
+        let width = trace.width() * EF::DIMENSION;
+        let values = <EF as BasedVectorSpace<F>>::flatten_to_base(trace.values);
+        RowMajorMatrix::new(values, width)
+    });
+    let aux = trace_span!(target: "miden::vm::prove", "commit to aux traces")
+        .in_scope(|| encoder.commit_traces(config, geometry, aux_traces))?;
+    channel.send_commitment(aux.root());
+    for position in geometry.positions() {
+        channel.send_algebra_slice(&values[position.instance]);
+    }
+
+    let alpha = channel.sample_algebra_element::<EF>();
+    let beta = channel.sample_algebra_element::<EF>();
+    let preprocessed = preprocessed.map(Preprocessed::committed);
+    let evaluator = QuotientEvaluator {
+        airs: statement.airs(),
+        main: &main,
+        aux: &aux,
+        preprocessed,
+        public_values: statement.air_inputs(),
+        randomness: &randomness,
+        aux_values: &values,
+        alpha,
+    };
+    let evals = evaluator.aggregate(
+        config.dft(),
+        beta,
+        &geometry.aggregate_grid(),
+        geometry.positions(),
+        |position| geometry.quotient_sampling_domains(position.instance),
+    );
+    let quotient = trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks")
+        .in_scope(|| encoder.commit_quotient(config, geometry, evals))?;
+
+    channel.send_commitment(quotient.root());
+    let points = opening_points(&geometry.pcs_max, geometry.reconstruction.lifted(), &mut channel);
+    let trees: Vec<_> = preprocessed
+        .into_iter()
+        .chain([&main, &aux, &quotient])
+        .map(Committed::tree)
+        .collect();
+    trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
+        open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
+            config.pcs(),
+            config.lmcs(),
+            &geometry.pcs_max,
+            points,
+            &trees,
+            geometry.blinding().is_some(),
+            &mut channel,
+        )
+    });
+
+    let (digest, transcript) = channel.finalize();
+    let proof = StarkProofData {
+        log_trace_heights: order.log_heights().to_vec(),
+        transcript,
+    };
+    Ok((StarkOutput { digest, proof }, statement))
 }
 
 struct AuxiliaryTraces<EF> {
@@ -509,54 +472,6 @@ where
 }
 
 type TraceCommitment<F, L> = Committed<F, RowMajorMatrix<F>, L>;
-
-struct OpeningCommitments<'a, F: TwoAdicField, L: Lmcs<F = F>> {
-    preprocessed: Option<&'a Committed<F, RowMajorMatrix<F>, L>>,
-    main: &'a Committed<F, RowMajorMatrix<F>, L>,
-    aux: &'a Committed<F, RowMajorMatrix<F>, L>,
-    quotient: &'a Committed<F, RowMajorMatrix<F>, L>,
-}
-
-/// Open the commitment groups in wire order and store the original instance heights.
-fn open_proof<F, EF, SC>(
-    config: &SC,
-    trace_order: &TraceOrder,
-    pcs_domain: &LiftedDomain<F>,
-    points: [EF; 2],
-    commitments: OpeningCommitments<'_, F, SC::Lmcs>,
-    has_deep_mask: bool,
-    mut channel: ProverTranscript<F, <SC::Lmcs as Lmcs>::Commitment, SC::Challenger>,
-) -> StarkOutput<F, EF, SC>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-{
-    let trees: Vec<_> = commitments
-        .preprocessed
-        .into_iter()
-        .chain([commitments.main, commitments.aux, commitments.quotient])
-        .map(Committed::tree)
-        .collect();
-    trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
-        open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
-            config.pcs(),
-            config.lmcs(),
-            pcs_domain,
-            points,
-            &trees,
-            has_deep_mask,
-            &mut channel,
-        )
-    });
-
-    let (digest, transcript) = channel.finalize();
-    let proof = StarkProofData {
-        log_trace_heights: trace_order.log_heights().to_vec(),
-        transcript,
-    };
-    StarkOutput { digest, proof }
-}
 
 /// Errors from proving — runtime validation failures of caller-supplied data.
 /// The AIR's structural contract is trusted (see the crate-level trust model).

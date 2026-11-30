@@ -1,6 +1,4 @@
-//! Witness and quotient domains for a batch of blinded traces.
-
-use alloc::vec::Vec;
+//! Parameters and sizing bounds for blinded witnesses and quotients.
 
 use p3_challenger::CanObserve;
 use p3_field::{Field, TwoAdicField};
@@ -8,10 +6,8 @@ use thiserror::Error;
 
 use crate::{
     air::{LiftedAir, log2_strict_u8},
-    domain::{
-        DomainError, EvaluationDomain, LiftedDomain, checked_log_lde_height, log_quotient_degree,
-    },
-    order::{ShapeError, TraceOrder},
+    domain::{DomainError, checked_log_lde_height, log_quotient_degree},
+    order::ShapeError,
     pcs::params::PcsParams,
 };
 
@@ -49,16 +45,18 @@ impl BlindingParams {
 /// Numerical limits shared by proof planning and preallocation estimates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BlindingSizing {
-    hiding_coefficients: usize,
+    pub(crate) hiding_coefficients: usize,
     log_blowup: u8,
     two_adicity: usize,
 }
 
-pub(crate) struct BlindedAirSize {
-    original_height: usize,
-    log_quotient_degree: u8,
+#[derive(Clone, Copy)]
+pub(crate) struct AirSize {
+    pub(crate) original_height: usize,
+    pub(crate) repeated_height: usize,
+    pub(crate) log_quotient_degree: u8,
     pub(crate) log_capacity: u8,
-    quotient_excess: usize,
+    pub(crate) quotient_excess: usize,
 }
 
 impl BlindingSizing {
@@ -96,161 +94,19 @@ impl BlindingSizing {
         index: usize,
         original_height: usize,
         log_quotient_degree: u8,
-    ) -> Result<BlindedAirSize, BlindingPlanError> {
+    ) -> Result<AirSize, BlindingPlanError> {
         let (repeated_height, quotient_excess) =
             repeated_shape(original_height, log_quotient_degree, self.hiding_coefficients)
                 .ok_or(BlindingPlanError::LiftOverflow { air: index })?;
         let log_capacity = log2_strict_u8(repeated_height) + 1;
         checked_log_lde_height(log_capacity, self.log_blowup, self.two_adicity)?;
-        Ok(BlindedAirSize {
+        Ok(AirSize {
             original_height,
+            repeated_height,
             log_quotient_degree,
             log_capacity,
             quotient_excess,
         })
-    }
-}
-
-/// Geometry for one AIR. The PCS trace subgroup has order `2M`, where `M` is the
-/// number of rows after physical repetition of the original `N`-row trace.
-#[derive(Debug)]
-pub(crate) struct AirBlindingPlan<F: TwoAdicField> {
-    original_height: usize,
-    log_quotient_degree: u8,
-    pcs_domain: LiftedDomain<F>,
-}
-
-impl<F: TwoAdicField> AirBlindingPlan<F> {
-    pub(crate) fn original_height(&self) -> usize {
-        self.original_height
-    }
-
-    pub(crate) fn repeated_height(&self) -> usize {
-        self.pcs_domain.trace_height() / 2
-    }
-
-    pub(crate) fn physical_lift(&self) -> usize {
-        self.repeated_height() / self.original_height
-    }
-
-    pub(crate) fn log_quotient_degree(&self) -> u8 {
-        self.log_quotient_degree
-    }
-
-    pub(crate) fn pcs_domain(&self) -> &LiftedDomain<F> {
-        &self.pcs_domain
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct BlindingPlan<F: TwoAdicField> {
-    /// Entries indexed by the original statement's AIR index.
-    pub(crate) airs: Vec<AirBlindingPlan<F>>,
-    /// Coefficients per witness mask and per independent quotient mask in this batch.
-    pub(crate) hiding_coefficients: usize,
-    pub(crate) pcs_max: LiftedDomain<F>,
-    /// The D cosets of height L defining the verifier's quotient reconstruction.
-    pub(crate) reconstruction: EvaluationDomain<F>,
-    /// The honestly aggregated quotient has degree strictly below this bound.
-    pub(crate) quotient_bound: usize,
-    /// Instance indices sorted by (repeated height, instance index).
-    pub(crate) commitment_order: Vec<u8>,
-}
-
-impl<F: TwoAdicField> BlindingPlan<F> {
-    /// Size the physical lifts for a supplied mask budget `h = 2^log_h`.
-    /// `original_order` must describe the same AIRs, in the same instance order.
-    pub(crate) fn new<EF, A: LiftedAir<F, EF>>(
-        airs: &[A],
-        original_order: &TraceOrder,
-        log_h: u8,
-        pcs_params: &PcsParams,
-    ) -> Result<Self, BlindingPlanError> {
-        if airs.len() != original_order.log_heights().len() {
-            return Err(ShapeError::TraceCountMismatch {
-                airs: airs.len(),
-                heights: original_order.log_heights().len(),
-            }
-            .into());
-        }
-
-        let sizing = BlindingSizing::new::<F>(BlindingParams { log_h }, pcs_params)?;
-        let log_blowup = pcs_params.log_blowup();
-        let mut shapes = Vec::with_capacity(airs.len());
-        for (index, (air, &log_n)) in airs.iter().zip(original_order.log_heights()).enumerate() {
-            let log_d = sizing.log_quotient_degree::<F, EF, A>(air)?;
-            shapes.push(sizing.air_size(index, 1usize << log_n, log_d)?);
-        }
-
-        let max_log_capacity = shapes
-            .iter()
-            .map(|shape| shape.log_capacity)
-            .max()
-            .expect("TraceOrder requires at least one AIR");
-        let pcs_max = LiftedDomain::try_canonical(max_log_capacity, log_blowup)?;
-        // Both views have the same LDE order and canonical shift. AIR rotations use L
-        // while PCS interpolation and FRI use coefficient capacity 2L.
-        let air_max = LiftedDomain::try_canonical(max_log_capacity - 1, log_blowup + 1)?;
-        let mut airs = Vec::with_capacity(shapes.len());
-        let mut max_log_degree = 0;
-        let mut quotient_bound = 0;
-        for BlindedAirSize {
-            original_height,
-            log_quotient_degree,
-            log_capacity,
-            quotient_excess,
-        } in shapes
-        {
-            let pcs_domain = pcs_max.try_sub_domain(log_capacity)?;
-            let entry = AirBlindingPlan {
-                original_height,
-                log_quotient_degree,
-                pcs_domain,
-            };
-            let repeated_height = entry.repeated_height();
-            let virtual_lift = air_max.trace_height() / repeated_height;
-            // Q_i has degree at most D_i M_i + Δ_i − 1. Composing with X^ℓ_i
-            // multiplies its degree by ℓ_i. All sizes below fit the validated 2BL
-            // domain because Δ_i ≤ M_i and D_i ≤ B.
-            let native_degree = (repeated_height << log_quotient_degree) + quotient_excess - 1;
-            quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
-            max_log_degree = max_log_degree.max(log_quotient_degree);
-            airs.push(entry);
-        }
-        let mut commitment_order = original_order.instance_indices().to_vec();
-        commitment_order.sort_unstable_by_key(|&i| (airs[usize::from(i)].repeated_height(), i));
-        Ok(Self {
-            airs,
-            hiding_coefficients: sizing.hiding_coefficients,
-            pcs_max,
-            reconstruction: air_max.evaluation_domain(max_log_degree),
-            quotient_bound,
-            commitment_order,
-        })
-    }
-
-    /// The witness grid has `2 Dᵢ Mᵢ` points. Raising each point to the physical lift
-    /// `mᵢ = Mᵢ / Nᵢ` gives the `2 Dᵢ Nᵢ`-point grid for selectors and preprocessed columns.
-    pub(crate) fn quotient_sampling_domains(
-        &self,
-        instance: usize,
-    ) -> (EvaluationDomain<F>, EvaluationDomain<F>) {
-        let air = &self.airs[instance];
-        let sample = |height| {
-            self.reconstruction
-                .lifted()
-                .try_sub_domain(log2_strict_u8(height))
-                .expect("each original and repeated height divides the batch height")
-                .evaluation_domain(air.log_quotient_degree() + 1)
-        };
-        (sample(air.repeated_height()), sample(air.original_height))
-    }
-
-    /// All 2DL samples used by the prover's aggregate coset IFFT.
-    pub(crate) fn aggregate_grid(&self) -> EvaluationDomain<F> {
-        self.reconstruction
-            .lifted()
-            .evaluation_domain(self.reconstruction.log_quotient_degree() + 1)
     }
 }
 
@@ -289,6 +145,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::Coset,
+        order::TraceOrder,
+        protocol::ProtocolGeometry,
         testing::{
             configs::goldilocks_poseidon2::{Felt, QuadFelt},
             params::TEST_PCS_PARAMS,
@@ -309,9 +167,13 @@ mod tests {
         ] {
             let airs = [PowerAir { power }];
             let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &[n]).unwrap();
-            let plan =
-                BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, log_h, &TEST_PCS_PARAMS)
-                    .unwrap();
+            let plan = ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+                &airs,
+                order,
+                &TEST_PCS_PARAMS,
+                BlindingParams { log_h },
+            )
+            .unwrap();
             let air = &plan.airs[0];
             let repeated = m * n;
             assert_eq!(
@@ -335,6 +197,31 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_geometry_uses_original_heights_and_reconstruction_grid() {
+        let airs = [PowerAir { power: 2 }, PowerAir { power: 9 }];
+        let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &[32, 8]).unwrap();
+        let plan =
+            ProtocolGeometry::<Felt>::ordinary::<QuadFelt, _>(&airs, order, &TEST_PCS_PARAMS)
+                .unwrap();
+        assert_eq!(plan.commitment_order(), [1, 0]);
+        assert_eq!(plan.blinding(), None);
+        assert_eq!(plan.hiding_coefficients, 0);
+        assert_eq!(plan.pcs_max.trace_height(), 32);
+        assert_eq!(plan.reconstruction.quotient_degree(), 8);
+        assert_eq!(plan.quotient_bound, plan.reconstruction.size());
+        assert_eq!(plan.aggregate_grid(), plan.reconstruction);
+        for (instance, n, d) in [(0, 32, 1), (1, 8, 8)] {
+            let air = &plan.airs[instance];
+            assert_eq!(air.physical_lift(), 1);
+            assert_eq!(air.pcs_domain().trace_height(), n);
+            let (witness, public) = plan.quotient_sampling_domains(instance);
+            assert_eq!(witness, public);
+            assert_eq!(witness.lifted(), air.pcs_domain());
+            assert_eq!(witness.size(), d * n);
+        }
+    }
+
+    #[test]
     fn invalid_sizes_are_rejected_before_encoding() {
         let params = BlindingParams { log_h: 2 };
         for invalid_height in [0, 1, 3] {
@@ -346,10 +233,20 @@ mod tests {
         let airs = [PowerAir { power: 9 }];
         let order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3]).unwrap();
         let plan = |log_h, params: &PcsParams| {
-            BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, log_h, params)
+            ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+                &airs,
+                order.clone(),
+                params,
+                BlindingParams { log_h },
+            )
         };
         assert!(matches!(
-            BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs[..0], &order, 0, &TEST_PCS_PARAMS),
+            ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+                &airs[..0],
+                order.clone(),
+                &TEST_PCS_PARAMS,
+                BlindingParams { log_h: 0 }
+            ),
             Err(BlindingPlanError::Shape(ShapeError::TraceCountMismatch { .. }))
         ));
         assert!(matches!(
@@ -370,7 +267,12 @@ mod tests {
         let log_n = max_log as u8 - TEST_PCS_PARAMS.log_blowup();
         let order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![log_n]).unwrap();
         assert!(matches!(
-            BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 0, &TEST_PCS_PARAMS),
+            ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+                &airs,
+                order,
+                &TEST_PCS_PARAMS,
+                BlindingParams { log_h: 0 }
+            ),
             Err(BlindingPlanError::Domain(DomainError::LdeOrderTooLarge { .. }))
         ));
     }

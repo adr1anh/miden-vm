@@ -11,26 +11,20 @@ use rand::{
 use thiserror::Error;
 
 use super::{
-    AuxiliaryTraces, OpeningCommitments, ProverError, ProverInstance, TraceCommitment,
-    build_auxiliary,
+    Encode, ProverError, ProverInstance, TraceCommitment,
     commit::{BlindedTraceError, Committed, blinded_trace_lde},
-    open_proof,
-    quotient::{
-        blinded::{BlindedQuotientError, commit_blinded_quotient},
-        evaluation::QuotientEvaluator,
-    },
-    start_transcript,
+    prove_rounds,
+    quotient::blinded::{BlindedQuotientError, commit_blinded_quotient},
 };
 use crate::{
     StarkConfig,
     air::{LiftedAir, MultiAir, ProverStatement, Statement},
-    blinding::{BlindingParams, BlindingPlan, BlindingPlanError},
+    blinding::{BlindingParams, BlindingPlanError},
     lmcs::Lmcs,
     order::TraceOrder,
     preprocessed::{Preprocessed, PreprocessedValidationError},
     proof::StarkOutput,
-    protocol::opening_points,
-    transcript::{Channel, ProverChannel},
+    protocol::ProtocolGeometry,
 };
 
 /// A validated original witness and the geometry selected for its blinded commitments.
@@ -42,9 +36,7 @@ where
     SC: StarkConfig<F, EF>,
 {
     instance: ProverInstance<'a, F, EF, MA, SC>,
-    params: BlindingParams,
-    original_order: TraceOrder,
-    plan: BlindingPlan<F>,
+    geometry: ProtocolGeometry<F>,
 }
 
 impl<'a, F, EF, MA, SC> ProverInstance<'a, F, EF, MA, SC>
@@ -67,14 +59,15 @@ where
         let airs = prover_statement.statement().airs();
         let original_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &heights)
             .map_err(PreprocessedValidationError::Shape)?;
-        let plan = BlindingPlan::new::<EF, _>(airs, &original_order, params.log_h, config.pcs())?;
+        let geometry =
+            ProtocolGeometry::blinded::<EF, _>(airs, original_order, config.pcs(), params)?;
         let instance = Self::with_setup_blowup(
             config,
             prover_statement,
             preprocessed,
-            plan.reconstruction.lifted().log_blowup(),
+            geometry.reconstruction.lifted().log_blowup(),
         )?;
-        Ok(BlindedProverInstance { instance, params, original_order, plan })
+        Ok(BlindedProverInstance { instance, geometry })
     }
 }
 
@@ -95,119 +88,57 @@ where
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
         StandardUniform: Distribution<F>,
     {
-        let Self { instance, params, original_order, plan } = self;
-        let ProverInstance { config, statement, traces, preprocessed } = instance;
-        let mut channel = start_transcript(
-            challenger,
-            &statement,
-            &original_order,
-            preprocessed.map(Preprocessed::commitment),
-            Some(params),
-        );
-
+        let Self { instance, geometry } = self;
         let mut fill = |limbs: &mut [F]| {
             for limb in limbs {
                 *limb = StandardUniform.sample(rng);
             }
         };
-        let main = commit_blinded_traces(
-            config,
-            &plan,
-            &original_order,
-            |i| traces[i].clone(),
-            &mut fill,
-        )?;
-        channel.send_commitment(main.root());
-
-        let AuxiliaryTraces { randomness, traces: aux_traces, values } = build_auxiliary(
-            &statement,
-            &traces,
-            preprocessed.map(Preprocessed::raw_traces),
-            &original_order,
-            &mut channel,
-        )?;
-        drop(traces);
-
-        // Move each original auxiliary trace into its private commitment slot exactly once.
-        let mut aux_traces: Vec<_> = aux_traces.into_iter().map(Some).collect();
-        let aux = commit_blinded_traces(
-            config,
-            &plan,
-            &original_order,
-            |i| {
-                aux_traces[i]
-                    .take()
-                    .expect("commitment order is a permutation")
-                    .flatten_to_base()
-            },
-            &mut fill,
-        )?;
-        channel.send_commitment(aux.root());
-        for position in original_order.positions_in(&plan.commitment_order) {
-            channel.send_algebra_slice(&values[position.instance]);
-        }
-        let alpha = channel.sample_algebra_element::<EF>();
-        let beta = channel.sample_algebra_element::<EF>();
-
-        let evaluator = QuotientEvaluator {
-            airs: statement.airs(),
-            main: &main,
-            aux: &aux,
-            preprocessed: preprocessed.map(Preprocessed::committed),
-            public_values: statement.air_inputs(),
-            randomness: &randomness,
-            aux_values: &values,
-            alpha,
-        };
-        let evals = evaluator.aggregate(
-            config.dft(),
-            beta,
-            &plan.aggregate_grid(),
-            original_order.positions_in(&plan.commitment_order),
-            |position| plan.quotient_sampling_domains(position.instance),
-        );
-        let quotient = commit_blinded_quotient(config, evals, &plan, &mut fill)?;
-        channel.send_commitment(quotient.root());
-        let points = opening_points(&plan.pcs_max, plan.reconstruction.lifted(), &mut channel);
-        let output = open_proof(
-            config,
-            &original_order,
-            &plan.pcs_max,
-            points,
-            OpeningCommitments {
-                preprocessed: preprocessed.map(Preprocessed::committed),
-                main: &main,
-                aux: &aux,
-                quotient: &quotient,
-            },
-            true,
-            channel,
-        );
-        Ok((output, statement))
+        prove_rounds(instance, &geometry, challenger, BlindedEncoder(&mut fill))
     }
 }
 
-/// Encode one original matrix at a time, committing in stable repeated-height order.
-fn commit_blinded_traces<F, EF, SC>(
-    config: &SC,
-    plan: &BlindingPlan<F>,
-    order: &TraceOrder,
-    mut trace: impl FnMut(usize) -> RowMajorMatrix<F>,
-    fill: &mut dyn FnMut(&mut [F]),
-) -> Result<TraceCommitment<F, SC::Lmcs>, BlindedTraceError>
+struct BlindedEncoder<'a, F>(&'a mut dyn FnMut(&mut [F]));
+
+impl<F, EF, SC> Encode<F, EF, SC> for BlindedEncoder<'_, F>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    let ldes = order
-        .positions_in(&plan.commitment_order)
-        .map(|position| {
-            let i = position.instance;
-            blinded_trace_lde(config.dft(), trace(i), &plan.airs[i], plan.hiding_coefficients, fill)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Committed::new(config.lmcs().build_aligned_tree(ldes)))
+    type Error = BlindedProverError;
+
+    fn commit_traces(
+        &mut self,
+        config: &SC,
+        geometry: &ProtocolGeometry<F>,
+        traces: impl DoubleEndedIterator<Item = RowMajorMatrix<F>> + ExactSizeIterator,
+    ) -> Result<TraceCommitment<F, SC::Lmcs>, Self::Error> {
+        let ldes = geometry
+            .commitment_order()
+            .iter()
+            .zip(traces)
+            .map(|(&instance, trace)| {
+                blinded_trace_lde(
+                    config.dft(),
+                    trace,
+                    &geometry.airs[usize::from(instance)],
+                    geometry.hiding_coefficients,
+                    self.0,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Committed::new(config.lmcs().build_aligned_tree(ldes)))
+    }
+
+    fn commit_quotient(
+        &mut self,
+        config: &SC,
+        geometry: &ProtocolGeometry<F>,
+        evals: Vec<EF>,
+    ) -> Result<TraceCommitment<F, SC::Lmcs>, Self::Error> {
+        Ok(commit_blinded_quotient(config, evals, geometry, self.0)?)
+    }
 }
 
 /// Failure to plan, encode or prove a blinded witness.

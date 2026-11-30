@@ -15,7 +15,7 @@ use crate::{
     domain::{Coset, DomainError, LiftedDomain, TwoAdicSubgroup},
     lmcs::{Lmcs, LmcsTree, hiding_config::HidingLmcsConfig, proof::BatchProofView},
     pcs::params::PcsParams,
-    proof::{StarkProof, StarkProofData, TranscriptData, TranscriptError},
+    proof::{StarkOutput, StarkProof, StarkProofData, TranscriptData, TranscriptError},
     prover::blinded::BlindedProverError,
     testing::configs::goldilocks_poseidon2::{
         DIGEST, Felt, Lmcs as TestLmcs, PackedFelt, QuadFelt, TestConfig, WIDTH, test_challenger,
@@ -89,17 +89,24 @@ fn config() -> TestConfig {
 }
 
 /// Directly evaluate the AIR windows and the eight Lagrange selectors at the sampled point.
-fn check_mixed_openings(
-    parsed: &StarkProof<QuadFelt, TestLmcs>,
+fn check_mixed_proof(
+    output: &StarkOutput<Felt, QuadFelt, TestConfig>,
     verifier: &VerifierInstance<'_, Felt, QuadFelt, QuotientBatch, TestConfig>,
-    proof: &StarkProofData<Felt, QuadFelt, TestConfig>,
-) {
+    blinded: bool,
+) -> [<TestLmcs as Lmcs>::Commitment; 3] {
+    let proof = &output.proof;
+    let (parsed, digest) = StarkProof::from_data(verifier, proof, test_challenger()).unwrap();
+    assert_eq!(digest, output.digest);
+    assert_eq!(verifier.verify(proof, test_challenger()).unwrap(), output.digest);
+
+    let (order, log_lde_height): ([u8; 4], u8) =
+        if blinded { ([2, 0, 1, 3], 10) } else { ([1, 2, 0, 3], 9) };
     assert_eq!(parsed.log_trace_heights(), [5, 3, 4, 6]);
-    assert_eq!(parsed.air_order(), [2, 0, 1, 3]);
+    assert_eq!(parsed.air_order(), order);
     let airs = verifier.statement().airs();
     let geometry = verifier.geometry(proof.log_trace_heights().to_vec()).unwrap();
     let mut challenger = test_challenger();
-    verifier.observe_statement(&geometry.original_order, &mut challenger);
+    verifier.observe_statement(&geometry, &mut challenger);
     let mut replay = VerifierTranscript::from_data(challenger, &proof.transcript);
     assert_eq!(replay.receive_commitment().unwrap(), &parsed.main_commit);
     let randomness = replay.sample_algebra_element::<QuadFelt>();
@@ -116,7 +123,7 @@ fn check_mixed_openings(
     let z = parsed.z;
     let points = [z, z * TwoAdicSubgroup::<Felt>::new(6).generator()];
     let mut folded = QuadFelt::ZERO;
-    for (j, instance) in [2, 0, 1, 3].into_iter().enumerate() {
+    for (j, instance) in order.into_iter().map(usize::from).enumerate() {
         let air = &airs[instance];
         let public_setup_index: Option<usize> = [None, Some(0), Some(1), None][instance];
         let original_lift = (64 / ORIGINAL[instance]) as u64;
@@ -132,12 +139,15 @@ fn check_mixed_openings(
         let aux = row_to_packed_ext::<Felt, QuadFelt>(&aux_row[..2]).unwrap()[0];
         let scalar = air.aux_value() + randomness;
         assert_eq!(parsed.all_aux_values[j], [scalar]);
+        if !blinded {
+            assert_eq!([local, next, aux - scalar], [QuadFelt::ZERO; 3]);
+        }
         folded =
             folded * beta + air.folded(z.exp_u64(original_lift), local, next, aux - scalar, alpha);
     }
 
     // L_j(z) = P(z) / ((z^L - a_j) D a_j^(D-1)), for P(z) = z^(DL) - shift^(DL).
-    let shift = LiftedDomain::<Felt>::canonical_lde_shift(10).unwrap();
+    let shift = LiftedDomain::<Felt>::canonical_lde_shift(log_lde_height).unwrap();
     let roots = TwoAdicSubgroup::<Felt>::new(3).points();
     let p = z.exp_u64(512) - shift.exp_u64(512);
     assert_eq!(groups[3].len(), 1);
@@ -154,14 +164,22 @@ fn check_mixed_openings(
     assert_eq!(folded, (z.exp_u64(64) - QuadFelt::ONE) * q);
 
     let query = pcs.query_indices[0];
-    assert_eq!(pcs.deep_witnesses[0].path(query % 256).unwrap().len(), 8);
+    // The tallest setup trace has 16 rows and the tallest private trace has 64 in both profiles.
+    let setup_depth = usize::from(log_lde_height) - 2;
+    assert_eq!(
+        pcs.deep_witnesses[0].path(query % (1 << setup_depth)).unwrap().len(),
+        setup_depth
+    );
     for witness in &pcs.deep_witnesses[1..] {
-        assert_eq!(witness.path(query).unwrap().len(), 10);
+        assert_eq!(witness.path(query).unwrap().len(), usize::from(log_lde_height));
     }
     let quotient_opening = pcs.deep_witnesses[3].opening(query).unwrap();
-    assert_eq!(quotient_opening.num_rows(), 2);
+    assert_eq!(quotient_opening.num_rows(), 1 + usize::from(blinded));
     assert_eq!(quotient_opening.row(0).len(), 16);
-    assert_eq!(quotient_opening.row(1).len(), 8); // two DEEP mask limbs padded to the hash rate
+    if blinded {
+        assert_eq!(quotient_opening.row(1).len(), 8); // two DEEP mask limbs padded to the hash rate
+    }
+    [parsed.main_commit, parsed.aux_commit, parsed.quotient_commit]
 }
 
 #[test]
@@ -190,9 +208,21 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
     .unwrap();
     let tree = setup.committed().tree();
     assert_eq!(tree.leaves().iter().map(Matrix::height).collect::<Vec<_>>(), [128, 256]);
-    let legacy = Preprocessed::build(first.statement(), &config).unwrap();
+    let ordinary_setup = Preprocessed::build(first.statement(), &config).unwrap();
+    let (ordinary, statement) = ProverInstance::new(&config, make_inputs(), Some(&ordinary_setup))
+        .unwrap()
+        .prove(test_challenger())
+        .unwrap();
+    let ordinary_verifier =
+        VerifierInstance::new(&config, &statement, Some(ordinary_setup.commitment())).unwrap();
+    check_mixed_proof(&ordinary, &ordinary_verifier, false);
+    let wrong_inputs =
+        VerifierInstance::new(&config, &swapped_statement, Some(ordinary_setup.commitment()))
+            .unwrap();
+    assert!(wrong_inputs.verify(&ordinary.proof, test_challenger()).is_err());
+
     assert!(matches!(
-        ProverInstance::new_blinded(&config, make_inputs(), Some(&legacy), params),
+        ProverInstance::new_blinded(&config, make_inputs(), Some(&ordinary_setup), params),
         Err(BlindedProverError::Preprocessed(
             PreprocessedValidationError::LdeHeightMismatch { .. }
         ))
@@ -205,16 +235,15 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
         let verifier =
             VerifierInstance::new_blinded(&config, &statement, Some(setup.commitment()), params)
                 .unwrap();
-        assert_eq!(verifier.verify(&output.proof, test_challenger()).unwrap(), output.digest);
         assert!(swapped_verifier.verify(&output.proof, test_challenger()).is_err());
-        let (parsed, digest) =
-            StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
-        assert_eq!(digest, output.digest);
-        check_mixed_openings(&parsed, &verifier, &output.proof);
-        roots.push([parsed.main_commit, parsed.aux_commit, parsed.quotient_commit]);
-        let wrong =
-            VerifierInstance::new_blinded(&config, &statement, Some(legacy.commitment()), params)
-                .unwrap();
+        roots.push(check_mixed_proof(&output, &verifier, true));
+        let wrong = VerifierInstance::new_blinded(
+            &config,
+            &statement,
+            Some(ordinary_setup.commitment()),
+            params,
+        )
+        .unwrap();
         assert!(wrong.verify(&output.proof, test_challenger()).is_err());
     }
     for (first, second) in roots[0].iter().zip(&roots[1]) {
@@ -235,7 +264,7 @@ fn budget_and_mode_are_bound_even_with_identical_commitment_geometry() {
     let make_inputs = || inputs(&[3], &[]); // N=64, D=1
     let ps = make_inputs();
     assert!(Preprocessed::build_for_blinding(ps.statement(), &config).unwrap().is_none());
-    let params = BlindingParams { log_h: 1 };
+    let params = BlindingParams { log_h: 0 }; // A single coefficient still selects blinded proving.
     let mut rng = StdRng::seed_from_u64(1037);
     let (output, statement) = ProverInstance::new_blinded(&config, ps, None, params)
         .unwrap()
@@ -269,7 +298,7 @@ fn budget_and_mode_are_bound_even_with_identical_commitment_geometry() {
         assert_eq!(geometry.pcs_max.lde_height(), 1024);
         assert_eq!(geometry.reconstruction.quotient_degree(), 1);
         let mut challenger = test_challenger();
-        verifier.observe_statement(&geometry.original_order, &mut challenger);
+        verifier.observe_statement(&geometry, &mut challenger);
         let mut replay = VerifierTranscript::from_data(challenger, &output.proof.transcript);
         replay.receive_commitment().unwrap();
         replay.sample_algebra_element::<QuadFelt>()

@@ -10,8 +10,8 @@ use thiserror::Error;
 use super::commit_chunks_with_deep_mask;
 use crate::{
     StarkConfig,
-    blinding::BlindingPlan,
     domain::{Coset, EvaluationDomain},
+    protocol::ProtocolGeometry,
     prover::commit::Committed,
 };
 
@@ -19,7 +19,7 @@ use crate::{
 pub(crate) fn commit_blinded_quotient<F, EF, SC>(
     config: &SC,
     aggregate_evals: Vec<EF>,
-    plan: &BlindingPlan<F>,
+    plan: &ProtocolGeometry<F>,
     fill_random: &mut dyn FnMut(&mut [F]),
 ) -> Result<Committed<F, RowMajorMatrix<F>, SC::Lmcs>, BlindedQuotientError>
 where

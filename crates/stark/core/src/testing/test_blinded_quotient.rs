@@ -19,7 +19,7 @@ use crate::{
         AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, WindowAccess,
         log2_strict_u8,
     },
-    blinding::BlindingPlan,
+    blinding::BlindingParams,
     domain::{Coset, TwoAdicSubgroup},
     lmcs::{Lmcs, LmcsTree},
     order::TraceOrder,
@@ -28,6 +28,7 @@ use crate::{
         prover::open_with_channel,
         verifier::{CommitmentGroup, verify_aligned},
     },
+    protocol::ProtocolGeometry,
     prover::{
         commit::{Committed, blinded_trace_lde},
         quotient::{blinded::commit_blinded_quotient, evaluation::QuotientEvaluator},
@@ -202,14 +203,21 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         has_setup: true,
     });
     let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &ORIGINAL).unwrap();
-    let plan = BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 2, &config.pcs).unwrap();
-    assert_eq!(order.instance_indices(), &[1, 2, 0, 3]);
-    assert_eq!(plan.commitment_order, [2, 0, 1, 3]);
+    let plan = ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+        &airs,
+        order,
+        &config.pcs,
+        BlindingParams { log_h: 2 },
+    )
+    .unwrap();
+    assert_eq!(plan.original_order.instance_indices(), &[1, 2, 0, 3]);
+    assert_eq!(plan.commitment_order(), [2, 0, 1, 3]);
     assert_eq!(plan.quotient_bound, 575);
 
     let setup_rows = airs.each_ref().map(|air| air.preprocessed_trace().unwrap());
     let public_values = setup_rows.each_ref().map(|rows| vec![rows.values[0]]);
-    let setup_ldes = order
+    let setup_ldes = plan
+        .original_order
         .instance_indices()
         .iter()
         .map(|&i| {
@@ -221,8 +229,8 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     let setup: Committed<_, _, TestLmcs> =
         Committed::new(config.lmcs.build_aligned_tree(setup_ldes));
     let [main, aux] = [false, true].map(|auxiliary| {
-        let ldes = order
-            .positions_in(&plan.commitment_order)
+        let ldes = plan
+            .positions()
             .map(|position| {
                 let i = position.instance;
                 let rows = if auxiliary {
@@ -265,7 +273,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         aux_values: &aux_values,
         alpha,
     };
-    for position in order.positions_in(&plan.commitment_order) {
+    for position in plan.positions() {
         let i = position.instance;
         let entry = &plan.airs[i];
         let (witness, public) = plan.quotient_sampling_domains(i);
@@ -280,13 +288,9 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     }
 
     let grid = plan.aggregate_grid();
-    let aggregate = evaluator.aggregate(
-        &config.dft,
-        beta,
-        &grid,
-        order.positions_in(&plan.commitment_order),
-        |position| plan.quotient_sampling_domains(position.instance),
-    );
+    let aggregate = evaluator.aggregate(&config.dft, beta, &grid, plan.positions(), |position| {
+        plan.quotient_sampling_domains(position.instance)
+    });
     assert_eq!(aggregate.len(), grid.size());
     for (&value, x) in aggregate.iter().zip(grid.points()) {
         let expected = [2, 0, 1, 3].into_iter().fold(QuadFelt::ZERO, |sum, i| {

@@ -57,14 +57,14 @@ use thiserror::Error;
 use crate::{
     StarkConfig,
     air::{BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, RowWindow, Statement},
-    blinding::{BlindingParams, BlindingPlan, BlindingPlanError},
-    domain::{Coset, DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
+    blinding::{BlindingParams, BlindingPlanError},
+    domain::{Coset, DomainError},
     lmcs::Lmcs,
-    order::{AirPosition, ShapeError, TraceOrder},
+    order::{ShapeError, TraceOrder},
     pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
     proof::{StarkDigest, StarkHeader, StarkProofData, read_header},
-    protocol::observe_instance,
+    protocol::ProtocolGeometry,
     transcript::{TranscriptError, VerifierTranscript},
     util::packing::row_to_packed_ext,
 };
@@ -99,31 +99,6 @@ pub struct VerifiedStark<D> {
     pub digest: D,
     /// Log₂ of the largest coefficient capacity tested by FRI, before the PCS blowup.
     pub log_max_capacity: u8,
-}
-
-/// Setup uses original trace heights. Main and auxiliary commitments use repeated heights
-/// when witnesses are blinded. Auxiliary scalar messages follow the main and auxiliary matrices.
-pub(crate) struct ProtocolGeometry<F: TwoAdicField> {
-    pub(crate) original_order: TraceOrder,
-    blinded_order: Option<Vec<u8>>,
-    pub(crate) pcs_max: LiftedDomain<F>,
-    pub(crate) reconstruction: EvaluationDomain<F>,
-}
-
-impl<F: TwoAdicField> ProtocolGeometry<F> {
-    pub(crate) fn positions(&self) -> impl ExactSizeIterator<Item = AirPosition> + '_ {
-        let order = self
-            .blinded_order
-            .as_deref()
-            .unwrap_or_else(|| self.original_order.instance_indices());
-        self.original_order.positions_in(order)
-    }
-
-    pub(crate) fn into_proof_shape(self) -> (Vec<u8>, Vec<u8>) {
-        let (heights, order) = self.original_order.into_parts();
-        let order = self.blinded_order.unwrap_or(order);
-        (heights, order)
-    }
 }
 
 impl<'a, F, EF, MA, SC> VerifierInstance<'a, F, EF, MA, SC>
@@ -169,10 +144,6 @@ where
         Ok(instance)
     }
 
-    pub(crate) fn is_blinded(&self) -> bool {
-        self.blinding.is_some()
-    }
-
     /// Derive domains and both permutations from validated proof-carried original heights.
     pub(crate) fn geometry(
         &self,
@@ -180,46 +151,30 @@ where
     ) -> Result<ProtocolGeometry<F>, VerifierError> {
         let airs = self.statement.airs();
         let original_order = TraceOrder::from_log_heights::<F, EF, _>(airs, log_heights)?;
-        if let Some(params) = self.blinding {
-            let plan =
-                BlindingPlan::new::<EF, _>(airs, &original_order, params.log_h, self.config.pcs())
+        match self.blinding {
+            Some(params) => {
+                ProtocolGeometry::blinded::<EF, _>(airs, original_order, self.config.pcs(), params)
                     .map_err(|error| match error {
                         BlindingPlanError::Shape(shape) => VerifierError::Shape(shape),
                         BlindingPlanError::Domain(domain) => VerifierError::Domain(domain),
                         other => VerifierError::Blinding(other),
-                    })?;
-            return Ok(ProtocolGeometry {
-                original_order,
-                blinded_order: Some(plan.commitment_order),
-                pcs_max: plan.pcs_max,
-                reconstruction: plan.reconstruction,
-            });
+                    })
+            },
+            None => {
+                Ok(ProtocolGeometry::ordinary::<EF, _>(airs, original_order, self.config.pcs())?)
+            },
         }
-        let log_blowup = self.config.pcs().log_blowup();
-        let pcs_max = LiftedDomain::try_canonical(original_order.max_log_height(), log_blowup)?;
-        let log_quotient = airs
-            .iter()
-            .map(log_quotient_degree::<F, EF, _>)
-            .max()
-            .expect("TraceOrder construction rejects empty AIR sets");
-        if log_quotient > log_blowup {
-            return Err(DomainError::ConstraintDegreeTooHigh { log_quotient, log_blowup }.into());
-        }
-        Ok(ProtocolGeometry {
-            original_order,
-            blinded_order: None,
-            pcs_max,
-            reconstruction: pcs_max.evaluation_domain(log_quotient),
-        })
     }
 
-    pub(crate) fn observe_statement(&self, order: &TraceOrder, challenger: &mut SC::Challenger) {
-        observe_instance(
+    pub(crate) fn observe_statement(
+        &self,
+        geometry: &ProtocolGeometry<F>,
+        challenger: &mut SC::Challenger,
+    ) {
+        geometry.observe_statement(
             challenger,
             self.statement,
-            order,
             self.preprocessed_commitment().cloned(),
-            self.blinding,
         );
     }
 
@@ -279,7 +234,7 @@ where
             })
             .unzip();
         let mut quotient_widths = vec![geometry.reconstruction.quotient_degree() * EF::DIMENSION];
-        if self.is_blinded() {
+        if geometry.blinding().is_some() {
             quotient_widths.push(EF::DIMENSION);
         }
         commitments.push(CommitmentGroup {
@@ -407,7 +362,7 @@ where
     let air_max = geometry.reconstruction.lifted();
     let max_trace_height = air_max.trace_height();
 
-    instance.observe_statement(original_order, &mut challenger);
+    instance.observe_statement(&geometry, &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &proof.transcript);
 
     let StarkHeader {
@@ -431,7 +386,7 @@ where
         &commitments,
         &geometry.pcs_max,
         points,
-        instance.is_blinded(),
+        geometry.blinding().is_some(),
         &mut channel,
     )?;
 

@@ -16,10 +16,12 @@ use p3_matrix::{
 };
 use tracing::trace_span;
 
+use super::{Encode, ProverError, TraceCommitment, quotient::commit_quotient};
 use crate::{
     StarkConfig,
-    domain::{Coset, EvaluationDomain, LiftedDomain},
+    domain::{Coset, EvaluationDomain},
     lmcs::{BlockConsumerFactory, Lmcs, LmcsTree},
+    protocol::{AirGeometry, ProtocolGeometry},
 };
 
 // ============================================================================
@@ -106,104 +108,93 @@ where
 // commit_traces
 // ============================================================================
 
-/// Commit multiple trace matrices with lifting: LDE → LMCS tree.
-///
-/// Traces must be sorted by height in ascending order. Each trace is lifted to
-/// the max LDE domain using the appropriate nested coset shift.
-///
-/// The DFT output is wrapped in `BitReversedMatrixView` (zero-cost view) and
-/// passed directly to the LMCS — no materialization needed.
-///
-/// Returns a [`Committed`] wrapper providing:
-/// - Commitment root via [`Committed::root()`]
-/// - Underlying LMCS tree via [`Committed::tree()`]
-/// - Quotient domain views via [`Committed::evals_on_quotient_domain()`]
-///
-/// # Arguments
-/// - `config`: STARK configuration containing PCS params, LMCS, and DFT
-/// - `domains`: One pre-validated [`LiftedDomain`] per trace, in the same order as `traces`. The
-///   last entry is the batch's max-trace domain (heights are sorted ascending).
-/// - `traces`: Trace matrices, in the same order as `domains`. Each must have height matching its
-///   paired `domains[i].trace_height()`.
-///
-/// # Panics
-/// - If `domains` and `traces` have different lengths
-/// - If any trace's height doesn't match its paired domain's `trace_height()`
-///
-/// Lifting note: for a trace of height `n` embedded into a max height `n_max`, let
-/// `r = n_max / n`. The commitment should behave as if it contains evaluations of the
-/// lifted polynomial `f_lift(X) = f(Xʳ)` on the max LDE coset. This is achieved by
-/// evaluating the original trace on a *nested* coset with shift gʳ: the map
-/// `(g·ω)ʳ = gʳ·ωʳ` sends the max domain down to the smaller one.
-pub(super) fn commit_traces<F, EF, SC>(
-    config: &SC,
-    domains: &[LiftedDomain<F>],
-    mut traces: Vec<RowMajorMatrix<F>>,
-) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
+pub(super) struct OrdinaryEncoder;
+
+impl<F, EF, SC> Encode<F, EF, SC> for OrdinaryEncoder
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    assert_eq!(domains.len(), traces.len(), "domains and traces must have matching lengths");
-    assert!(!traces.is_empty(), "at least one trace required");
+    type Error = ProverError;
 
-    let log_blowup = config.pcs().log_blowup();
+    /// Evaluate each trace on its nested coset in ascending height order. The virtual lift
+    /// `f(X^r)` uses the native shift `g^r` because `(g·ω)^r = g^r·ω^r`.
+    fn commit_traces(
+        &mut self,
+        config: &SC,
+        geometry: &ProtocolGeometry<F>,
+        mut traces: impl DoubleEndedIterator<Item = RowMajorMatrix<F>> + ExactSizeIterator,
+    ) -> Result<TraceCommitment<F, SC::Lmcs>, Self::Error> {
+        let order = geometry.commitment_order();
+        assert_eq!(order.len(), traces.len(), "domains and traces must have matching lengths");
+        let domain_for = |slot: usize| geometry.airs[usize::from(order[slot])].pcs_domain();
 
-    let last = config.hash_lde_blocks().then(|| traces.pop().unwrap());
-    let evaluate = |idx: usize,
-                    trace: RowMajorMatrix<F>,
-                    make_consumer: Option<BlockConsumerFactory<'_, F>>| {
-        let domain = &domains[idx];
-        let width = trace.width();
-        assert_eq!(
-            trace.height(),
-            domain.trace_height(),
-            "trace {idx} height does not match its domain"
-        );
-        let log_trace_height = domain.log_trace_height();
-        let coset_shift = domain.lde_shift();
-        // This span includes synchronous leaf hashing when block hashing is enabled.
-        trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width).in_scope(|| {
-            if let Some(make_consumer) = make_consumer {
-                config
-                    .dft()
-                    .coset_lde_batch_with_blocks(
-                        trace,
-                        log_blowup.into(),
-                        coset_shift,
-                        |_, _| {},
-                        make_consumer,
-                    )
-                    .bit_reverse_rows()
-            } else {
-                config
-                    .dft()
-                    .coset_lde_batch(trace, log_blowup.into(), coset_shift)
-                    .bit_reverse_rows()
-            }
-        })
-    };
-    let ldes: Vec<_> = traces
-        .into_iter()
-        .enumerate()
-        .map(|(idx, trace)| evaluate(idx, trace, None))
-        .collect();
-    let tree = if let Some(trace) = last {
-        let idx = ldes.len();
-        let dimensions = Dimensions {
-            height: domains[idx].lde_height(),
-            width: trace.width(),
+        let log_blowup = config.pcs().log_blowup();
+
+        let last = config
+            .hash_lde_blocks()
+            .then(|| traces.next_back().expect("at least one trace required"));
+        let evaluate = |idx: usize,
+                        trace: RowMajorMatrix<F>,
+                        make_consumer: Option<BlockConsumerFactory<'_, F>>| {
+            let domain = domain_for(idx);
+            let width = trace.width();
+            assert_eq!(
+                trace.height(),
+                domain.trace_height(),
+                "trace {idx} height does not match its domain"
+            );
+            let log_trace_height = domain.log_trace_height();
+            let coset_shift = domain.lde_shift();
+            // This span includes synchronous leaf hashing when block hashing is enabled.
+            trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width).in_scope(|| {
+                if let Some(make_consumer) = make_consumer {
+                    config
+                        .dft()
+                        .coset_lde_batch_with_blocks(
+                            trace,
+                            log_blowup.into(),
+                            coset_shift,
+                            |_, _| {},
+                            make_consumer,
+                        )
+                        .bit_reverse_rows()
+                } else {
+                    config
+                        .dft()
+                        .coset_lde_batch(trace, log_blowup.into(), coset_shift)
+                        .bit_reverse_rows()
+                }
+            })
         };
-        config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |make_consumer| {
-            evaluate(idx, trace, make_consumer)
-        })
-    } else {
-        config.lmcs().build_aligned_tree(
-            ldes.into_iter().map(BitReversibleMatrix::bit_reverse_rows).collect(),
-        )
-    };
-    Committed::new(tree)
+        let ldes: Vec<_> =
+            traces.enumerate().map(|(idx, trace)| evaluate(idx, trace, None)).collect();
+        let tree = if let Some(trace) = last {
+            let idx = ldes.len();
+            let dimensions = Dimensions {
+                height: domain_for(idx).lde_height(),
+                width: trace.width(),
+            };
+            config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |make_consumer| {
+                evaluate(idx, trace, make_consumer)
+            })
+        } else {
+            config.lmcs().build_aligned_tree(
+                ldes.into_iter().map(BitReversibleMatrix::bit_reverse_rows).collect(),
+            )
+        };
+        Ok(Committed::new(tree))
+    }
+
+    fn commit_quotient(
+        &mut self,
+        config: &SC,
+        geometry: &ProtocolGeometry<F>,
+        evals: Vec<EF>,
+    ) -> Result<TraceCommitment<F, SC::Lmcs>, Self::Error> {
+        Ok(commit_quotient(config, evals, &geometry.reconstruction))
+    }
 }
 
 /// Evaluate each witness column as `w(Y^m) + (Y^M - 1) r(Y)` on its native PCS coset.
@@ -220,7 +211,7 @@ where
 pub(crate) fn blinded_trace_lde<F, D>(
     dft: &D,
     trace: RowMajorMatrix<F>,
-    plan: &crate::blinding::AirBlindingPlan<F>,
+    plan: &AirGeometry<F>,
     hiding_coefficients: usize,
     fill_random: &mut dyn FnMut(&mut [F]),
 ) -> Result<D::Evaluations, BlindedTraceError>

@@ -26,9 +26,9 @@ use crate::{
     air::{LiftedAir, MultiAir},
     lmcs::Lmcs,
     pcs::{PcsError, proof::PcsProof},
-    protocol::opening_points,
+    protocol::{ProtocolGeometry, opening_points},
     transcript::{VerifierChannel, VerifierTranscript},
-    verifier::{ProtocolGeometry, VerifierError, VerifierInstance},
+    verifier::{VerifierError, VerifierInstance},
 };
 
 /// Commitment type alias for convenience.
@@ -247,7 +247,7 @@ where
         let config = instance.config();
         let airs = instance.statement().airs();
         let geometry = instance.geometry(data.log_trace_heights.clone())?;
-        instance.observe_statement(&geometry.original_order, &mut challenger);
+        instance.observe_statement(&geometry, &mut challenger);
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
         let StarkHeader {
@@ -266,7 +266,7 @@ where
             &commitments,
             &geometry.pcs_max,
             points,
-            instance.is_blinded(),
+            geometry.blinding().is_some(),
             &mut channel,
         )
         .map_err(|error| match error {

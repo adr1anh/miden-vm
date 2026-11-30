@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     air::log2_strict_u8,
-    blinding::BlindingPlan,
+    blinding::BlindingParams,
     domain::{Coset, TwoAdicSubgroup},
     lmcs::{Lmcs, LmcsTree},
     order::TraceOrder,
@@ -25,6 +25,7 @@ use crate::{
         prover::open_sources_with_channel,
         verifier::{CommitmentGroup, verify_aligned},
     },
+    protocol::ProtocolGeometry,
     prover::commit::{BlindedTraceError, blinded_trace_lde},
     transcript::{ProverTranscript, VerifierTranscript},
 };
@@ -55,7 +56,7 @@ fn masked_witness<F: Field>(y: F, instance: usize, tag: usize) -> F {
 
 fn encode_and_check(
     dft: &Dft,
-    plan: &BlindingPlan<Felt>,
+    plan: &ProtocolGeometry<Felt>,
     group: usize,
     instance: usize,
 ) -> <Dft as TwoAdicSubgroupDft<Felt>>::Evaluations {
@@ -105,8 +106,13 @@ fn encode_and_check(
 fn encoder_requires_original_rows_before_sampling_masks() {
     let airs = [PowerAir { power: 9 }];
     let order = TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &[8]).unwrap();
-    let plan =
-        BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &order, 2, &TEST_PCS_PARAMS).unwrap();
+    let plan = ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+        &airs,
+        order,
+        &TEST_PCS_PARAMS,
+        BlindingParams { log_h: 2 },
+    )
+    .unwrap();
     let repeated = RowMajorMatrix::new_col(vec![Felt::ZERO; plan.airs[0].repeated_height()]);
     let result = blinded_trace_lde(
         &Dft::default(),
@@ -127,10 +133,15 @@ fn mixed_height_blinded_witness_openings() {
     let airs = [2, 9, 3, 2].map(|power| PowerAir { power });
     let original_order =
         TraceOrder::from_trace_heights::<Felt, QuadFelt, _>(&airs, &ORIGINAL).unwrap();
-    let plan =
-        BlindingPlan::<Felt>::new::<QuadFelt, _>(&airs, &original_order, 2, &params).unwrap();
-    assert_eq!(original_order.instance_indices(), &[1, 2, 0, 3]);
-    assert_eq!(plan.commitment_order, [2, 0, 1, 3]);
+    let plan = ProtocolGeometry::<Felt>::blinded::<QuadFelt, _>(
+        &airs,
+        original_order,
+        &params,
+        BlindingParams { log_h: 2 },
+    )
+    .unwrap();
+    assert_eq!(plan.original_order.instance_indices(), &[1, 2, 0, 3]);
+    assert_eq!(plan.commitment_order(), [2, 0, 1, 3]);
     assert_eq!(plan.pcs_max.trace_height(), 128);
     assert_eq!(plan.pcs_max.lde_height(), 1024);
     assert_eq!(plan.hiding_coefficients, H);
@@ -150,7 +161,7 @@ fn mixed_height_blinded_witness_openings() {
     let lmcs = test_lmcs();
     let trees = [0, 1].map(|group| {
         let ldes = plan
-            .commitment_order
+            .commitment_order()
             .iter()
             .map(|&i| encode_and_check(&dft, &plan, group, usize::from(i)))
             .collect();
@@ -194,7 +205,7 @@ fn mixed_height_blinded_witness_openings() {
     assert_eq!(opened.len(), groups.len());
     for (g, matrices) in opened.iter().enumerate() {
         assert_eq!(matrices.len(), ORIGINAL.len());
-        for (mat, &i) in matrices.iter().zip(&plan.commitment_order) {
+        for (mat, &i) in matrices.iter().zip(plan.commitment_order()) {
             let i = usize::from(i);
             assert_eq!(mat.width(), g + 1);
             assert_eq!(mat.height(), points.len());

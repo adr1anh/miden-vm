@@ -1,39 +1,266 @@
+use alloc::vec::Vec;
+
 use p3_field::{ExtensionField, TwoAdicField};
 
 use crate::{
-    air::{MultiAir, Statement},
-    blinding::BlindingParams,
-    domain::{Coset, LiftedDomain},
-    order::TraceOrder,
+    air::{LiftedAir, MultiAir, Statement, log2_strict_u8},
+    blinding::{AirSize, BlindingParams, BlindingPlanError, BlindingSizing},
+    domain::{Coset, DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
+    order::{AirPosition, ShapeError, TraceOrder},
+    pcs::params::PcsParams,
     transcript::{Channel, TranscriptChallenger},
 };
 
-/// Bind the opening layout, trusted public setup, statement inputs and original
-/// trace heights in the same order for proving, verification and transcript replay.
-pub(crate) fn observe_instance<F, EF, MA, C>(
-    challenger: &mut impl TranscriptChallenger<F, C>,
-    statement: &Statement<F, EF, MA>,
-    order: &TraceOrder,
-    setup_root: Option<C>,
+/// Native domains for one AIR. Its PCS capacity is M for ordinary witnesses and
+/// 2M for blinded witnesses, where M counts rows after physical repetition.
+#[derive(Debug)]
+pub(crate) struct AirGeometry<F: TwoAdicField> {
+    original_height: usize,
+    repeated_height: usize,
+    log_quotient_degree: u8,
+    pcs_domain: LiftedDomain<F>,
+}
+
+impl<F: TwoAdicField> AirGeometry<F> {
+    pub(crate) fn original_height(&self) -> usize {
+        self.original_height
+    }
+
+    pub(crate) fn repeated_height(&self) -> usize {
+        self.repeated_height
+    }
+
+    pub(crate) fn physical_lift(&self) -> usize {
+        self.repeated_height / self.original_height
+    }
+
+    #[cfg(test)]
+    pub(crate) fn log_quotient_degree(&self) -> u8 {
+        self.log_quotient_degree
+    }
+
+    pub(crate) fn pcs_domain(&self) -> &LiftedDomain<F> {
+        &self.pcs_domain
+    }
+}
+
+/// Public geometry derived from the AIRs, original heights and selected profile.
+/// Setup always follows original heights. Main and auxiliary matrices follow
+/// witness heights, as do the auxiliary scalar claims on the wire.
+#[derive(Debug)]
+pub(crate) struct ProtocolGeometry<F: TwoAdicField> {
+    pub(crate) original_order: TraceOrder,
+    blinded_order: Option<Vec<u8>>,
     blinding: Option<BlindingParams>,
-) where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    MA: MultiAir<F, EF>,
-{
-    if let Some(params) = blinding {
-        params.observe::<F, _>(challenger);
-        // The mask is matrix 1 of the final [quotient chunks, R] commitment.
-        // Keep its physical coordinates in the Fiat–Shamir transcript.
-        challenger.observe(F::from_u32(u32::from_be_bytes(*b"DEEP")));
-        challenger.observe(F::from_usize(2 + usize::from(setup_root.is_some())));
-        challenger.observe(F::ONE);
+    /// Entries in statement order.
+    pub(crate) airs: Vec<AirGeometry<F>>,
+    pub(crate) hiding_coefficients: usize,
+    pub(crate) pcs_max: LiftedDomain<F>,
+    /// The D cosets of height L used for quotient reconstruction in both profiles.
+    pub(crate) reconstruction: EvaluationDomain<F>,
+    /// Exclusive degree bound for the honest aggregate quotient.
+    pub(crate) quotient_bound: usize,
+}
+
+impl<F: TwoAdicField> ProtocolGeometry<F> {
+    /// The order must describe the same AIRs in instance order.
+    pub(crate) fn ordinary<EF, A: LiftedAir<F, EF>>(
+        airs: &[A],
+        order: TraceOrder,
+        pcs: &PcsParams,
+    ) -> Result<Self, DomainError> {
+        debug_assert_eq!(airs.len(), order.log_heights().len());
+        let log_blowup = pcs.log_blowup();
+        let pcs_max = LiftedDomain::try_canonical(order.max_log_height(), log_blowup)?;
+        let size = |instance, log_height| AirSize {
+            original_height: 1usize << log_height,
+            repeated_height: 1usize << log_height,
+            log_quotient_degree: log_quotient_degree::<F, EF, _>(&airs[instance]),
+            log_capacity: log_height,
+            quotient_excess: 0,
+        };
+        Self::from_sizes(order, size, pcs_max, None, 0)
     }
-    if let Some(root) = setup_root {
-        challenger.observe(root);
+
+    pub(crate) fn blinded<EF, A: LiftedAir<F, EF>>(
+        airs: &[A],
+        order: TraceOrder,
+        pcs: &PcsParams,
+        params: BlindingParams,
+    ) -> Result<Self, BlindingPlanError> {
+        if airs.len() != order.log_heights().len() {
+            return Err(ShapeError::TraceCountMismatch {
+                airs: airs.len(),
+                heights: order.log_heights().len(),
+            }
+            .into());
+        }
+        let sizing = BlindingSizing::new::<F>(params, pcs)?;
+        let shapes: Vec<_> = airs
+            .iter()
+            .zip(order.log_heights())
+            .enumerate()
+            .map(|(index, (air, &log_n))| {
+                let log_d = sizing.log_quotient_degree::<F, EF, A>(air)?;
+                sizing.air_size(index, 1usize << log_n, log_d)
+            })
+            .collect::<Result<_, _>>()?;
+        let max_log_capacity = shapes
+            .iter()
+            .map(|shape| shape.log_capacity)
+            .max()
+            .expect("TraceOrder requires at least one AIR");
+        let pcs_max = LiftedDomain::try_canonical(max_log_capacity, pcs.log_blowup())?;
+        Ok(Self::from_sizes(
+            order,
+            |instance, _| shapes[instance],
+            pcs_max,
+            Some(params),
+            sizing.hiding_coefficients,
+        )?)
     }
-    statement.observe(challenger, order.log_heights());
-    order.observe_shape::<F, _>(challenger);
+
+    fn from_sizes(
+        original_order: TraceOrder,
+        size: impl Fn(usize, u8) -> AirSize,
+        pcs_max: LiftedDomain<F>,
+        blinding: Option<BlindingParams>,
+        hiding_coefficients: usize,
+    ) -> Result<Self, DomainError> {
+        // The views share an LDE order and shift. AIR rotations use L, while PCS uses
+        // the coefficient capacity, which is doubled for blinded witnesses.
+        let air_max = if blinding.is_some() {
+            LiftedDomain::try_canonical(pcs_max.log_trace_height() - 1, pcs_max.log_blowup() + 1)?
+        } else {
+            pcs_max
+        };
+        let mut airs = Vec::with_capacity(original_order.log_heights().len());
+        let mut max_log_degree = 0;
+        let mut quotient_bound = 0;
+        for (instance, &log_height) in original_order.log_heights().iter().enumerate() {
+            let shape = size(instance, log_height);
+            let pcs_domain = pcs_max.try_sub_domain(shape.log_capacity)?;
+            if blinding.is_some() {
+                // Composing the native quotient with X^ℓ multiplies its degree by ℓ.
+                // Blinded sizing checked D_i ≤ B and the excess is at most M_i.
+                let native_degree = (shape.repeated_height << shape.log_quotient_degree)
+                    + shape.quotient_excess
+                    - 1;
+                let virtual_lift = air_max.trace_height() / shape.repeated_height;
+                quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
+            }
+            max_log_degree = max_log_degree.max(shape.log_quotient_degree);
+            airs.push(AirGeometry {
+                original_height: shape.original_height,
+                repeated_height: shape.repeated_height,
+                log_quotient_degree: shape.log_quotient_degree,
+                pcs_domain,
+            });
+        }
+        let log_blowup = pcs_max.log_blowup();
+        if max_log_degree > log_blowup {
+            return Err(DomainError::ConstraintDegreeTooHigh {
+                log_quotient: max_log_degree,
+                log_blowup,
+            });
+        }
+        let reconstruction = air_max.evaluation_domain(max_log_degree);
+        if blinding.is_none() {
+            quotient_bound = reconstruction.size();
+        }
+        let blinded_order = blinding.map(|_| {
+            let mut order = original_order.instance_indices().to_vec();
+            order.sort_unstable_by_key(|&i| (airs[usize::from(i)].repeated_height, i));
+            order
+        });
+        Ok(Self {
+            original_order,
+            blinded_order,
+            blinding,
+            airs,
+            hiding_coefficients,
+            pcs_max,
+            reconstruction,
+            quotient_bound,
+        })
+    }
+
+    pub(crate) fn blinding(&self) -> Option<BlindingParams> {
+        self.blinding
+    }
+
+    pub(crate) fn commitment_order(&self) -> &[u8] {
+        self.blinded_order
+            .as_deref()
+            .unwrap_or_else(|| self.original_order.instance_indices())
+    }
+
+    pub(crate) fn positions(&self) -> impl ExactSizeIterator<Item = AirPosition> + '_ {
+        self.original_order.positions_in(self.commitment_order())
+    }
+
+    pub(crate) fn into_proof_shape(self) -> (Vec<u8>, Vec<u8>) {
+        let (heights, order) = self.original_order.into_parts();
+        (heights, self.blinded_order.unwrap_or(order))
+    }
+
+    /// Sample the witness on s Dᵢ Mᵢ points. Raising those points to Mᵢ/Nᵢ
+    /// gives the s Dᵢ Nᵢ-point grid for selectors and public setup.
+    pub(crate) fn quotient_sampling_domains(
+        &self,
+        instance: usize,
+    ) -> (EvaluationDomain<F>, EvaluationDomain<F>) {
+        let air = &self.airs[instance];
+        if self.blinding.is_none() {
+            let domain = air.pcs_domain.evaluation_domain(air.log_quotient_degree);
+            return (domain, domain);
+        }
+        let log_sampling_factor = air.log_quotient_degree + 1;
+        let sample = |height| {
+            self.reconstruction
+                .lifted()
+                .try_sub_domain(log2_strict_u8(height))
+                .expect("each original and repeated height divides the batch height")
+                .evaluation_domain(log_sampling_factor)
+        };
+        let witness = sample(air.repeated_height);
+        let public = if air.repeated_height == air.original_height {
+            witness
+        } else {
+            sample(air.original_height)
+        };
+        (witness, public)
+    }
+
+    pub(crate) fn aggregate_grid(&self) -> EvaluationDomain<F> {
+        self.reconstruction.lifted().evaluation_domain(
+            self.reconstruction.log_quotient_degree() + u8::from(self.blinding.is_some()),
+        )
+    }
+    /// Bind the opening layout, trusted public setup, statement inputs and original trace heights.
+    pub(crate) fn observe_statement<EF, MA, C>(
+        &self,
+        challenger: &mut impl TranscriptChallenger<F, C>,
+        statement: &Statement<F, EF, MA>,
+        setup_root: Option<C>,
+    ) where
+        EF: ExtensionField<F>,
+        MA: MultiAir<F, EF>,
+    {
+        if let Some(params) = self.blinding {
+            params.observe::<F, _>(challenger);
+            // The mask is matrix 1 of the final [quotient chunks, R] commitment.
+            // Keep its physical coordinates in the Fiat–Shamir transcript.
+            challenger.observe(F::from_u32(u32::from_be_bytes(*b"DEEP")));
+            challenger.observe(F::from_usize(2 + usize::from(setup_root.is_some())));
+            challenger.observe(F::ONE);
+        }
+        if let Some(root) = setup_root {
+            challenger.observe(root);
+        }
+        statement.observe(challenger, self.original_order.log_heights());
+        self.original_order.observe_shape::<F, _>(challenger);
+    }
 }
 
 /// Sample outside the PCS domain, then advance one row on the global AIR trace.
