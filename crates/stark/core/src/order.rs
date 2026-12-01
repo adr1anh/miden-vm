@@ -39,6 +39,17 @@ pub(crate) struct AirPosition {
     pub(crate) preprocessed: Option<usize>,
 }
 
+pub(crate) fn validate_air_count(count: usize) -> Result<(), ShapeError> {
+    if count == 0 {
+        return Err(ShapeError::Empty);
+    }
+    // Commitment slots use u8 indices, including slot 255.
+    if count > usize::from(u8::MAX) + 1 {
+        return Err(ShapeError::TooManyInstances { count });
+    }
+    Ok(())
+}
+
 impl TraceOrder {
     /// Build from raw (non-log) trace heights in instance order, validated
     /// against `airs`.
@@ -55,12 +66,7 @@ impl TraceOrder {
         F: Field,
         A: LiftedAir<F, EF>,
     {
-        if trace_heights.is_empty() {
-            return Err(ShapeError::Empty);
-        }
-        if trace_heights.len() > u8::MAX as usize + 1 {
-            return Err(ShapeError::TooManyInstances { count: trace_heights.len() });
-        }
+        validate_air_count(trace_heights.len())?;
         let log_heights: Vec<u8> = trace_heights
             .iter()
             .map(|&h| {
@@ -91,12 +97,7 @@ impl TraceOrder {
         F: Field,
         A: LiftedAir<F, EF>,
     {
-        if log_heights.is_empty() {
-            return Err(ShapeError::Empty);
-        }
-        if log_heights.len() > u8::MAX as usize + 1 {
-            return Err(ShapeError::TooManyInstances { count: log_heights.len() });
-        }
+        validate_air_count(log_heights.len())?;
         let max_log = (usize::BITS - 1) as u8;
         for (idx, &h) in log_heights.iter().enumerate() {
             if h == 0 {
@@ -317,6 +318,8 @@ pub enum ShapeError {
     TraceCountMismatch { airs: usize, heights: usize },
     #[error("proof shape contains {actual} bytes; expected {expected}")]
     InvalidShapeLength { expected: usize, actual: usize },
+    #[error("AIR {air}: log PCS capacity exceeds u8")]
+    LogCapacityOverflow { air: usize },
     #[error("AIR {air} does not support extraction from physically lifted witnesses")]
     UnsupportedPhysicalLift { air: usize },
     #[error("AIR {air}: invalid preprocessed dimensions: width {width}, log height {log_height:?}")]

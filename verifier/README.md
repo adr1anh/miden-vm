@@ -14,8 +14,10 @@ verifier evaluates the portable witness and checks its root. The outcome exposes
 authenticated root and VM security parameters. For a complete proof, the verifier also checks the
 aggregate precompile STARK when present and returns its security parameters.
 
-`Verifier::verify` authenticates the proof mode together with its AIR heights. After successful
-verification, `proof.vm().zk` identifies a proof produced in the native Eidos blinding mode.
+`Verifier::verify` authenticates the VM proof mode along with its AIR heights and any physical
+lifts. After successful verification, `proof.vm().proof.is_zk()` identifies native Eidos blinding.
+The VM and precompile verifiers derive their security parameters from each verified proof's shape
+and configuration.
 
 Use `Verifier::new().verify_precompile(&proof, expected_root)` to validate a `PrecompileProof`
 without first attaching it to an execution proof. It checks the expected-root membership and full

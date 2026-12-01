@@ -239,7 +239,6 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `Statement` | A `MultiAir` plus validated per-proof caller inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and statement observation hooks |
 | `VerifierInstance::verify` | Verify a proof for the selected profile and return its transcript digest |
-| `VerifierInstance::verify_with_capacity` | Verify and also return `log_max_capacity`, the base-two logarithm of the maximum PCS coefficient capacity |
 | `MultiAir::eval_external` | Cross-AIR assertion hook: returns assertion expression values to be checked for zero (default: no assertions) |
 | `Statement::air_inputs` | Public-input vectors in AIR instance order; only AIRs with no public inputs may be omitted |
 | `Statement::aux_inputs` | Auxiliary public inputs consumed only by `eval_external` (empty unless provided) |

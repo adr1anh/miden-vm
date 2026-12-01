@@ -118,10 +118,10 @@ fn build_verifier_inputs(
     claim: &ExecutionClaim,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let vm = proof.vm();
-    if vm.zk {
+    let stark = &vm.proof;
+    if stark.is_zk() {
         return Err(RecursiveVerifierInputsError::UnsupportedZkProof);
     }
-    let stark = &vm.proof;
     if stark.hash_fn() != HashFunction::Eidos {
         return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(stark.hash_fn()));
     }
@@ -343,7 +343,6 @@ mod tests {
     fn recursive_verifier_inputs_reject_unsupported_profiles_and_hashes() {
         let proof = ExecutionProof::new(
             VmProof {
-                zk: false,
                 proof: CoreStarkProof::new(Vec::new(), HashFunction::Blake3_256),
                 precompile_root: Word::default(),
             },
@@ -363,8 +362,7 @@ mod tests {
         ));
         let native = ExecutionProof::new(
             VmProof {
-                zk: true,
-                proof: CoreStarkProof::new(Vec::new(), HashFunction::Eidos),
+                proof: CoreStarkProof::new_zk(Vec::new(), HashFunction::Eidos),
                 precompile_root: miden_core::deferred::TRUE_DIGEST,
             },
             PrecompileStatus::Empty,

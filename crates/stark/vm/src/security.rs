@@ -55,11 +55,10 @@ pub(crate) fn num_deep_terms(alignment: usize) -> u32 {
     )
 }
 
-/// Builds MVM security parameters from values obtained during proof verification.
+/// Builds MVM security parameters for a verified proof.
 ///
-/// `log_max_height` and `alignment` must come from successful STARK verification,
-/// `num_kernel_procedures` from the authenticated execution claim, and `hash_fn`
-/// from the configuration used to verify the proof, including its challenger.
+/// The verified proof shape supplies the maximum log PCS capacity. The execution claim supplies
+/// the kernel procedure count, and the verification configuration supplies the hash and alignment.
 pub fn proof_security_parameters(
     pcs_params: &PcsParams,
     log_max_height: u32,
@@ -78,7 +77,7 @@ pub fn proof_security_parameters(
 }
 
 /// Builds security parameters for the native blinded Eidos profile from the maximum log
-/// coefficient capacity returned by successful verification.
+/// coefficient capacity derived from the verified heights and lifts.
 ///
 /// FRI tests capacity K = 2L. A divided difference can admit a source of degree K, so the OOD
 /// identity must allow one extra degree. The DEEP mask also reserves the constant batching slot.

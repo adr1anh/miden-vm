@@ -79,7 +79,7 @@ pub fn prove(
     }?;
 
     let proof = StarkProof::new(proof_bytes, hash_fn);
-    Ok(VmProof { zk: false, proof, precompile_root })
+    Ok(VmProof { proof, precompile_root })
 }
 
 /// Proves a VM trace with the native Eidos blinding profile and fresh private randomness.
@@ -112,8 +112,7 @@ pub fn prove_zk(trace: VmTrace, rng: &mut impl CryptoRng) -> Result<VmProof, Pro
             .map_err(|error| ProvingError(error.to_string()))?;
     let bytes = encode_vm_proof(&output.proof)?;
     Ok(VmProof {
-        zk: true,
-        proof: StarkProof::new(bytes, HashFunction::Eidos),
+        proof: StarkProof::new_zk(bytes, HashFunction::Eidos),
         precompile_root,
     })
 }

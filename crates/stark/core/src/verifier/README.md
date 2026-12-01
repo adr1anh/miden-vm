@@ -11,10 +11,9 @@ See the [lifted STARK protocol overview](../../README.md).
 | Item | Purpose |
 |------|---------|
 | `VerifierInstance::verify` | Verify the proof against the statement and return the transcript digest |
-| `VerifierInstance::verify_with_capacity` | Also return the authenticated log₂ maximum PCS coefficient capacity, before LDE blowup |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
-| `StarkProofData` | Public shape and raw transcript data |
+| `StarkProofData::shape` | Inspect the original log heights or compute the maximum PCS coefficient capacity from the proof shape |
 | `StarkProof::from_data` | Parse a structured proof and return its transcript digest |
 
 For ordinary proofs, use the trusted setup root whenever the statement declares preprocessed columns.
@@ -66,8 +65,8 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 
 For inspection, `StarkProof::from_data` uses the same verifier instance and initial
 challenger state. After the shared header it parses the PCS proof, including the LMCS
-witnesses, and checks transcript exhaustion. Use `verify` or `verify_with_capacity` to
-authenticate openings and check the AIR constraints.
+witnesses, and checks transcript exhaustion. Use `verify` to authenticate openings and
+check the AIR constraints.
 
 ## Mathematical background
 

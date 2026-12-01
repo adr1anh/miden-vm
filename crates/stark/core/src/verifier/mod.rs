@@ -14,7 +14,7 @@
 //! pattern.
 //!
 //! [`VerifierInstance::verify`](crate::VerifierInstance::verify) binds the length and
-//! contents of [`StarkProofData::trace_shape`] after observing the statement inputs.
+//! contents of [`StarkProofData::shape`] after observing the statement inputs.
 //!
 //! # Trace heights
 //!
@@ -23,7 +23,7 @@
 //! [`LiftedAir::log_preprocessed_height`].
 //!
 //! Applications that additionally require a specific trace size must check
-//! [`StarkProofData::trace_shape`] against that requirement alongside successful
+//! [`StarkProofData::shape`] against that requirement alongside successful
 //! verification.
 //!
 //! # Transcript boundaries (strict consumption)
@@ -91,14 +91,6 @@ where
     zk: bool,
 }
 
-/// Transcript digest and PCS coefficient capacity authenticated by STARK verification.
-#[derive(Debug)]
-pub struct VerifiedStark<D> {
-    pub digest: D,
-    /// Log₂ of the largest coefficient capacity tested by FRI, before the PCS blowup.
-    pub log_max_capacity: u8,
-}
-
 impl<'a, F, EF, MA, SC> VerifierInstance<'a, F, EF, MA, SC>
 where
     F: TwoAdicField,
@@ -136,15 +128,14 @@ where
         self
     }
 
-    pub(crate) fn geometry(&self, shape: &[u8]) -> Result<ProtocolGeometry<F>, VerifierError> {
+    pub(crate) fn geometry(
+        &self,
+        proof: &StarkProofData<F, EF, SC>,
+    ) -> Result<ProtocolGeometry<F>, VerifierError> {
         let airs = self.statement.airs();
-        let expected = airs.len() * (1 + usize::from(self.zk));
-        if shape.len() != expected {
-            return Err(ShapeError::InvalidShapeLength { expected, actual: shape.len() }.into());
-        }
-        let (heights, log_lifts) = shape.split_at(airs.len());
-        let order = TraceOrder::from_log_heights::<F, EF, _>(airs, heights.to_vec())?;
-        if self.zk {
+        let shape = proof.shape(airs.len(), self.zk)?;
+        let order = TraceOrder::from_log_heights::<F, EF, _>(airs, shape.log_heights.to_vec())?;
+        if let Some(log_lifts) = shape.log_lifts {
             ProtocolGeometry::from_log_lifts::<EF, _>(airs, order, self.config.pcs(), log_lifts)
                 .map_err(|error| match error {
                     BlindingPlanError::Shape(shape) => VerifierError::Shape(shape),
@@ -174,15 +165,6 @@ where
         proof: &StarkProofData<F, EF, SC>,
         challenger: SC::Challenger,
     ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
-        Ok(self.verify_with_capacity(proof, challenger)?.digest)
-    }
-
-    /// Verify the proof and return the digest and log₂ of the maximum PCS coefficient capacity.
-    pub fn verify_with_capacity(
-        &self,
-        proof: &StarkProofData<F, EF, SC>,
-        challenger: SC::Challenger,
-    ) -> Result<VerifiedStark<StarkDigest<F, EF, SC>>, VerifierError> {
         verify(self, proof, challenger)
     }
 
@@ -314,7 +296,7 @@ pub enum VerifierError {
 ///
 /// Verification checks [`Statement::eval_external`] with auxiliary scalars in instance order,
 /// then checks the reconstructed quotient times `z^L - 1` against the folded constraints.
-/// Applications that require particular heights can check [`StarkProofData::trace_shape`]
+/// Applications that require particular heights can check [`StarkProofData::shape`]
 /// directly alongside successful verification.
 ///
 /// # Trust contract
@@ -339,7 +321,7 @@ fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, EF, SC>,
     mut challenger: SC::Challenger,
-) -> Result<VerifiedStark<StarkDigest<F, EF, SC>>, VerifierError>
+) -> Result<StarkDigest<F, EF, SC>, VerifierError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -350,7 +332,7 @@ where
     let config = instance.config();
     let statement: &Statement<F, EF, MA> = instance.statement();
     let preprocessed_commitment = instance.preprocessed_commitment();
-    let geometry = instance.geometry(proof.trace_shape())?;
+    let geometry = instance.geometry(proof)?;
     let original_order = &geometry.order;
     let airs = statement.airs();
     let air_inputs = statement.air_inputs();
@@ -488,8 +470,5 @@ where
         return Err(VerifierError::ConstraintMismatch);
     }
 
-    Ok(VerifiedStark {
-        digest: channel.finalize()?,
-        log_max_capacity: geometry.pcs_max.log_base_height(),
-    })
+    Ok(channel.finalize()?)
 }

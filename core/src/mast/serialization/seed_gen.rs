@@ -329,7 +329,6 @@ fn generate_fuzz_seeds() {
     {
         let stark = StarkProof::new(Vec::new(), HashFunction::Eidos);
         let vm = VmProof {
-            zk: false,
             proof: stark,
             precompile_root: TRUE_DIGEST,
         };
@@ -347,7 +346,6 @@ fn generate_fuzz_seeds() {
         let wire = singleton_witness();
         let precompile_root = Node::and(TRUE_DIGEST, TRUE_DIGEST).digest();
         let vm = VmProof {
-            zk: false,
             proof: StarkProof::new(Vec::new(), HashFunction::Eidos),
             precompile_root,
         };
@@ -363,7 +361,6 @@ fn generate_fuzz_seeds() {
     // Execution proof seed with a completed precompile proof.
     {
         let vm = VmProof {
-            zk: false,
             proof: StarkProof::new(Vec::new(), HashFunction::Eidos),
             precompile_root: TRUE_DIGEST,
         };
@@ -409,7 +406,7 @@ fn generate_fuzz_seeds() {
         oversized_proof_len.write_usize(0); // VM verifier roots.
         oversized_proof_len.write_usize(0); // PVM verifier roots.
         oversized_proof_len.write_u8(1); // Complete execution proof discriminant.
-        oversized_proof_len.write_bool(false); // Ordinary VM proof.
+        oversized_proof_len.write_bool(false); // Ordinary STARK.
         oversized_proof_len.write_usize(usize::MAX);
         write_seed("execution_proof_deserialize", "oversized_proof_len.bin", &oversized_proof_len);
     }

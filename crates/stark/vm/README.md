@@ -72,9 +72,10 @@ grid (at most `4N` points for And8) and wraps lookup indices at that grid's leng
 The full tree supplies authenticated rows at the additional PCS query points. Its
 bit-reversed prefix supplies the ordinary LDE without a second cached setup.
 
-`verifier::verify(claim, &vm_proof)` checks the mode recorded by `VmProof::zk`. Both Eidos modes
-use the same PCS parameters and public And8 setup. The returned security parameters use the
-maximum coefficient capacity checked by FRI. The conjectured estimate includes the additional
+`verifier::verify(claim, &vm_proof)` reads the mode and hash function from the serialized
+`StarkProof`. Both Eidos modes use the same PCS parameters and public And8 setup. After
+verification, the VM derives the maximum PCS coefficient capacity from the proof's per-AIR
+heights and, in ZK mode, their corresponding lifts. The conjectured estimate includes the additional
 DEEP batching term and allows one more source degree in the out-of-domain bound. The proven
 estimate is unavailable for this mode until the proximity and list-decoding analysis covers
 the committed mask in `C(X) = R(X) + β D(X)`.

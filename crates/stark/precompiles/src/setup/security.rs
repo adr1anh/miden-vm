@@ -54,10 +54,10 @@ pub(crate) const FIXED_BOUNDARY_LOOKUP_TERMS: u32 =
 /// Number of lookup fractions contributed by the fixed boundary messages.
 pub const FIXED_LOOKUP_ERROR_TERMS: u32 = FIXED_BOUNDARY_LOOKUP_TERMS;
 
-/// Builds PVM security parameters from values obtained during proof verification.
+/// Builds PVM security parameters for a verified proof.
 ///
-/// `log_max_height` and `alignment` must come from successful STARK verification, and
-/// `hash_fn` from the configuration used to verify the proof, including its challenger.
+/// The verified chiplet heights supply `log_max_height`. The verification configuration
+/// supplies the commitment alignment and hash function.
 pub fn proof_security_parameters(
     pcs_params: &PcsParams,
     log_max_height: u32,

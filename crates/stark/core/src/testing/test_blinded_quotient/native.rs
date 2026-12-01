@@ -102,7 +102,12 @@ fn check_mixed_proof(
     assert_eq!(parsed.log_trace_heights(), [5, 3, 4, 6]);
     assert_eq!(parsed.air_order(), order);
     let airs = verifier.statement().airs();
-    let geometry = verifier.geometry(proof.trace_shape()).unwrap();
+    let shape = proof.shape(airs.len(), blinded).unwrap();
+    assert_eq!(shape.log_trace_heights(), parsed.log_trace_heights());
+    // The 8-row AIR has the largest lift (4), while the 64-row AIR supplies the maximum capacity.
+    assert_eq!(shape.log_max_capacity().unwrap(), if blinded { 7 } else { 6 });
+    let geometry = verifier.geometry(proof).unwrap();
+    assert_eq!(shape.log_max_capacity().unwrap(), geometry.pcs_max.log_base_height());
     let mut challenger = test_challenger();
     verifier.observe_statement(&geometry, &mut challenger);
     let mut replay = VerifierTranscript::from_data(challenger, &proof.transcript);
@@ -235,6 +240,27 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
 }
 
 #[test]
+fn smaller_air_can_determine_the_verified_pcs_capacity() {
+    let config = config();
+    let (output, statement) = ProverInstance::new_blinded(
+        &config,
+        inputs(&[3, 1], &[]),
+        None,
+        BlindingParams { log_h: 3 },
+    )
+    .unwrap()
+    .prove(test_challenger(), &mut StdRng::seed_from_u64(1037))
+    .unwrap();
+    let verifier = VerifierInstance::new(&config, &statement, None).unwrap().with_zk(true);
+    assert_eq!(verifier.verify(&output.proof, test_challenger()).unwrap(), output.digest);
+
+    let shape = output.proof.shape(statement.airs().len(), true).unwrap();
+    // At this mask budget the 64-row AIR stays at 64 rows and the 8-row AIR repeats to 128.
+    assert_eq!(shape.log_trace_heights(), [6, 3]);
+    assert_eq!(shape.log_max_capacity().unwrap(), 8);
+}
+
+#[test]
 fn verifier_authenticates_lifts_and_accepts_different_prover_budgets() {
     let base = config();
     let salts = rand::rngs::SmallRng::seed_from_u64(783);
@@ -277,8 +303,10 @@ fn verifier_authenticates_lifts_and_accepts_different_prover_budgets() {
             .unwrap()
             .prove(test_challenger(), &mut rng)
             .unwrap();
-    assert_eq!(output.proof.trace_shape(), &[6, 0]);
-    assert_eq!(other.proof.trace_shape(), output.proof.trace_shape());
+    let shape = output.proof.shape(1, true).unwrap();
+    assert_eq!(shape.log_trace_heights(), &[6]);
+    assert_eq!(shape.log_max_capacity().unwrap(), 7);
+    assert_eq!(other.proof.trace_shape, output.proof.trace_shape);
     assert_eq!(verifier.verify(&other.proof, test_challenger()).unwrap(), other.digest);
     let mut changed = output.proof.clone();
     changed.trace_shape[1] = 1;
@@ -307,6 +335,26 @@ fn malformed_blinded_proofs_fail_verification_and_structural_replay() {
                 .expect("replay must fail"),
         ]
     };
+    let mut malformed = output.proof.clone();
+    malformed.trace_shape.pop();
+    for error in errors(&malformed) {
+        assert!(matches!(
+            error,
+            VerifierError::Shape(ShapeError::InvalidShapeLength { expected: 2, actual: 1 })
+        ));
+    }
+    let mut malformed = output.proof.clone();
+    malformed.trace_shape[1] = u8::MAX;
+    assert!(matches!(
+        malformed.shape(1, true).unwrap().log_max_capacity(),
+        Err(ShapeError::LogCapacityOverflow { air: 0 })
+    ));
+    for error in errors(&malformed) {
+        assert!(matches!(
+            error,
+            VerifierError::Shape(ShapeError::LogCapacityOverflow { air: 0 })
+        ));
+    }
     let mut malformed = output.proof.clone();
     malformed.trace_shape[0] = 200;
     for error in errors(&malformed) {

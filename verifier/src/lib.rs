@@ -23,7 +23,7 @@ pub use miden_core::{
 };
 use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
-    proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
+    proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT},
 };
 pub use miden_stark::security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
 
@@ -130,7 +130,7 @@ impl Verifier {
     ) -> Result<VerificationOutcome, VerificationError> {
         VERIFIER_SUPPORT.check(proof)?;
         let vm = proof.vm();
-        if vm.zk && proof.has_precompiles() {
+        if vm.proof.is_zk() && proof.has_precompiles() {
             return Err(VerificationError::ZkPrecompileObligation);
         }
         let (outstanding_root, precompile) = match proof.precompile() {
@@ -156,7 +156,7 @@ impl Verifier {
 
         self.preflight_vm_stark(claim, vm)?;
         if let Some(precompile) = precompile {
-            self.preflight_precompile_stark(precompile)?;
+            miden_precompiles_stark::verifier::preflight(&precompile.proof)?;
         }
 
         let vm_security_parameters = self.verify_vm(claim, vm)?;
@@ -204,7 +204,6 @@ impl Verifier {
         expected_root: DeferredRoot,
     ) -> Result<ProofSecurityParameters, VerificationError> {
         self.validate_precompile(proof, expected_root)?;
-        self.preflight_precompile_stark(proof)?;
 
         let aggregate_root =
             proof.aggregate_root().expect("precompile roots were checked to be non-empty");
@@ -265,25 +264,12 @@ impl Verifier {
         })
     }
 
-    fn preflight_precompile_stark(&self, proof: &PrecompileProof) -> Result<(), VerificationError> {
-        let size = proof.proof.bytes().len();
-        if size > MAX_STARK_PROOF_BYTES {
-            return Err(VerificationError::PrecompileStarkVerification(
-                miden_precompiles_stark::verifier::VerifyError::ProofTooLarge {
-                    size,
-                    max: MAX_STARK_PROOF_BYTES,
-                },
-            ));
-        }
-        Ok(())
-    }
-
     /// Verifies the Miden VM STARK proof and returns its authenticated security parameters.
     ///
-    /// The returned parameters include the largest AIR trace height, the DEEP term count implied
-    /// by the commitment scheme's column alignment, and the lookup boundary terms implied by the
-    /// authenticated kernel. The PCS parameters and commitment collision resistance come from the
-    /// configuration used to verify the proof.
+    /// The returned parameters include the largest PCS coefficient capacity, the DEEP term count
+    /// implied by the commitment scheme's column alignment, and the lookup boundary terms
+    /// implied by the authenticated kernel. The PCS parameters and commitment collision
+    /// resistance come from the configuration used to verify the proof.
     fn verify_vm(
         &self,
         claim: &ExecutionClaim,
@@ -405,7 +391,10 @@ fn roots_overlap(proof_roots: &[Word], accepted_roots: &[Word]) -> bool {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use miden_core::deferred::{DEFERRED_AND_FRAME, PrecompileWitness, PrecompileWitnessEntry};
+    use miden_core::{
+        deferred::{DEFERRED_AND_FRAME, PrecompileWitness, PrecompileWitnessEntry},
+        proof::MAX_STARK_PROOF_BYTES,
+    };
 
     use super::*;
 
@@ -429,7 +418,6 @@ mod tests {
 
     fn vm_proof(precompile_root: Word) -> VmProof {
         VmProof {
-            zk: false,
             proof: StarkProof::new(vec![0, 0], HashFunction::Eidos),
             precompile_root,
         }
@@ -452,12 +440,33 @@ mod tests {
 
     #[test]
     fn blinded_vm_rejects_precompile_attachments() {
-        let vm = VmProof { zk: true, ..vm_proof(TRUE_DIGEST) };
+        let vm = VmProof {
+            proof: StarkProof::new_zk(Vec::new(), HashFunction::Eidos),
+            precompile_root: TRUE_DIGEST,
+        };
         let proof =
             ExecutionProof::new(vm, PrecompileStatus::Proven(precompile_proof(vec![root(1)])));
         assert!(matches!(
             Verifier::new().verify(&claim(), &proof),
             Err(VerificationError::ZkPrecompileObligation)
+        ));
+    }
+
+    #[test]
+    fn blinded_precompile_is_rejected_before_vm_stark_verification() {
+        let root = root(1);
+        let proof = ExecutionProof::new(
+            vm_proof(root),
+            PrecompileStatus::Proven(PrecompileProof {
+                proof: StarkProof::new_zk(Vec::new(), HashFunction::Eidos),
+                roots: vec![root],
+            }),
+        );
+        assert!(matches!(
+            Verifier::new().verify(&claim(), &proof),
+            Err(VerificationError::PrecompileStarkVerification(
+                PrecompileVerificationError::UnsupportedZk
+            ))
         ));
     }
 
@@ -624,7 +633,6 @@ mod tests {
     fn verifier_rejects_oversized_directly_constructed_vm_proof() {
         let proof = ExecutionProof::new(
             VmProof {
-                zk: false,
                 proof: StarkProof::new(vec![0; MAX_STARK_PROOF_BYTES + 1], HashFunction::Eidos),
                 precompile_root: TRUE_DIGEST,
             },

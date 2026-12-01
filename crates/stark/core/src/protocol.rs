@@ -4,7 +4,7 @@ use p3_field::{ExtensionField, TwoAdicField};
 
 use crate::{
     air::{LiftedAir, MultiAir, Statement, log2_strict_u8},
-    blinding::{AirSize, BlindingParams, BlindingPlanError, BlindingSizing},
+    blinding::{AirSize, BlindingParams, BlindingPlanError, BlindingSizing, log_blinded_capacity},
     domain::{
         Coset, DomainError, EvaluationDomain, LiftedDomain, checked_log_lde_height,
         log_quotient_degree,
@@ -123,10 +123,7 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
             .zip(log_lifts)
             .enumerate()
             .map(|(i, ((air, &log_n), &log_lift))| {
-                let log_capacity = log_n
-                    .checked_add(log_lift)
-                    .and_then(|log_m| log_m.checked_add(1))
-                    .ok_or(BlindingPlanError::LiftOverflow { air: i })?;
+                let log_capacity = log_blinded_capacity(i, log_n, log_lift)?;
                 checked_log_lde_height(log_capacity, pcs.log_blowup(), F::TWO_ADICITY)?;
                 Ok(AirSize {
                     original_height: 1usize << log_n,

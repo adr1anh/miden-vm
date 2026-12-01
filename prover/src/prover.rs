@@ -262,7 +262,11 @@ pub enum ProverError {
 
 #[cfg(test)]
 mod tests {
-    use miden_core::{Felt, advice::AdviceInputs};
+    use miden_core::{
+        Felt,
+        advice::AdviceInputs,
+        serde::{Deserializable, Serializable},
+    };
     use miden_processor::{DefaultHost, Processor};
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
@@ -300,7 +304,7 @@ mod tests {
         let decoded = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
         let verifier =
             miden_verifier::Verifier::new().with_min_conjectured_security_level_per_stark(96);
-        assert!(decoded.vm().zk);
+        assert!(decoded.vm().proof.is_zk());
         let verified = verifier.verify(&claim, &decoded).unwrap();
         assert!(verified.is_complete());
         assert!(verified.vm_security_parameters().proven_security_level().is_none());
@@ -312,8 +316,10 @@ mod tests {
         let second = prover.prove_zk(second_witness, &mut ChaCha20Rng::from_seed([7; 32])).unwrap();
         assert!(verifier.verify(&claim, &second).unwrap().is_complete());
         assert_ne!(proof.vm().proof.bytes(), second.vm().proof.bytes());
+        let mut vm_bytes = decoded.vm().to_bytes();
+        vm_bytes[0] = 0; // Reclassify the blinded STARK as ordinary.
         let ordinary = ExecutionProof::new(
-            VmProof { zk: false, ..proof.vm().clone() },
+            VmProof::read_from_bytes(&vm_bytes).unwrap(),
             PrecompileStatus::Empty,
         );
         assert!(verifier.verify(&claim, &ordinary).is_err());

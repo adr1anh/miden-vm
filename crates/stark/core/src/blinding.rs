@@ -52,6 +52,18 @@ pub(crate) struct AirSize {
     pub(crate) quotient_excess: usize,
 }
 
+/// A blinded polynomial has room for twice the physically repeated trace height.
+pub(crate) fn log_blinded_capacity(
+    air: usize,
+    log_height: u8,
+    log_lift: u8,
+) -> Result<u8, ShapeError> {
+    log_height
+        .checked_add(log_lift)
+        .and_then(|log_repeated| log_repeated.checked_add(1))
+        .ok_or(ShapeError::LogCapacityOverflow { air })
+}
+
 impl BlindingSizing {
     pub(crate) fn new<F: TwoAdicField>(
         blinding: BlindingParams,

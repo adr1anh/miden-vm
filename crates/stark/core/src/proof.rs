@@ -22,9 +22,11 @@ use serde::{Deserialize, Serialize};
 // reach these via `proof::` alongside the proof types they parameterize.
 pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptError};
 use crate::{
-    StarkConfig,
+    ShapeError, StarkConfig,
     air::{LiftedAir, MultiAir},
+    blinding::log_blinded_capacity,
     lmcs::Lmcs,
+    order::validate_air_count,
     pcs::{PcsError, proof::PcsProof},
     protocol::{ProtocolGeometry, opening_points},
     transcript::{VerifierChannel, VerifierTranscript},
@@ -33,6 +35,33 @@ use crate::{
 
 /// Commitment type alias for convenience.
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
+
+/// Original trace heights and optional physical lifts in statement order, borrowed from a proof.
+#[derive(Clone, Copy, Debug)]
+pub struct ProofShape<'a> {
+    pub(crate) log_heights: &'a [u8],
+    pub(crate) log_lifts: Option<&'a [u8]>,
+}
+
+impl<'a> ProofShape<'a> {
+    /// Original log₂ execution heights, one per AIR in statement order.
+    pub fn log_trace_heights(self) -> &'a [u8] {
+        self.log_heights
+    }
+
+    /// Log₂ of the largest declared PCS coefficient capacity, before LDE blowup.
+    /// Successful verification authenticates the heights and lifts used to grade a proof.
+    pub fn log_max_capacity(self) -> Result<u8, ShapeError> {
+        let Some(lifts) = self.log_lifts else {
+            return self.log_heights.iter().copied().max().ok_or(ShapeError::Empty);
+        };
+        let mut maximum = 0;
+        for (air, (&height, &lift)) in self.log_heights.iter().zip(lifts).enumerate() {
+            maximum = maximum.max(log_blinded_capacity(air, height, lift)?);
+        }
+        Ok(maximum)
+    }
+}
 
 /// STARK proof: per-AIR log trace heights (instance order) plus the raw
 /// transcript data.
@@ -43,7 +72,7 @@ type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitm
 /// witnesses, breaking ties by instance index. The same order determines the auxiliary scalar
 /// messages, quotient fold, and main and auxiliary PCS openings.
 ///
-/// [`Self::trace_shape`] exposes the protocol shape bytes. After replay,
+/// [`Self::shape`] borrows the declared heights and lifts. After replay,
 /// [`StarkProof::air_order`] maps each private commitment position to its AIR.
 // Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
 #[derive(Clone, Serialize, Deserialize)]
@@ -75,11 +104,22 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    /// Original log₂ heights in statement order, followed in ZK mode by one log₂
-    /// physical-lift exponent per AIR. Verification authenticates this entire sequence;
-    /// [`StarkProof::log_trace_heights`] exposes just the original heights after replay.
-    pub fn trace_shape(&self) -> &[u8] {
-        &self.trace_shape
+    /// Decode the proof's shape for the expected number of AIRs and the selected mode.
+    /// ZK proofs carry a physical-lift exponent for each original execution height.
+    pub fn shape(&self, air_count: usize, zk: bool) -> Result<ProofShape<'_>, ShapeError> {
+        validate_air_count(air_count)?;
+        let expected = air_count * (1 + usize::from(zk));
+        if self.trace_shape.len() != expected {
+            return Err(ShapeError::InvalidShapeLength {
+                expected,
+                actual: self.trace_shape.len(),
+            });
+        }
+        let (log_heights, log_lifts) = self.trace_shape.split_at(air_count);
+        Ok(ProofShape {
+            log_heights,
+            log_lifts: zk.then_some(log_lifts),
+        })
     }
 
     /// Number of base-field elements in the transcript.
@@ -237,7 +277,7 @@ where
     {
         let config = instance.config();
         let airs = instance.statement().airs();
-        let geometry = instance.geometry(data.trace_shape())?;
+        let geometry = instance.geometry(data)?;
         instance.observe_statement(&geometry, &mut challenger);
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
