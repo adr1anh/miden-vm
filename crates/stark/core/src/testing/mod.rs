@@ -53,7 +53,7 @@ pub use crate::{
         deep::interpolate::PointQuotients, fri::fold::FriFold, params::PcsParams,
         prover::open_sources_with_channel as open_with_channel,
     },
-    prover::quotient::commit_quotient,
+    prover::{commit::coefficient_lde, quotient::commit_quotient},
 };
 
 // =============================================================================

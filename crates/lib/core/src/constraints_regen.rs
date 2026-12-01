@@ -93,6 +93,9 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
+// The ordinary recursive verifier opens every second evaluation of the shared Eidos setup.
+const SETUP_INDEX_STRIDE: u32 = 2;
+
 /// Generate a full computed snapshot from the authored AIRs.
 fn compute_artifacts() -> io::Result<ComputedArtifacts> {
     let constants = read_file(STARK_CONSTANTS_PATH)?;
@@ -183,6 +186,7 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
         vm_deep_queries: render_masm_deep_queries(
             "make regenerate-constraints",
             "miden::core::sys::vm::parameters",
+            SETUP_INDEX_STRIDE,
         ),
         vm_parameters,
         fri_parameters,
@@ -454,9 +458,10 @@ fn render_vm_parameters(
 
     let and8_log_height =
         miden_air_definitions::vm::and8_lookup::columns::LOG_AND8_LOOKUP_TRACE_HEIGHT;
-    let tree_depth = u32::from(and8_log_height) + u32::from(config::pcs_params().log_blowup());
+    let logical_depth = u32::from(and8_log_height) + u32::from(config::pcs_params().log_blowup());
+    let tree_depth = logical_depth + SETUP_INDEX_STRIDE.ilog2();
     let index_mask = 1u64
-        .checked_shl(tree_depth)
+        .checked_shl(logical_depth)
         .and_then(|size| u32::try_from(size - 1).ok())
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "AND8 LDE depth exceeds u32 indices")

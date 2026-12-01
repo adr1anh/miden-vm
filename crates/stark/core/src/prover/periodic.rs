@@ -76,19 +76,19 @@ impl<F: TwoAdicField> PeriodicLde<F> {
         Self { ldes: Some(ldes) }
     }
 
-    /// Get packed values for consecutive natural indices [i, i+1, ..., i+WIDTH-1].
+    /// Gather packed values at the natural grid indices selected for this SIMD batch.
     ///
     /// Returns an empty iterator when there are no periodic columns.
     #[inline]
-    pub fn packed_values_at<P: PackedValue<Value = F>>(
-        &self,
-        i: usize,
-    ) -> impl Iterator<Item = P> + '_ {
+    pub fn packed_values_at<'a, P: PackedValue<Value = F>>(
+        &'a self,
+        rows: &'a [usize],
+    ) -> impl Iterator<Item = P> + 'a {
         self.ldes.iter().flat_map(move |ldes| {
             let height = ldes.height();
             (0..ldes.width()).map(move |col| {
                 P::from_fn(|k| {
-                    let row = (i + k) % height;
+                    let row = rows[k] % height;
                     // SAFETY: `row < height` is guaranteed by the modulo operation,
                     // and `col < width` is guaranteed by the iterator bounds (0..ldes.width()).
                     unsafe { ldes.get_unchecked(row, col) }
@@ -170,7 +170,8 @@ mod tests {
         type P = gl::PackedFelt;
         let pack_width = P::WIDTH;
         for start in (0..lde_height).step_by(pack_width) {
-            let packed: Vec<P> = periodic_lde.packed_values_at(start).collect();
+            let rows: Vec<_> = (start..start + pack_width).collect();
+            let packed: Vec<P> = periodic_lde.packed_values_at(&rows).collect();
             assert_eq!(packed.len(), columns.len());
 
             // Verify each lane matches scalar access

@@ -8,9 +8,7 @@ extern crate std;
 use alloc::{boxed::Box, sync::Arc};
 
 #[cfg(test)]
-use miden_air::vm::{MidenMultiAir, config};
-#[cfg(test)]
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 // RE-EXPORTS
 // ================================================================================================
 pub use miden_core::{
@@ -27,14 +25,9 @@ use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
     proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
 };
-#[cfg(test)]
-use miden_stark::air::Statement;
 pub use miden_stark::security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
-#[cfg(test)]
-use miden_vm_stark::setup::config::eidos_config;
 
 struct VerifierSupport {
-    format: u8,
     accepted_vm_roots: &'static [Word],
     accepted_pvm_roots: &'static [Word],
 }
@@ -42,9 +35,6 @@ struct VerifierSupport {
 impl VerifierSupport {
     fn check(&self, proof: &ExecutionProof) -> Result<(), VerificationError> {
         let compatibility = proof.compatibility();
-        if compatibility.format() != self.format {
-            return Err(VerificationError::UnsupportedProofFormat(compatibility.format()));
-        }
         if !roots_overlap(compatibility.vm_verifier_roots(), self.accepted_vm_roots) {
             return Err(VerificationError::IncompatibleVmVerifier);
         }
@@ -56,8 +46,7 @@ impl VerifierSupport {
     }
 }
 
-const VERIFIER_SUPPORT_V2: VerifierSupport = VerifierSupport {
-    format: ExecutionProofCompatibility::FORMAT_V2,
+const VERIFIER_SUPPORT: VerifierSupport = VerifierSupport {
     accepted_vm_roots: &[CURRENT_VM_VERIFIER_ROOT],
     accepted_pvm_roots: &[CURRENT_PVM_VERIFIER_ROOT],
 };
@@ -124,9 +113,10 @@ impl Verifier {
     /// The outcome reports the authenticated security parameters of the components actually
     /// verified and any precompile root that remains outstanding. Callers can use
     /// [`ProofSecurityParameters::conjectured_security_level`] or
-    /// [`ProofSecurityParameters::proven_security_level`] to estimate each verified proof's
-    /// security level. If configured, the minimum conjectured security level is enforced for each
-    /// verified STARK, before evaluating a deferred witness in the VM's case.
+    /// [`ProofSecurityParameters::proven_security_level`] to inspect each verified proof's
+    /// security level. The proven estimate is available for ordinary VM and precompile proofs. If
+    /// configured, the minimum conjectured security level is enforced for each verified STARK,
+    /// before evaluating a deferred witness in the VM's case.
     ///
     /// # Errors
     ///
@@ -138,54 +128,11 @@ impl Verifier {
         claim: &ExecutionClaim,
         proof: &ExecutionProof,
     ) -> Result<VerificationOutcome, VerificationError> {
-        match proof.compatibility().format() {
-            ExecutionProofCompatibility::FORMAT_V2 => {
-                VERIFIER_SUPPORT_V2.check(proof)?;
-                self.verify_v2(claim, proof)
-            },
-            ExecutionProofCompatibility::FORMAT_ZK_V1 => self.verify_zk(claim, proof),
-            format => Err(VerificationError::UnsupportedProofFormat(format)),
-        }
-    }
-
-    /// Verifies the native blinded Eidos VM profile. The verifier selects the mask budget,
-    /// commitment scheme and public And8 setup root from the fixed protocol configuration.
-    ///
-    /// # Errors
-    ///
-    /// Rejects another proof format, an outstanding precompile obligation, or a VM proof that
-    /// fails verification or the configured minimum conjectured security level.
-    pub fn verify_zk(
-        &self,
-        claim: &ExecutionClaim,
-        proof: &ExecutionProof,
-    ) -> Result<VerificationOutcome, VerificationError> {
-        if proof.compatibility().format() != ExecutionProofCompatibility::FORMAT_ZK_V1 {
-            return Err(VerificationError::ExpectedZkProof);
-        }
+        VERIFIER_SUPPORT.check(proof)?;
         let vm = proof.vm();
-        if vm.proof.hash_fn() != HashFunction::Eidos {
-            return Err(VerificationError::UnsupportedZkHash(vm.proof.hash_fn()));
-        }
-        if proof.has_precompiles() || vm.precompile_root != TRUE_DIGEST {
+        if vm.zk && proof.has_precompiles() {
             return Err(VerificationError::ZkPrecompileObligation);
         }
-        self.preflight_vm_stark(claim, vm)?;
-        let parameters =
-            miden_vm_stark::verifier::verify_zk(claim, vm.proof.bytes()).map_err(|error| {
-                VerificationError::StarkVerificationError(claim.program_root(), Box::new(error))
-            })?;
-        self.check_security_level(&parameters)?;
-        Ok(VerificationOutcome::new(parameters, None, None))
-    }
-
-    /// Verifies an execution proof encoded with transport format 2.
-    fn verify_v2(
-        &self,
-        claim: &ExecutionClaim,
-        proof: &ExecutionProof,
-    ) -> Result<VerificationOutcome, VerificationError> {
-        let vm = proof.vm();
         let (outstanding_root, precompile) = match proof.precompile() {
             PrecompileStatus::Deferred(_) => {
                 let root = vm.precompile_root;
@@ -409,12 +356,6 @@ impl VerificationOutcome {
 pub enum VerificationError {
     #[error("conjectured security level is {actual} bits, below the required {required} bits")]
     InsufficientSecurityLevel { actual: u32, required: u32 },
-    #[error("execution proof format {0} is not supported")]
-    UnsupportedProofFormat(u8),
-    #[error("expected a native blinded VM proof")]
-    ExpectedZkProof,
-    #[error("the native blinded VM profile requires Eidos, got {0:?}")]
-    UnsupportedZkHash(HashFunction),
     #[error("the native blinded VM profile requires an execution with no precompile work")]
     ZkPrecompileObligation,
     #[error("execution proof does not name a compatible VM verifier")]
@@ -488,6 +429,7 @@ mod tests {
 
     fn vm_proof(precompile_root: Word) -> VmProof {
         VmProof {
+            zk: false,
             proof: StarkProof::new(vec![0, 0], HashFunction::Eidos),
             precompile_root,
         }
@@ -509,34 +451,14 @@ mod tests {
     }
 
     #[test]
-    fn native_zk_verifier_requires_a_matching_profile_and_a_settled_vm() {
-        let verifier = Verifier::new();
-        let claim = claim();
+    fn blinded_vm_rejects_precompile_attachments() {
+        let vm = VmProof { zk: true, ..vm_proof(TRUE_DIGEST) };
+        let proof =
+            ExecutionProof::new(vm, PrecompileStatus::Proven(precompile_proof(vec![root(1)])));
         assert!(matches!(
-            verifier.verify_zk(&claim, &complete(TRUE_DIGEST, None)),
-            Err(VerificationError::ExpectedZkProof)
+            Verifier::new().verify(&claim(), &proof),
+            Err(VerificationError::ZkPrecompileObligation)
         ));
-        let wrong_hash = ExecutionProof::new_zk(VmProof {
-            proof: StarkProof::new(vec![], HashFunction::Keccak),
-            precompile_root: TRUE_DIGEST,
-        });
-        assert!(matches!(
-            verifier.verify(&claim, &wrong_hash),
-            Err(VerificationError::UnsupportedZkHash(HashFunction::Keccak))
-        ));
-        for proof in [
-            ExecutionProof::new_zk(vm_proof(root(1))),
-            ExecutionProof::from_parts(
-                ExecutionProofCompatibility::native_zk(),
-                vm_proof(TRUE_DIGEST),
-                PrecompileStatus::Proven(precompile_proof(vec![root(1)])),
-            ),
-        ] {
-            assert!(matches!(
-                verifier.verify(&claim, &proof),
-                Err(VerificationError::ZkPrecompileObligation)
-            ));
-        }
     }
 
     #[test]
@@ -702,6 +624,7 @@ mod tests {
     fn verifier_rejects_oversized_directly_constructed_vm_proof() {
         let proof = ExecutionProof::new(
             VmProof {
+                zk: false,
                 proof: StarkProof::new(vec![0; MAX_STARK_PROOF_BYTES + 1], HashFunction::Eidos),
                 precompile_root: TRUE_DIGEST,
             },
@@ -736,7 +659,7 @@ mod tests {
         let incompatible_vm = ExecutionProof::from_parts(
             ExecutionProofCompatibility::new(
                 vec![root(100)],
-                VERIFIER_SUPPORT_V2.accepted_pvm_roots.to_vec(),
+                VERIFIER_SUPPORT.accepted_pvm_roots.to_vec(),
             )
             .unwrap(),
             proof.vm().clone(),
@@ -744,7 +667,7 @@ mod tests {
         );
         let incompatible_pvm = ExecutionProof::from_parts(
             ExecutionProofCompatibility::new(
-                VERIFIER_SUPPORT_V2.accepted_vm_roots.to_vec(),
+                VERIFIER_SUPPORT.accepted_vm_roots.to_vec(),
                 vec![root(200)],
             )
             .unwrap(),
@@ -777,7 +700,6 @@ mod tests {
             Felt::new_unchecked(0),
         ]);
         const SUPPORT: VerifierSupport = VerifierSupport {
-            format: ExecutionProofCompatibility::FORMAT_V2,
             accepted_vm_roots: &[OLD_VM_ROOT, CURRENT_VM_VERIFIER_ROOT],
             accepted_pvm_roots: &[OLD_PVM_ROOT, CURRENT_PVM_VERIFIER_ROOT],
         };
@@ -793,37 +715,5 @@ mod tests {
             proof.precompile().clone(),
         );
         assert!(SUPPORT.check(&old_compatible).is_ok());
-    }
-
-    #[test]
-    fn eidos_preprocessed_commitment_matches_fixed_table() {
-        let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
-        let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-            Vec::new(),
-        )
-        .unwrap();
-
-        let commitment = miden_stark::Preprocessed::build(&statement, &config)
-            .map(|preprocessed| preprocessed.commitment());
-
-        assert_eq!(commitment, Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()));
-    }
-
-    #[test]
-    fn zk_eidos_preprocessed_commitment_matches_fixed_table() {
-        let config = miden_vm_stark::setup::config::eidos_zk_config([0; 32]);
-        let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-            Vec::new(),
-        )
-        .unwrap();
-        let setup = miden_stark::Preprocessed::build_for_blinding(&statement, &config)
-            .unwrap()
-            .expect("And8 supplies the fixed public table");
-        let actual: [u64; 4] = setup.commitment().into();
-        assert_eq!(actual, miden_vm_stark::setup::config::EIDOS_ZK_PREPROCESSED_COMMITMENT);
     }
 }

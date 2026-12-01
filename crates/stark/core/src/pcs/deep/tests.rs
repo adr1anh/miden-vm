@@ -66,6 +66,7 @@ fn deep_quotient_end_to_end() {
         trace_trees,
         [z1, z2],
         false,
+        0,
         &mut prover_channel,
     );
     // Sample domain indices. The LMCS tree is indexed by domain order.
@@ -77,6 +78,7 @@ fn deep_quotient_end_to_end() {
 
     // Create commitments slice for multi-commitment API (single commitment in this case)
     let commitments = vec![CommitmentGroup {
+        public_stride: None,
         root: commitment,
         widths,
         log_height: log_lde_height,
@@ -137,7 +139,7 @@ fn check_masked_deep<const N: usize>(ood_points: [QuadFelt; N], source_scale: Fe
     let xs = domain.lde_coset().points();
     // R(X) = 3 + u X^(K−1), where (1, u) is the extension basis.
     let mask_at =
-        |x: Felt| QuadFelt::new([Felt::from_u8(3), x.exp_u64((domain.trace_height() - 1) as u64)]);
+        |x: Felt| QuadFelt::new([Felt::from_u8(3), x.exp_u64((domain.base_height() - 1) as u64)]);
     let mask_values = xs.iter().copied().map(mask_at).collect();
     let mask_matrix =
         RowMajorMatrix::new(<QuadFelt as BasedVectorSpace<Felt>>::flatten_to_base(mask_values), 2);
@@ -146,6 +148,7 @@ fn check_masked_deep<const N: usize>(ood_points: [QuadFelt; N], source_scale: Fe
     let tree = lmcs.build_aligned_tree(vec![source_matrix, mask_matrix]);
     let root = tree.root();
     let groups = [CommitmentGroup {
+        public_stride: None,
         root,
         widths: tree.widths(),
         log_height: domain.log_lde_height(),
@@ -163,6 +166,7 @@ fn check_masked_deep<const N: usize>(ood_points: [QuadFelt; N], source_scale: Fe
         &[&tree],
         ood_points,
         true,
+        0,
         &mut prover,
     );
     let first_mask_limb = prover.clone().finalize().1.fields().len() + source_width;

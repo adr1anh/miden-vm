@@ -133,7 +133,10 @@ impl VerifyCmd {
             |precompile_parameters| {
                 (
                     vm_security_level.0.min(precompile_parameters.conjectured_security_level()),
-                    vm_security_level.1.min(precompile_parameters.proven_security_level()),
+                    vm_security_level
+                        .1
+                        .zip(precompile_parameters.proven_security_level())
+                        .map(|(vm, precompile)| vm.min(precompile)),
                 )
             },
         );
@@ -165,8 +168,13 @@ impl VerifyCmd {
 }
 
 /// Formats `(conjectured, proven)` whole-bit security levels.
-fn format_security_level((conjectured, proven): (u32, u32)) -> String {
-    format!("{conjectured} bits conjectured, {proven} bits proven")
+fn format_security_level((conjectured, proven): (u32, Option<u32>)) -> String {
+    match proven {
+        Some(bits) => format!("{conjectured} bits conjectured, {bits} bits proven"),
+        None => {
+            format!("{conjectured} bits conjectured, proven estimate unavailable for masked DEEP")
+        },
+    }
 }
 
 /// Validates that `kernel_path` has a `.masm` or `.masp` extension, without touching the
@@ -233,6 +241,15 @@ mod tests {
     use std::{fs, fs::File};
 
     use super::*;
+
+    #[test]
+    fn displays_only_available_security_estimates() {
+        assert_eq!(format_security_level((96, Some(57))), "96 bits conjectured, 57 bits proven");
+        assert_eq!(
+            format_security_level((96, None)),
+            "96 bits conjectured, proven estimate unavailable for masked DEEP"
+        );
+    }
 
     #[test]
     fn infer_defaults_uses_proof_file_basename_for_defaults() {

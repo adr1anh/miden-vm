@@ -8,7 +8,7 @@ use miden_stark::{Preprocessed, StarkConfig, air::Statement};
 
 type PreprocessedSetup<SC> = Preprocessed<Felt, <SC as StarkConfig<Felt, QuadFelt>>::Lmcs>;
 type SetupCell<SC> = std::sync::OnceLock<Option<std::sync::Arc<PreprocessedSetup<SC>>>>;
-type PreprocessedCache = std::collections::HashMap<(TypeId, u8), Box<dyn Any + Send + Sync>>;
+type PreprocessedCache = std::collections::HashMap<(TypeId, u8, bool), Box<dyn Any + Send + Sync>>;
 static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCache>> =
     std::sync::OnceLock::new();
 
@@ -16,8 +16,7 @@ static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCac
 ///
 /// The verifier only needs the fixed setup commitment. The prover needs the
 /// full setup tree so it can open preprocessed rows during PCS queries. The
-/// setup depends only on the concrete config type and LDE blowup, so it is
-/// cached per `(TypeId, log_blowup)` across proves.
+/// setup depends on the hash configuration, blowup, and choice of single- or double-density grid.
 #[cfg(feature = "std")]
 pub(crate) fn cached_preprocessed_setup<SC>(
     statement: &Statement<Felt, QuadFelt, MidenMultiAir>,
@@ -27,7 +26,7 @@ where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
     PreprocessedSetup<SC>: Send + Sync + 'static,
 {
-    let key = (TypeId::of::<SC>(), config.pcs().log_blowup());
+    let key = (TypeId::of::<SC>(), config.pcs().log_blowup(), config.shared_preprocessed());
     // Hold the map lock only while finding the cell. Each setup initializes once, without
     // blocking cache hits or construction for other configurations and blowup factors.
     let cell = {

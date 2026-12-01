@@ -130,9 +130,9 @@ impl Prover {
 
     /// Proves an execution with the native Eidos witness-, quotient-, and DEEP-blinding profile.
     ///
-    /// Supply private cryptographic randomness for each proof. The claim, original per-AIR
-    /// trace heights, and the VM AIR's auxiliary scalar messages are visible to the verifier.
-    /// This profile supports executions with no deferred precompile work.
+    /// Supply private cryptographic randomness for each proof. The execution claim and original
+    /// trace heights are public. Per-AIR LogUp summaries are public. Blinding those summaries
+    /// is separate work. This profile supports executions with no deferred precompile work.
     ///
     /// # Errors
     ///
@@ -155,7 +155,7 @@ impl Prover {
         let vm = miden_vm_stark::prover::prove_zk(trace, rng).map_err(|error| {
             ProverError::VmProofGeneration(ExecutionError::ProvingError(error.to_string()))
         })?;
-        Ok(ExecutionProof::new_zk(vm))
+        Ok(ExecutionProof::new(vm, PrecompileStatus::Empty))
     }
 
     /// Proves a recorded execution witness and all authenticated precompile work.
@@ -262,6 +262,7 @@ pub enum ProverError {
 
 #[cfg(test)]
 mod tests {
+    use miden_core::{Felt, advice::AdviceInputs};
     use miden_processor::{DefaultHost, Processor};
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
@@ -269,11 +270,16 @@ mod tests {
     use super::*;
 
     fn execute_for_zk(source: &str) -> ExecutionWitness {
+        execute_with_advice(source, AdviceInputs::default())
+    }
+
+    fn execute_with_advice(source: &str, advice: AdviceInputs) -> ExecutionWitness {
         let program = miden_assembly::Assembler::default()
             .assemble_program("program", source)
             .unwrap()
             .unwrap_program();
         Processor::new(&program)
+            .with_advice(advice)
             .record_witness()
             .run_sync(&mut DefaultHost::default())
             .unwrap()
@@ -282,29 +288,34 @@ mod tests {
 
     #[test]
     fn zk_vm_execution_roundtrip() {
-        let source = "begin push.7 push.9 add drop end";
+        let witness_with_value = |value: u32| {
+            let advice =
+                AdviceInputs::default().with_stack([Felt::from(value)].into_iter().collect());
+            execute_with_advice("begin adv_push mem_store.0 end", advice)
+        };
         let prover = Prover::new();
-        let witness = execute_for_zk(source);
+        let witness = witness_with_value(7);
         let claim = witness.claim();
         let proof = prover.prove_zk(witness, &mut ChaCha20Rng::from_seed([3; 32])).unwrap();
         let decoded = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
         let verifier =
             miden_verifier::Verifier::new().with_min_conjectured_security_level_per_stark(96);
-        let verified = verifier.verify_zk(&claim, &decoded).unwrap();
+        assert!(decoded.vm().zk);
+        let verified = verifier.verify(&claim, &decoded).unwrap();
         assert!(verified.is_complete());
+        assert!(verified.vm_security_parameters().proven_security_level().is_none());
         // The fixed And8 table has 2^16 rows and its blinded PCS capacity is twice that height.
         assert_eq!(verified.vm_security_parameters().instance_shape.log_max_height, 17);
-        assert!(verifier.verify(&claim, &decoded).unwrap().is_complete());
 
-        // Reusing the deterministic public setup does not reuse any private proof randomness.
-        let second = prover
-            .prove_zk(execute_for_zk(source), &mut ChaCha20Rng::from_seed([7; 32]))
-            .unwrap();
-        assert!(verifier.verify_zk(&claim, &second).unwrap().is_complete());
+        let second_witness = witness_with_value(11);
+        assert_eq!(second_witness.claim(), claim);
+        let second = prover.prove_zk(second_witness, &mut ChaCha20Rng::from_seed([7; 32])).unwrap();
+        assert!(verifier.verify(&claim, &second).unwrap().is_complete());
         assert_ne!(proof.vm().proof.bytes(), second.vm().proof.bytes());
-        // Dispatch also binds the selected profile to the inner proof, even when an
-        // untrusted caller changes the outer compatibility metadata.
-        let ordinary = ExecutionProof::new(proof.vm().clone(), PrecompileStatus::Empty);
+        let ordinary = ExecutionProof::new(
+            VmProof { zk: false, ..proof.vm().clone() },
+            PrecompileStatus::Empty,
+        );
         assert!(verifier.verify(&claim, &ordinary).is_err());
     }
 
@@ -326,12 +337,11 @@ mod tests {
     fn zk_proving_applies_the_blinded_memory_estimate() {
         let source = "begin push.1 drop end";
         let (vm, _) = execute_for_zk(source).into_parts();
-        let budget = Prover::new().trace_budget();
+        let budget = miden_vm_stark::memory::blinded_budget(u64::MAX);
         let heights = vm.build_trace(&budget).unwrap().trace_len_summary().padded_heights();
-        let ordinary = budget.prover_peak_bytes(&heights).unwrap();
-        let blinded = miden_vm_stark::memory::blinded_budget(u64::MAX)
-            .prover_peak_bytes(&heights)
-            .unwrap();
+        assert_eq!(heights[2], 256, "the small Eidos trace must accommodate its mask at lift one");
+        let ordinary = Prover::new().trace_budget().prover_peak_bytes(&heights).unwrap();
+        let blinded = budget.prover_peak_bytes(&heights).unwrap();
         assert!(ordinary < blinded);
         let result = Prover::new()
             .with_max_prover_memory_bytes(blinded - 1)

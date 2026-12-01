@@ -23,7 +23,8 @@ use crate::air::{LiftedAir, log2_strict_u8};
 /// Maps each instance to its optional setup slot when traversing either commitment order.
 #[derive(Clone, Debug)]
 pub(crate) struct TraceOrder {
-    log_heights: Vec<u8>,
+    /// Original log heights followed, in ZK mode, by the log physical lifts.
+    shape: Vec<u8>,
     instance_indices: Vec<u8>,
     /// Setup matrix slot by instance. Empty when the batch has no preprocessed columns.
     preprocessed_indices: Vec<Option<u8>>,
@@ -161,7 +162,7 @@ impl TraceOrder {
             }
         }
         Ok(Self {
-            log_heights,
+            shape: log_heights,
             instance_indices,
             preprocessed_indices,
         })
@@ -169,16 +170,50 @@ impl TraceOrder {
 
     /// Number of AIR instances.
     fn len(&self) -> usize {
-        self.log_heights.len()
+        self.instance_indices.len()
     }
 
     /// Log trace heights in instance order. Matches
     /// [`MultiAir::airs`](crate::air::MultiAir::airs).
     pub(crate) fn log_heights(&self) -> &[u8] {
-        &self.log_heights
+        &self.shape[..self.len()]
     }
 
-    /// Instance indices sorted by original trace height, then by instance index.
+    pub(crate) fn shape(&self) -> &[u8] {
+        &self.shape
+    }
+
+    pub(crate) fn is_zk(&self) -> bool {
+        self.shape.len() != self.len()
+    }
+
+    /// Canonical setup slots are already assigned. Sort the single private commitment
+    /// permutation by repeated height and retain the public exponents in statement order.
+    pub(crate) fn apply_log_lifts(&mut self, log_lifts: &[u8]) {
+        debug_assert_eq!(log_lifts.len(), self.len());
+        // A uniform lift preserves both height ordering and the instance-index tie break.
+        if log_lifts.iter().any(|&lift| lift != log_lifts[0]) {
+            self.instance_indices.sort_unstable_by_key(|&i| {
+                let j = usize::from(i);
+                (self.shape[j] + log_lifts[j], i)
+            });
+        }
+        self.shape.extend_from_slice(log_lifts);
+    }
+
+    /// AIR indices in the original-height order used by the public setup.
+    pub(crate) fn setup_instances(&self) -> Vec<usize> {
+        let count = self.preprocessed_indices.iter().flatten().count();
+        let mut instances = alloc::vec![0; count];
+        for (i, slot) in self.preprocessed_indices.iter().enumerate() {
+            if let Some(slot) = slot {
+                instances[usize::from(*slot)] = i;
+            }
+        }
+        instances
+    }
+
+    /// Instance indices sorted by private commitment height, then by instance index.
     pub(crate) fn instance_indices(&self) -> &[u8] {
         &self.instance_indices
     }
@@ -208,31 +243,29 @@ impl TraceOrder {
         })
     }
 
-    pub(crate) fn into_parts(self) -> (Vec<u8>, Vec<u8>) {
-        (self.log_heights, self.instance_indices)
+    pub(crate) fn into_parts(mut self) -> (Vec<u8>, Vec<u8>) {
+        self.shape.truncate(self.len());
+        (self.shape, self.instance_indices)
     }
 
     /// Bind protocol-owned instance shape into Fiat-Shamir.
     ///
-    /// The instance count is observed first, followed by log trace heights in
-    /// instance order. Both sides derive commitment order from those heights,
-    /// the AIRs, and the protocol parameters.
+    /// Prefixing the complete shape with its length distinguishes ordinary proofs
+    /// (one byte per AIR) from ZK proofs (two), even when all physical lifts are one.
     pub(crate) fn observe_shape<F, C>(&self, challenger: &mut C)
     where
         F: Field,
         C: CanObserve<F>,
     {
-        challenger.observe(F::from_usize(self.len()));
-        for &log_h in self.log_heights() {
+        challenger.observe(F::from_usize(self.shape.len()));
+        for &log_h in &self.shape {
             challenger.observe(F::from_u8(log_h));
         }
     }
 
     /// The largest original log trace height.
     pub(crate) fn max_log_height(&self) -> u8 {
-        // `instance_indices` is non-empty (constructor rejects empty input).
-        let last = *self.instance_indices.last().expect("TraceOrder is non-empty");
-        self.log_heights[last as usize]
+        *self.log_heights().iter().max().expect("TraceOrder is non-empty")
     }
 }
 
@@ -282,6 +315,10 @@ pub enum ShapeError {
     TooManyInstances { count: usize },
     #[error("airs().len() = {airs} does not match log trace heights length {heights}")]
     TraceCountMismatch { airs: usize, heights: usize },
+    #[error("proof shape contains {actual} bytes; expected {expected}")]
+    InvalidShapeLength { expected: usize, actual: usize },
+    #[error("AIR {air} does not support extraction from physically lifted witnesses")]
+    UnsupportedPhysicalLift { air: usize },
     #[error("AIR {air}: invalid preprocessed dimensions: width {width}, log height {log_height:?}")]
     InvalidPreprocessedDimensions {
         air: usize,

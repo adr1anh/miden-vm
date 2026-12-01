@@ -89,7 +89,7 @@ proc load_query_row(
     # => [ROOT(4), full_depth, index, query_ptr, ...]
 
     # Only the preprocessed opening masks the index to its fixed setup domain.
-    dup.5 push.PREPROCESSED_INDEX_MASK u32and
+    dup.5 push.PREPROCESSED_INDEX_MASK u32and{{setup_index_projection}}
     push.PREPROCESSED_TREE_DEPTH
     exec.open_row
     # => [LEAF(4), ROOT(4), full_depth, index, query_ptr, ...]

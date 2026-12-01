@@ -27,23 +27,16 @@ pub struct Selectors<T> {
 }
 
 impl<F: TwoAdicField> Selectors<Vec<F>> {
-    /// Read consecutive lanes in natural coset order, cycling over the original selector
+    /// Gather lanes at selected natural grid indices, cycling over the original selector
     /// domain when the witness grid is physically repeated.
     #[inline]
-    pub fn packed_at<P>(&self, i: usize) -> Selectors<P>
+    pub fn packed_at<P>(&self, rows: &[usize]) -> Selectors<P>
     where
         P: PackedValue<Value = F>,
     {
         let period = self.is_first_row.len();
         debug_assert!(period.is_power_of_two());
-        let start = i & (period - 1);
-        let pack = |values: &[F]| {
-            if start + P::WIDTH <= period {
-                *P::from_slice(&values[start..start + P::WIDTH])
-            } else {
-                P::from_fn(|lane| values[(start + lane) & (period - 1)])
-            }
-        };
+        let pack = |values: &[F]| P::from_fn(|lane| values[rows[lane] & (period - 1)]);
         Selectors {
             is_first_row: pack(&self.is_first_row),
             is_last_row: pack(&self.is_last_row),
@@ -80,7 +73,7 @@ mod tests {
         let _sels = domain.selectors_at(z);
 
         // Verify trace-subgroup vanishing matches manual computation
-        let vanishing = domain.trace_subgroup().vanishing_at(z);
+        let vanishing = domain.base_subgroup().vanishing_at(z);
         let n = 1usize << log_n;
         let expected = z.exp_u64(n as u64) - QuadFelt::ONE;
         assert_eq!(vanishing, expected);
@@ -107,8 +100,9 @@ mod tests {
         let selectors = original.selectors();
         // Explicit lane counts exercise both paths even on scalar-only builds.
         for start in [0, 3, 4, 8, 11] {
-            let wide = selectors.packed_at::<[Felt; 8]>(start);
-            let narrow = selectors.packed_at::<[Felt; 2]>(start);
+            let rows = core::array::from_fn::<_, 8, _>(|lane| start + lane);
+            let wide = selectors.packed_at::<[Felt; 8]>(&rows);
+            let narrow = selectors.packed_at::<[Felt; 2]>(&rows[..2]);
             let row = |lane| (start + lane) % original.size();
             assert_eq!(wide.is_first_row, core::array::from_fn(|k| selectors.is_first_row[row(k)]));
             assert_eq!(wide.is_last_row, core::array::from_fn(|k| selectors.is_last_row[row(k)]));

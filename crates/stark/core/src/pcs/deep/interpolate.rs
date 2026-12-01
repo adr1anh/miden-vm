@@ -70,9 +70,9 @@ use crate::lmcs::row_list::RowList;
 /// indices of the larger coset to `gH`, in the same bit-reversed order the weights use, so the
 /// sum reads a prefix of the extension. Row indices are unchanged, so every accessor forwards
 /// straight through.
-struct RowPrefix<'a, M> {
-    inner: &'a M,
-    height: usize,
+pub(super) struct RowPrefix<'a, M> {
+    pub(super) inner: &'a M,
+    pub(super) height: usize,
 }
 
 impl<T: Send + Sync + Clone, M: Matrix<T>> Matrix<T> for RowPrefix<'_, M> {

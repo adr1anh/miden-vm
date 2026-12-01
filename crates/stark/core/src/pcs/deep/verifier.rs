@@ -141,15 +141,25 @@ impl<'a, F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<'a, 
         for (group_idx, group) in self.commitments.iter().enumerate() {
             // `open_lifted_batch` returns rows keyed by the original query indices, even when
             // this group is committed at a shorter depth, so the reduction is uniform.
-            let opened_rows = lmcs
-                .open_lifted_batch(
+            let opened_rows = if let Some(stride) = group.public_stride {
+                tree_indices.embedded(group.log_height, stride).and_then(|indices| {
+                    let rows =
+                        lmcs.public().open_batch(group.root, &group.widths, &indices, channel)?;
+                    // Convert physical setup leaf keys back to positions on its logical grid.
+                    let logical =
+                        rows.into_iter().map(|(index, row)| (index >> stride, row)).collect();
+                    tree_indices.expand_leaf_values(group.log_height, &logical)
+                })
+            } else {
+                lmcs.open_lifted_batch(
                     group.root,
                     &group.widths,
                     tree_indices,
                     group.log_height,
                     channel,
                 )
-                .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
+            }
+            .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
 
             // Reduce opened rows via Horner: f_reduced(X) = Σᵢ αᵂ⁻¹⁻ⁱ · fᵢ(X).
             //

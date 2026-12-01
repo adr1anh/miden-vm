@@ -164,9 +164,15 @@ impl VmWitness {
         )?;
 
         let eidos_compression_trace_len = chiplets.eidos_compression_trace_len();
-        let eidos_compression_height = pad_to_trace_length(eidos_compression_trace_len);
-        let range_checker =
-            initialize_range_checker(range_checker_replay, &chiplets, eidos_compression_height);
+        // A profile may require a larger original trace for AIRs that cannot be physically
+        // repeated. Size Eidos before collecting range checks and And8 multiplicities: padding
+        // cycles themselves contribute to both tables.
+        let minimum_heights = budget.minimum_original_heights();
+        let height_for = |air: MidenAir, rows| {
+            pad_to_trace_length(rows).max(minimum_heights[air.instance_index()])
+        };
+        let eidos_compression_height =
+            height_for(MidenAir::EIDOS_COMPRESSION, eidos_compression_trace_len);
 
         let mut core_trace_data = generate_core_trace_row_major(
             core_trace_contexts,
@@ -178,8 +184,8 @@ impl VmWitness {
 
         let core_trace_len = core_trace_data.len() / CORE_STORAGE_WIDTH;
 
-        let core_height = pad_to_trace_length(core_trace_len);
-        let chiplets_height = pad_to_trace_length(chiplets.trace_len());
+        let core_height = height_for(MidenAir::CORE, core_trace_len);
+        let chiplets_height = height_for(MidenAir::CHIPLETS, chiplets.trace_len());
         let byte_pair_lookup_rows = AND8_LOOKUP_TRACE_HEIGHT;
 
         // Exact check against modelled peak prover memory: pad-up can push usage over budget even
@@ -208,6 +214,9 @@ impl VmWitness {
                 budget_bytes: max_prover_memory_bytes,
             });
         }
+
+        let range_checker =
+            initialize_range_checker(range_checker_replay, &chiplets, eidos_compression_height);
 
         // The reported bitwise region includes the AEAD stream rows.
         let bitwise_region_start = chiplets.aead_stream_start();

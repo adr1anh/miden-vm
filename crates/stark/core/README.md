@@ -78,20 +78,26 @@ and the protocol parameters.
 
 ## Blinded proofs
 
-`ProverInstance::new_blinded` and `VerifierInstance::new_blinded` take the same
-`BlindingParams`. When an AIR has preprocessed columns, build the setup with
-`Preprocessed::build_for_blinding` and give the verifier its trusted root. Before
-observing that root and the statement, both sides absorb `BLND`, `log_h`, `DEEP`,
-the quotient group index (2 without setup, 3 with setup), and the mask matrix index (1).
+`ProverInstance::new_blinded` takes a private mask budget. Configure the verifier with
+`VerifierInstance::new(&config, &statement, setup_root)?.with_zk(true)`. Both sides observe the
+trusted setup root, the statement inputs, then the length and contents of the public shape.
+For a batch of `n` AIRs the ordinary shape has `n` original log heights. The ZK shape appends
+`n` log physical lifts in the same statement order. This binds the opening layout even when
+all lifts equal one. Physical repetition requires an AIR that opts into block extraction via
+`LiftedAir::supports_physical_lift`.
 
 For AIR `j`, let `n_j` be its original height and `M_j` its height after physical
-repetition. The shared quotient evaluator reads witness columns on a grid of
-`2 D_j M_j` points. Raising each point to `M_j / n_j` selects the corresponding point
-on the `2 D_j n_j` grid for selectors and preprocessed columns. Both profiles fold
-in commitment order and select public inputs by instance index. With `L = max_j M_j`,
-the blinded encoder takes a full coset IFFT of the `2 D L` aggregate samples and
-constructs correlated chunks. Their barycentric combination, using the `D` reconstruction
-cosets of height `L`, gives `Q(z)`. The PCS tests coefficient capacity `2L`. The verifier
+repetition. For the largest chunk count `D`, the quotient evaluator selects `D+1`
+of the `2D` native cosets. Lower-degree AIRs use their smaller FFT grids before resampling.
+Raising a witness point to `M_j / n_j` selects its original-height selector and public row. Both profiles fold
+in commitment order and select public inputs by instance index. Let `L = max_j M_j`,
+and write `Q(X) = Σ_k X^k A_k(X^L)`. Since `deg Q < (D+1)L`, each `A_k` has degree
+at most `D`. The encoder interpolates each of the `D` reconstruction cosets and one
+supplementary coset with a batched length-`L` inverse FFT. Removing the coset shifts
+gives `A_k` at `D+1` distinct nodes. Its leading coefficient is the divided difference
+at those nodes and supplies the residual in the last chunk. The other `D−1` chunks
+carry independent masks. Their barycentric combination gives `Q(z)` and the PCS
+tests coefficient capacity `2L`. The verifier
 samples `z` outside the PCS subgroup and LDE coset and uses the height-`L` subgroup
 generator for the next-row step.
 

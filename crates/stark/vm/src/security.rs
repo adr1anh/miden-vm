@@ -97,7 +97,7 @@ pub fn zk_proof_security_parameters(
     );
     parameters.air_shape.num_deep_terms =
         Some(parameters.air_shape.num_deep_terms?.checked_add(1)?);
-    parameters.source_degree_slack = 1;
+    parameters.has_deep_mask = true;
     Some(parameters)
 }
 
@@ -123,7 +123,7 @@ fn mvm_security_parameters_from_protocol(
             ..AIR_SHAPE
         },
         num_ood_points: NUM_OOD_POINTS,
-        source_degree_slack: 0,
+        has_deep_mask: false,
         num_lookup_boundary_terms: FIXED_LOOKUP_ERROR_TERMS + num_kernel_procedures,
     }
 }
@@ -146,8 +146,10 @@ mod tests {
         let ordinary =
             proof_security_parameters(&pcs, 16, 0, COMMITMENT_ALIGNMENT, HashFunction::Eidos);
         let blinded = zk_proof_security_parameters(&pcs, 17, 0, COMMITMENT_ALIGNMENT).unwrap();
-        assert_eq!(ordinary.source_degree_slack, 0);
-        assert_eq!(blinded.source_degree_slack, 1);
+        assert!(!ordinary.has_deep_mask);
+        assert!(blinded.has_deep_mask);
+        assert!(blinded.proven_security_report().is_none());
+        assert!(blinded.proven_security_level().is_none());
         assert_eq!(blinded.instance_shape.log_max_height, 17);
         assert_eq!(blinded.protocol_params, ordinary.protocol_params);
         assert_eq!(
@@ -155,7 +157,7 @@ mod tests {
             Some(ordinary.air_shape.num_deep_terms.unwrap() + 1)
         );
         assert_eq!(blinded.num_ood_points, 2);
-        let nominal = ProofSecurityParameters { source_degree_slack: 0, ..blinded };
+        let nominal = ProofSecurityParameters { has_deep_mask: false, ..blinded };
         for (rounded, base) in blinded
             .conjectured_security_report()
             .terms()
@@ -171,46 +173,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn proven_source_slack_charges_both_deep_bounds_at_each_list_size() {
-        use p3_security::{Regime, proximity::list_size_ldr_m, report::DEEP_LABEL};
-
-        let pcs = config::pcs_params();
-        let mut parameters =
-            zk_proof_security_parameters(&pcs, 17, 0, COMMITMENT_ALIGNMENT).unwrap();
-        let capacity = (1u64 << parameters.instance_shape.log_max_height) as f64;
-        let combo = f64::from(parameters.air_shape.max_combo.max(parameters.num_ood_points));
-        let chunks = f64::from(parameters.air_shape.num_quotient_chunks);
-        // Force first the quotient-split bound and then the AIR-degree bound to dominate.
-        for degree in [1, parameters.air_shape.num_quotient_chunks + 2] {
-            parameters.air_shape.max_constraint_degree = degree;
-            let report = parameters.proven_security_report();
-            let nominal = ProofSecurityParameters { source_degree_slack: 0, ..parameters }
-                .proven_security_report();
-            let ldr = report.ldr.as_ref().unwrap();
-            let Regime::ListDecoding { m } = ldr.regime else {
-                panic!("expected list decoding");
-            };
-            let list_size = list_size_ldr_m(usize::from(pcs.log_blowup()), m);
-            let k = capacity + f64::from(parameters.source_degree_slack);
-            let degree_bound = (f64::from(degree) * (k + combo - 1.0) + k - 1.0)
-                .max((chunks + 1.0) * k + combo - 1.0);
-            for (regime, list_size) in [(&report.udr, 1.0), (ldr, list_size)] {
-                let deep = regime.terms().iter().find(|term| term.label == DEEP_LABEL).unwrap();
-                assert!(deep.bits.bits() <= 125.0 - (degree_bound * list_size).log2() + 1e-12);
-            }
-            // Hold the capacity fixed: enlarging the source degree affects only the OOD test in
-            // UDR.
-            for (charged, base) in report.udr.terms().iter().zip(nominal.udr.terms()) {
-                if charged.label == DEEP_LABEL {
-                    assert!(charged.bits.bits() < base.bits.bits());
-                } else {
-                    assert_eq!(charged.bits.bits(), base.bits.bits());
-                }
-            }
-        }
-    }
-
     /// The deployed preset has about 57 proven query bits in LDR, versus about 39 in UDR.
     /// Selecting a regime must use the complete bound, including DEEP column batching.
     #[test]
@@ -222,12 +184,14 @@ mod tests {
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
         );
-        let report = parameters.proven_security_report();
+        let report = parameters.proven_security_report().unwrap();
         let ldr = report.ldr.as_ref().unwrap();
         assert!(ldr.security_bits() > report.udr.security_bits());
         assert_eq!(report.security_bits(), ldr.security_bits());
-        assert_eq!(parameters.proven_security_level(), 57);
-        assert!(parameters.proven_security_level() < parameters.conjectured_security_level());
+        assert_eq!(parameters.proven_security_level().unwrap(), 57);
+        assert!(
+            parameters.proven_security_level().unwrap() < parameters.conjectured_security_level()
+        );
 
         // With many queries and no DEEP grinding, the LDR batching loss makes UDR stronger.
         parameters.instance_shape.log_max_height = 29;
@@ -235,11 +199,11 @@ mod tests {
         parameters.protocol_params.query_pow_bits = 31;
         parameters.protocol_params.deep_pow_bits = 0;
         parameters.protocol_params.folding_pow_bits = 0;
-        let report = parameters.proven_security_report();
+        let report = parameters.proven_security_report().unwrap();
         assert!(report.udr.security_bits() > report.ldr.as_ref().unwrap().security_bits());
         assert_eq!(report.security_bits(), report.udr.security_bits());
         assert_eq!(report.udr.binding().label, "batch-combination");
-        assert_eq!(parameters.proven_security_level(), report.security_bits() as u32);
+        assert_eq!(parameters.proven_security_level().unwrap(), report.security_bits() as u32);
     }
 
     /// OOD rejection must fit within the whole-bit sampling support given to Plonky3, and the
@@ -257,7 +221,7 @@ mod tests {
                 hash_fn,
             );
             parameters.air_shape.num_composed_constraints = 1024;
-            let report = parameters.proven_security_report();
+            let report = parameters.proven_security_report().unwrap();
             let composition =
                 report.udr.terms().iter().find(|term| term.label == "air-composition").unwrap();
             assert_eq!(composition.bits.bits(), expected_bits);
@@ -266,7 +230,7 @@ mod tests {
             // after capping in the existing round budget and can lower an exact integer level.
             parameters.num_lookup_boundary_terms = 0;
             parameters.instance_shape.collision_resistance = 20;
-            assert_eq!(parameters.proven_security_level(), 20);
+            assert_eq!(parameters.proven_security_level().unwrap(), 20);
         }
     }
 
@@ -295,12 +259,18 @@ mod tests {
                 .bits()
         };
         let expected_folding = 125.0 - (3.0 * (2048.0 + 1.0_f64)).log2();
-        assert!((ldt_bits(&parameters.proven_security_report()) - expected_folding).abs() < 1e-10);
+        assert!(
+            (ldt_bits(&parameters.proven_security_report().unwrap()) - expected_folding).abs()
+                < 1e-10
+        );
 
         parameters.log_final_degree = 8;
         let alpha = (1.0 + (256.0 + 2.0) / 2048.0_f64) / 2.0;
         let expected_query = 31.0 - 150.0 * alpha.log2();
-        assert!((ldt_bits(&parameters.proven_security_report()) - expected_query).abs() < 1e-10);
+        assert!(
+            (ldt_bits(&parameters.proven_security_report().unwrap()) - expected_query).abs()
+                < 1e-10
+        );
     }
 
     /// Both regimes include the lookup term with the kernel's boundary fractions, and list
@@ -328,7 +298,7 @@ mod tests {
             .unwrap()
             .bits as f64
             / fixed::ONE as f64;
-        let report = parameters.proven_security_report();
+        let report = parameters.proven_security_report().unwrap();
         let ldr = report.ldr.as_ref().unwrap();
         let Regime::ListDecoding { m } = ldr.regime else {
             panic!("the LDR report must name its proximity parameter");
@@ -340,7 +310,7 @@ mod tests {
             assert_eq!(regime.binding().label, LOOKUP_LABEL);
         }
         parameters.num_lookup_boundary_terms = 0;
-        let without_boundary = parameters.proven_security_report();
+        let without_boundary = parameters.proven_security_report().unwrap();
         assert!(without_boundary.udr.security_bits() > report.udr.security_bits());
     }
 
@@ -360,10 +330,10 @@ mod tests {
         parameters.protocol_params.deep_pow_bits = 31;
         parameters.protocol_params.folding_pow_bits = 31;
         let (unscaled, _) = plonky3_proven_report(&parameters);
-        let report = parameters.proven_security_report();
+        let report = parameters.proven_security_report().unwrap();
         assert_eq!(unscaled.security_bits() as u32, 95);
         assert_eq!(unscaled.ldr.as_ref().unwrap().binding().label, LOOKUP_LABEL);
-        assert_eq!(parameters.proven_security_level(), 91);
+        assert_eq!(parameters.proven_security_level().unwrap(), 91);
         assert!(report.security_bits() < unscaled.security_bits());
     }
 
@@ -380,7 +350,7 @@ mod tests {
                 HashFunction::Eidos,
             );
             let (expected, lookup_bits) = plonky3_proven_report(&parameters);
-            let report = parameters.proven_security_report();
+            let report = parameters.proven_security_report().unwrap();
             assert_eq!(report.security_bits(), expected.security_bits());
             let regimes = [(&report.udr, &expected.udr)]
                 .into_iter()
@@ -463,10 +433,10 @@ mod tests {
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
         );
-        let report = parameters.proven_security_report();
+        let report = parameters.proven_security_report().unwrap();
         assert!(report.ldr.is_none());
         assert_eq!(report.security_bits(), report.udr.security_bits());
-        assert!(parameters.proven_security_level() > 0);
+        assert!(parameters.proven_security_level().unwrap() > 0);
     }
 
     /// Power-of-two error coefficients make the root-counting bounds exact without using the

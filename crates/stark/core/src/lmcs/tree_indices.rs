@@ -84,6 +84,22 @@ impl TreeIndices {
         Ok(leaf_indices)
     }
 
+    /// Fold a global query onto a logical coset, then embed that coset in a denser tree.
+    /// In natural order the embedded leaf is `(query mod 2^logical_depth) << log_stride`.
+    pub(crate) fn embedded(&self, logical_depth: u8, log_stride: u8) -> Result<Self, LmcsError> {
+        let mut leaves = self.fold_to_depth(logical_depth)?;
+        let physical_depth =
+            logical_depth.checked_add(log_stride).ok_or(LmcsError::InvalidProof)?;
+        if u32::from(physical_depth) >= usize::BITS {
+            return Err(LmcsError::InvalidProof);
+        }
+        leaves.depth = physical_depth;
+        for index in &mut leaves.indices {
+            *index <<= log_stride;
+        }
+        Ok(leaves)
+    }
+
     /// Re-key leaf-keyed values back to the original query indices.
     ///
     /// Each query index maps to the leaf selected by its low `target_depth` bits;

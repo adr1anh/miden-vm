@@ -87,7 +87,7 @@ where
 // ============================================================================
 
 const SALT: usize = 4;
-type HidingTree<M> = LiftedMerkleTree<Felt, Felt, M, DIGEST, SALT>;
+type HidingTree<M> = LiftedMerkleTree<Felt, Felt, M, DIGEST>;
 type HidingConfig =
     HidingLmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, SmallRng, WIDTH, DIGEST, SALT>;
 

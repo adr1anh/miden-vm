@@ -6,7 +6,7 @@ use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, TwoAdicField};
 use tracing::{debug_span, trace_span};
 
-use super::{cyclic_extend_and_accumulate, upsample_evals};
+use super::{blinded::select_quotient_cosets, cyclic_extend_and_accumulate, upsample_evals};
 use crate::{
     air::LiftedAir,
     domain::{Coset, EvaluationDomain},
@@ -18,6 +18,34 @@ use crate::{
         periodic::PeriodicLde,
     },
 };
+
+/// Natural indices in a quotient evaluation grid. For masked chunks the final column of
+/// each output row is the supplementary coset (index 1 in the doubled grid).
+#[derive(Clone, Copy)]
+pub(crate) enum QuotientCosets {
+    All,
+    ReconstructionAndExtra { chunks: usize },
+}
+
+impl QuotientCosets {
+    fn sample_count(self, full_size: usize) -> usize {
+        match self {
+            Self::All => full_size,
+            Self::ReconstructionAndExtra { chunks } => full_size / (2 * chunks) * (chunks + 1),
+        }
+    }
+
+    fn grid_index(self, sample: usize) -> usize {
+        match self {
+            Self::All => sample,
+            Self::ReconstructionAndExtra { chunks } => {
+                let row = sample / (chunks + 1);
+                let column = sample % (chunks + 1);
+                row * (2 * chunks) + if column == chunks { 1 } else { 2 * column }
+            },
+        }
+    }
+}
 
 /// Main and auxiliary matrices follow commitment order. AIRs, public inputs, and
 /// auxiliary scalar claims follow statement order.
@@ -52,6 +80,7 @@ where
         position: AirPosition,
         witness: &EvaluationDomain<F>,
         public: &EvaluationDomain<F>,
+        cosets: QuotientCosets,
     ) -> Vec<EF> {
         debug_assert_eq!(witness.sampling_factor(), public.sampling_factor());
         let air = &self.airs[position.instance];
@@ -61,9 +90,10 @@ where
             .preprocessed
             .zip(position.preprocessed)
             .map(|(committed, index)| committed.evals_on_quotient_domain(index, public));
-        let mut evals = EF::zero_vec(witness.size());
+        let mut evals = EF::zero_vec(cosets.sample_count(witness.size()));
         evaluate_constraints_into(
             &mut evals,
+            |sample| cosets.grid_index(sample),
             air,
             &main,
             preprocessed.as_ref(),
@@ -88,6 +118,7 @@ where
         dft: &impl TwoAdicSubgroupDft<F>,
         beta: EF,
         batch_grid: &EvaluationDomain<F>,
+        cosets: QuotientCosets,
         positions: impl Iterator<Item = AirPosition>,
         sampling_domains: impl Fn(AirPosition) -> (EvaluationDomain<F>, EvaluationDomain<F>),
     ) -> Vec<EF> {
@@ -97,24 +128,30 @@ where
             let (witness, public) = sampling_domains(position);
             let added_bits = batch_grid.log_sampling_factor() - witness.log_sampling_factor();
             let target_height = witness.size() << added_bits;
+            // Lower-degree AIRs need fewer constraints even on their full native FFT grid.
+            // Interpolate those grids before selecting the batch cosets.
+            let native_cosets = if added_bits == 0 { cosets } else { QuotientCosets::All };
             let mut evals = debug_span!(target: "miden::vm::prove", "eval_instance",
                 instance = position.instance, native_height = witness.size(), target_height,
                 native_sampling_factor = witness.sampling_factor(),
                 target_sampling_factor = batch_grid.sampling_factor(),
             )
-            .in_scope(|| self.native_evals(position, &witness, &public));
+            .in_scope(|| self.native_evals(position, &witness, &public, native_cosets));
             if added_bits > 0 {
                 evals = debug_span!(target: "miden::vm::prove", "upsample_quotient",
                     instance = position.instance, from = witness.size(), to = target_height,
                 )
                 .in_scope(|| upsample_evals(dft, evals, usize::from(added_bits)));
+                if let QuotientCosets::ReconstructionAndExtra { chunks } = cosets {
+                    evals = select_quotient_cosets(evals, chunks).values;
+                }
             }
             debug_span!(target: "miden::vm::prove", "cyclic_extend_and_accumulate",
                 acc_len = accumulator.len(), target = target_height,
             )
             .in_scope(|| cyclic_extend_and_accumulate(&mut accumulator, evals, beta));
         }
-        debug_assert_eq!(accumulator.len(), batch_grid.size());
+        debug_assert_eq!(accumulator.len(), cosets.sample_count(batch_grid.size()));
         accumulator
     }
 }

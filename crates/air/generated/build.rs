@@ -21,7 +21,13 @@ fn main() {
     let captured: Vec<_> = AIRS
         .iter()
         .copied()
-        .map(|air| (air, CapturedAir::new(&air).expect("capture VM AIR")))
+        .map(|air| {
+            let captured = CapturedAir::new(&air).expect("capture VM AIR");
+            captured.validate_blinded_degree_envelope().unwrap_or_else(|err| {
+                panic!("{} AIR exceeds the blinded quotient degree envelope: {err}", air.name())
+            });
+            (air, captured)
+        })
         .collect();
     let labels: Vec<_> =
         captured.iter().map(|(air, _)| format!("MidenAir::{}", air.name())).collect();

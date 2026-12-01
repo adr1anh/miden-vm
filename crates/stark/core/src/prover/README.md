@@ -37,8 +37,8 @@ A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
 and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and
 `observe(challenger, ...)` (defaults: zero `aux_inputs` budget, no cross-AIR assertions,
 and framed observation of the total public-input count, flattened `air_inputs`, `max_aux_inputs()`,
-`aux_inputs.len()`, then `aux_inputs`; the protocol observes instance count and
-`log_heights` after that hook). Each AIR builds its auxiliary trace via
+`aux_inputs.len()`, then `aux_inputs`; the protocol then observes the shape length, original log heights
+and, in ZK mode, the physical lift exponents). Each AIR builds its auxiliary trace via
 `LiftedAir::build_aux_trace_with_preprocessed`. The default delegates to
 `build_aux_trace` for AIRs that do not use the cached preprocessed trace.
 
@@ -58,11 +58,9 @@ Both methods create the transcript channel from the supplied challenger.
 The caller must bind protocol parameters and AIR configurations into the
 challenger before calling `prove`. Bind the AIRs in instance order. The prover
 and verifier derive [commitment order](../../README.md#air-ordering) from the
-AIRs, original heights, and protocol parameters.
-The prover binds the blinding parameters and mask layout for a blinded proof, then
-observes the setup root when present. `Statement::observe` absorbs the statement
-inputs, followed by the protocol's instance count and original log trace heights in
-instance order.
+AIRs and proof shape. Both modes observe the public setup root and statement inputs, then
+the length and contents of the shape. ZK appends each AIR's physical lift exponent to
+the original log heights in instance order. The prover chooses its mask budget privately.
 
 ## Protocol flow
 
@@ -76,8 +74,12 @@ instance order.
    commitment position, public inputs by AIR instance index, and setup columns by their public setup
    position. Upsample each quotient as needed and fold with `beta`.
 5. Encode the aggregate quotient and send its commitment. The ordinary encoder reshapes the
-   evaluations by coset and uses a fused transform. The blinded encoder takes a full coset inverse
-   transform before encoding its chunks.
+   evaluations by coset and uses a fused transform. The blinded encoder interpolates on each of
+   the `D` reconstruction cosets and one supplementary coset. The extra sample in each coefficient
+   row determines the high quotient term absorbed by the final chunk. To evaluate the masked
+   witness, quotient chunks, and DEEP mask on the PCS domain, the prover splits its `B·K` points
+   into `B` cosets of size `K`, the polynomial capacity. Each forward FFT works on `K` rows and
+   produces one contiguous block of the commitment's bit-reversed evaluations.
 6. Sample a nonzero OOD point `z` outside the PCS trace subgroup and LDE coset. Derive `z_next` by
    multiplying by the generator of the batch's AIR trace subgroup. Open the source matrices from the
    optional setup, main, auxiliary, and quotient commitments at both points.

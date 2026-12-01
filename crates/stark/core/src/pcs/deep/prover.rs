@@ -11,7 +11,10 @@ use tracing::trace_span;
 use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
-    pcs::deep::{DeepParams, interpolate::PointQuotients},
+    pcs::deep::{
+        DeepParams,
+        interpolate::{PointQuotients, RowPrefix},
+    },
     transcript::ProverChannel,
     util::align::aligned_widths,
 };
@@ -60,6 +63,7 @@ impl<EF> DeepPoly<EF> {
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
         has_deep_mask: bool,
+        setup_stride: u8,
         channel: &mut Ch,
     ) -> Self
     where
@@ -73,9 +77,8 @@ impl<EF> DeepPoly<EF> {
             trace_trees.split_last().expect("at least one trace tree required");
         let lde_height = domain.lde_height();
         assert!(
-            trace_trees
-                .iter()
-                .all(|tree| tree.height().is_power_of_two() && tree.height() <= lde_height),
+            trace_trees.iter().enumerate().all(|(i, tree)| tree.height().is_power_of_two()
+                && (tree.height() >> if i == 0 { setup_stride } else { 0 }) <= lde_height),
             "tree heights must be powers of two ≤ the max LDE height"
         );
         let alignment = trace_trees[0].alignment();
@@ -94,11 +97,29 @@ impl<EF> DeepPoly<EF> {
         } else {
             (last_tree.leaves(), None)
         };
-        let sources: Vec<&M> = earlier_trees
+        // Bit reversal puts every even natural row of a double-density setup in its first half.
+        // DEEP sees precisely the same ordinary evaluation grid as the quotient evaluator.
+        let source_views: Vec<_> = earlier_trees
             .iter()
-            .flat_map(|tree| tree.leaves())
-            .chain(last_sources)
+            .enumerate()
+            .flat_map(|(i, tree)| {
+                tree.leaves().iter().map(move |matrix| {
+                    let stride = if i == 0 { setup_stride } else { 0 };
+                    RowPrefix {
+                        inner: matrix,
+                        height: matrix.height() >> stride,
+                    }
+                })
+            })
+            .chain(
+                last_sources
+                    .iter()
+                    .map(|matrix| RowPrefix { inner: matrix, height: matrix.height() }),
+            )
             .collect();
+        let sources: Vec<_> = source_views.iter().collect();
+        let mask_view =
+            mask_matrix.map(|matrix| RowPrefix { inner: matrix, height: matrix.height() });
         assert!(
             sources.iter().any(|matrix| matrix.height() == lde_height),
             "at least one source must fill the max LDE height"
@@ -115,7 +136,7 @@ impl<EF> DeepPoly<EF> {
         Self::from_evals(
             params,
             &sources,
-            mask_matrix,
+            mask_view.as_ref(),
             alignment,
             batched_evals,
             &quotient,

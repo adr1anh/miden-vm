@@ -21,10 +21,9 @@
 //!    order. Both sides derive main and auxiliary commitment order from the AIRs, original trace
 //!    heights, and protocol parameters.
 //!
-//! The blinded profile first binds its mask budget and the DEEP mask's commitment coordinates.
-//! Both profiles then bind the optional setup root, absorb public inputs via
-//! [`Statement::observe`], and observe the instance count and original log trace heights in
-//! instance order.
+//! Both profiles bind the optional setup root, absorb public inputs via [`Statement::observe`],
+//! then observe the length and contents of the public shape. It contains the original log trace
+//! heights in instance order, followed in ZK mode by the physical lift exponents.
 //!
 //! ## Recommended pattern
 //!
@@ -77,7 +76,7 @@ use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 pub use quotient::blinded::BlindedQuotientError;
-use quotient::evaluation::QuotientEvaluator;
+use quotient::evaluation::{QuotientCosets, QuotientEvaluator};
 use thiserror::Error;
 use tracing::{instrument, trace_span};
 
@@ -139,7 +138,12 @@ where
         prover_statement: ProverStatement<F, EF, MA>,
         preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
     ) -> Result<Self, PreprocessedValidationError> {
-        Self::with_setup_blowup(config, prover_statement, preprocessed, config.pcs().log_blowup())
+        Self::with_setup_blowup(
+            config,
+            prover_statement,
+            preprocessed,
+            config.pcs().log_blowup() + u8::from(config.shared_preprocessed()),
+        )
     }
 
     fn with_setup_blowup(
@@ -288,7 +292,7 @@ where
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
     let ProverInstance { config, statement, traces, preprocessed } = instance;
-    let order = &geometry.original_order;
+    let order = &geometry.order;
     geometry.observe_statement(
         &mut challenger,
         &statement,
@@ -298,7 +302,7 @@ where
 
     let main_traces = geometry.commitment_order().iter().map(|&instance| {
         let trace = &traces[usize::from(instance)];
-        if geometry.blinding().is_some() {
+        if geometry.is_zk() {
             return trace.clone();
         }
         // Reserve LDE capacity while retaining the original rows for auxiliary construction.
@@ -358,6 +362,13 @@ where
         config.dft(),
         beta,
         &geometry.aggregate_grid(),
+        if geometry.is_zk() {
+            QuotientCosets::ReconstructionAndExtra {
+                chunks: geometry.reconstruction.quotient_degree(),
+            }
+        } else {
+            QuotientCosets::All
+        },
         geometry.positions(),
         |position| geometry.quotient_sampling_domains(position.instance),
     );
@@ -378,14 +389,15 @@ where
             &geometry.pcs_max,
             points,
             &trees,
-            geometry.blinding().is_some(),
+            geometry.is_zk(),
+            u8::from(preprocessed.is_some() && config.shared_preprocessed() && !geometry.is_zk()),
             &mut channel,
         )
     });
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        log_trace_heights: order.log_heights().to_vec(),
+        trace_shape: order.shape().to_vec(),
         transcript,
     };
     Ok((StarkOutput { digest, proof }, statement))

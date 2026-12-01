@@ -114,10 +114,9 @@ where
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
-    VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
-        .verify(&proof, challenger)?;
-
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
+    let verified = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
+        .verify_with_capacity(&proof, challenger)?;
+    let log_max_height = u32::from(verified.log_max_capacity);
     Ok((log_max_height, config.lmcs().alignment()))
 }
 

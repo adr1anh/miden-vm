@@ -49,8 +49,8 @@ pub struct ProofSecurityParameters {
     pub air_shape: AirShape,
     /// Number of out-of-domain points opened per committed column.
     pub num_ood_points: u32,
-    /// Extra source degrees admitted by the DEEP reduction above FRI's degree bound.
-    pub source_degree_slack: u8,
+    /// Whether the DEEP composition includes an independently committed polynomial mask.
+    pub has_deep_mask: bool,
     /// Number of lookup fractions contributed by the proof's boundary messages.
     pub num_lookup_boundary_terms: u32,
 }
@@ -179,15 +179,14 @@ impl ProofSecurityParameters {
             self.instance_shape.log_max_height,
         );
         let report = apply_lookup_correction(report, correction);
-        if self.source_degree_slack == 0 {
+        if !self.has_deep_mask {
             return report;
         }
-        // At capacity K >= 2, replacing K by K + s in either OOD degree bound
-        // multiplies the root count by at most 1 + s. FRI still tests capacity K.
-        let allowance = fixed::ceil_log2(1 + u64::from(self.source_degree_slack));
+        // With a mask at capacity K, the divided difference can admit source degree K.
+        // Increasing the source bound by one can at most double the OOD root count.
         SecurityReport::new((*report.terms()).map(|term| {
             if term.label == OUT_OF_DOMAIN_LABEL {
-                SecurityTerm::new(term.label, term.bits.saturating_sub(allowance))
+                SecurityTerm::new(term.label, term.bits.saturating_sub(fixed::ONE))
             } else {
                 term
             }
@@ -209,12 +208,19 @@ impl ProofSecurityParameters {
     /// The Eidos sampling support is rounded down to 125 bits, which also covers rejecting
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
-    pub fn proven_security_report(&self) -> ProvenSecurityReport {
+    ///
+    /// Returns `None` for masked DEEP. Its extra source degree is accounted for in the
+    /// conjectured OOD estimate. Extending the proximity and list-decoding reduction to the
+    /// independently committed mask is an open obligation.
+    pub fn proven_security_report(&self) -> Option<ProvenSecurityReport> {
         use p3_security::{
             proximity::{list_size_ldr_m, list_size_udr},
             stark::proven_security_report,
         };
 
+        if self.has_deep_mask {
+            return None;
+        }
         let ProvenInputs { fri, air, shape, grinding, lookup_bits } = self.proven_inputs();
         let lookup = |list_size: f64| {
             // `from_prob(L)` carries `-log2(L)` bits, so this subtracts the list-size loss.
@@ -225,40 +231,23 @@ impl ProofSecurityParameters {
             )]
         };
 
-        // Plonky3's DEEP root counts have slopes d + 1 and c + 1 in the
-        // source capacity K, and slopes d and 1 in max_combo, for AIR degree
-        // d >= 1 and chunk count c >= 1. Adding (c + 1)s to max_combo covers
-        // capacity K + s in both bounds. Keep the actual opening count for FRI.
-        let deep_air = StarkAirParams {
-            max_combo: air.max_combo.saturating_add(
-                air.num_quotient_chunks
-                    .saturating_add(1)
-                    .saturating_mul(usize::from(self.source_degree_slack)),
-            ),
-            ..air
-        };
-        let unique = FriCandidate {
-            fri,
-            udr: p3_security::fri::proven_error_udr(&fri, &air, &shape),
-            ldr: None,
-        };
+        let unique = FriCandidate { fri, ldr: None };
         let udr =
-            proven_security_report(&unique, &deep_air, &shape, &lookup(list_size_udr()), &grinding)
-                .udr;
+            proven_security_report(&unique, &air, &shape, &lookup(list_size_udr()), &grinding).udr;
         let ldr = p3_security::fri::ldr_candidates(&fri, &air, &shape)
             .into_iter()
             .filter_map(|candidate| {
                 let list_size = list_size_ldr_m(fri.log_blowup, candidate.0);
-                let ldt = FriCandidate { ldr: Some(candidate), ..unique };
-                proven_security_report(&ldt, &deep_air, &shape, &lookup(list_size), &grinding).ldr
+                let ldt = FriCandidate { fri, ldr: Some(candidate) };
+                proven_security_report(&ldt, &air, &shape, &lookup(list_size), &grinding).ldr
             })
             .max_by(|a, b| a.security_bits().total_cmp(&b.security_bits()));
-        ProvenSecurityReport { udr, ldr }
+        Some(ProvenSecurityReport { udr, ldr })
     }
 
-    /// Returns the stronger proven security bound, in whole bits rounded down.
-    pub fn proven_security_level(&self) -> u32 {
-        self.proven_security_report().security_bits() as u32
+    /// Returns the stronger proven bound in whole bits when the DEEP reduction covers this mode.
+    pub fn proven_security_level(&self) -> Option<u32> {
+        self.proven_security_report().map(|report| report.security_bits() as u32)
     }
 
     /// Plonky3 inputs shared by both proven regimes.
@@ -335,7 +324,6 @@ struct ProvenInputs {
 #[derive(Clone, Copy)]
 struct FriCandidate {
     fri: FriRegime,
-    udr: ErrorBits,
     ldr: Option<(usize, ErrorBits)>,
 }
 
@@ -346,10 +334,10 @@ impl LowDegreeTest for FriCandidate {
 
     fn proven_error_udr(
         &self,
-        _air: &StarkAirParams,
-        _shape: &p3_security::InstanceShape,
+        air: &StarkAirParams,
+        shape: &p3_security::InstanceShape,
     ) -> ErrorBits {
-        self.udr
+        p3_security::fri::proven_error_udr(&self.fri, air, shape)
     }
 
     fn best_ldr(

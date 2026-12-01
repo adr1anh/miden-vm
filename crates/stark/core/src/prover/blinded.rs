@@ -46,9 +46,11 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
-    /// Prepare a prover for a blinded protocol profile. The verifier must use the same
-    /// parameters and corresponding public setup. The AIR determines which auxiliary scalar
-    /// messages are public and which repeated witnesses satisfy its original relation.
+    /// Prepare a ZK prover with the given private mask budget. The resulting proof
+    /// declares its physical lifts. Any AIR requiring repetition must opt into block extraction.
+    /// The caller supplies a hiding LMCS for private commitments and sizes the masks for the
+    /// source queries and OOD rotations opened by its PCS. Each AIR must satisfy the degree
+    /// envelope in the blinding planner, including when its physical lift is one.
     pub fn new_blinded(
         config: &'a SC,
         prover_statement: ProverStatement<F, EF, MA>,

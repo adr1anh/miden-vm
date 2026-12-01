@@ -113,8 +113,21 @@ where
 {
     type F = PF::Value;
     type Commitment = Hash<PF::Value, PD::Value, DIGEST>;
-    type Tree<M: Matrix<PF::Value>> = LiftedMerkleTree<PF::Value, PD::Value, M, DIGEST, SALT>;
-    type BatchProof = BatchProof<PF::Value, Self::Commitment, SALT>;
+    type Tree<M: Matrix<PF::Value>> = LiftedMerkleTree<PF::Value, PD::Value, M, DIGEST>;
+    type BatchProof = BatchProof<PF::Value, Self::Commitment>;
+
+    type Public = LmcsConfig<PF, PD, H, C, WIDTH, DIGEST>;
+
+    fn public(&self) -> Self::Public {
+        LmcsConfig::new(self.inner.sponge.clone(), self.inner.compress.clone())
+    }
+
+    fn build_public_tree<M: BitReversibleMatrix<Self::F>>(
+        &self,
+        leaves: Vec<M>,
+    ) -> Self::Tree<M::BitRev> {
+        self.public().build_aligned_tree(leaves)
+    }
 
     /// Build a tree with per-leaf salt sampled from the RNG.
     ///

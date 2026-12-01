@@ -32,7 +32,7 @@ use crate::{
 
 /// A committed group to open: its root, per-matrix (unpadded) widths, and tree depth.
 ///
-/// `log_height` is `log₂` of the committed tree's leaf count. It is `≤
+/// `log_height` is `log₂` of the logical evaluation height. It is `≤
 /// domain.log_lde_height()`: a tree committed below the query domain (e.g. a
 /// setup-fixed preprocessed tree) is virtually lifted with
 /// [`Lmcs::open_lifted_batch`](crate::lmcs::Lmcs::open_lifted_batch).
@@ -42,6 +42,8 @@ pub(crate) struct CommitmentGroup<C> {
     pub root: C,
     pub widths: Vec<usize>,
     pub log_height: u8,
+    /// Public setup leaf spacing on the physical tree. Private groups use their full grid.
+    pub public_stride: Option<u8>,
 }
 
 /// Complete authenticated widths and the logical widths of the matrices with OOD claims.
@@ -50,6 +52,7 @@ pub(super) struct AlignedCommitment<'a, C> {
     pub(super) widths: Vec<usize>,
     pub(super) source_widths: &'a [usize],
     pub(super) log_height: u8,
+    pub(super) public_stride: Option<u8>,
 }
 
 impl<C> AlignedCommitment<'_, C> {
@@ -91,6 +94,7 @@ pub(super) fn aligned_commitments<C>(
                 widths: aligned_widths(group.widths.clone(), alignment),
                 source_widths,
                 log_height: group.log_height,
+                public_stride: group.public_stride,
             })
         })
         .collect()

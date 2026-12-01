@@ -12,7 +12,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
     BlindingParams,
-    air::{LiftedAir, MultiAir},
+    air::{BaseAir, LiftedAir, MultiAir},
     blinding::BlindingSizing,
     log_quotient_degree,
     pcs::PcsParams,
@@ -237,6 +237,7 @@ fn height_cap(
 struct BlindedHeights<const N: usize> {
     sizing: BlindingSizing,
     log_degrees: [u8; N],
+    minimum_original_heights: [usize; N],
 }
 
 impl<const N: usize> BlindedHeights<N> {
@@ -249,10 +250,18 @@ impl<const N: usize> BlindedHeights<N> {
         let airs: &[_; N] = multi_air.airs().try_into().ok()?;
         let sizing = BlindingSizing::new::<F>(blinding, params).ok()?;
         let mut log_degrees = [0; N];
-        for (degree, air) in log_degrees.iter_mut().zip(airs) {
-            *degree = sizing.log_quotient_degree::<F, EF, _>(air).ok()?;
+        let mut minimum_original_heights = [0; N];
+        for (i, air) in airs.iter().enumerate() {
+            log_degrees[i] = sizing.log_quotient_degree::<F, EF, _>(air).ok()?;
+            if !air.supports_physical_lift() {
+                minimum_original_heights[i] = sizing.minimum_unlifted_height(log_degrees[i])?;
+            }
         }
-        Some(Self { sizing, log_degrees })
+        Some(Self {
+            sizing,
+            log_degrees,
+            minimum_original_heights,
+        })
     }
 
     fn capacities(&self, heights: &[usize; N]) -> Option<[usize; N]> {
@@ -295,10 +304,15 @@ pub struct ProverMemoryModel<const N: usize> {
 }
 
 impl<const N: usize> ProverMemoryModel<N> {
-    /// Derives costs from AIR metadata and PCS parameters without constructing traces.
+    /// Derives costs from AIR metadata. Set `shared_setup` for the doubled public setup tree
+    /// when the supplied heights are ordinary trace heights.
     ///
     /// Returns `None` on arithmetic overflow or if the relation does not contain exactly `N` AIRs.
-    pub fn from_multi_air<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<Self>
+    pub fn from_multi_air<F, EF, MA>(
+        multi_air: &MA,
+        params: &PcsParams,
+        shared_setup: bool,
+    ) -> Option<Self>
     where
         F: Field,
         EF: ExtensionField<F>,
@@ -308,11 +322,23 @@ impl<const N: usize> ProverMemoryModel<N> {
         if airs.len() != N {
             return None;
         }
-        let (proof_bytes_per_max_row, setup_bytes_per_preprocessed_row) =
+        let (proof_bytes_per_max_row, mut setup_bytes_per_preprocessed_row) =
             shared_memory_costs::<F, EF, _>(multi_air, params)?;
+        if shared_setup {
+            setup_bytes_per_preprocessed_row = setup_bytes_per_preprocessed_row.checked_mul(2)?;
+        }
         let mut costs = [AirMemoryCost::default(); N];
         for (cost, air) in costs.iter_mut().zip(airs) {
             *cost = air_memory_cost::<F, EF, _>(air, params)?;
+            if shared_setup && cost.has_preprocessed {
+                let lde_bytes_per_column = u64::try_from(size_of::<F>())
+                    .ok()?
+                    .checked_mul(1u64.checked_shl(u32::from(params.log_blowup()))?)?;
+                let extra = u64::try_from(air.preprocessed_width())
+                    .ok()?
+                    .checked_mul(lde_bytes_per_column)?;
+                cost.trace_bytes_per_row = cost.trace_bytes_per_row.checked_add(extra)?;
+            }
         }
         Some(Self {
             blinded_heights: None,
@@ -339,7 +365,8 @@ impl<const N: usize> ProverMemoryModel<N> {
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
     {
-        let mut model = Self::from_multi_air::<F, EF, _>(multi_air, params)?;
+        // The input heights to this model are already doubled coefficient capacities.
+        let mut model = Self::from_multi_air::<F, EF, _>(multi_air, params, false)?;
         let heights = BlindedHeights::new::<F, EF, _>(multi_air, params, blinding)?;
         let log_degree = heights.log_degrees.iter().copied().max().unwrap_or(0);
         let degree = 1u64.checked_shl(u32::from(log_degree))?;
@@ -348,8 +375,18 @@ impl<const N: usize> ProverMemoryModel<N> {
         let extension_bytes = field_bytes.checked_mul(u64::try_from(EF::DIMENSION).ok()?)?;
         let salt_bytes = field_bytes.checked_mul(u64::try_from(salt_elements).ok()?)?;
 
-        // Two full 2DL interpolation buffers. Each coefficient occupies one extension element.
-        let interpolation = extension_bytes.checked_mul(2)?.checked_mul(degree)?;
+        // The compact transform writes into the LDE and runs one size-capacity FFT per
+        // active coset worker. Charge private trace and quotient scratch conservatively.
+        let workers = blowup.min(crate::prover::commit::MAX_COSET_SCRATCHES as u64);
+        for (cost, air) in model.costs.iter_mut().zip(multi_air.airs()) {
+            let main = u64::try_from(air.width()).ok()?.checked_mul(field_bytes)?;
+            let aux = u64::try_from(air.aux_width()).ok()?.checked_mul(extension_bytes)?;
+            cost.trace_bytes_per_row =
+                cost.trace_bytes_per_row.checked_add(workers.checked_mul(main.max(aux))?)?;
+        }
+        // At capacity 2L, budget 4DL extension elements for the (D+1)L coset residues,
+        // 2DL chunk coefficients and up to (D-1)L independent masks.
+        let interpolation = extension_bytes.checked_mul(2 + workers)?.checked_mul(degree)?;
         // The R and composition LDEs, three private trees' salts, and the geometric sum of FRI
         // salts (at most one full tree) are sized at the maximum capacity.
         let deep_and_salts = extension_bytes
@@ -360,11 +397,6 @@ impl<const N: usize> ProverMemoryModel<N> {
             .proof_bytes_per_max_row
             .checked_add(interpolation)?
             .checked_add(deep_and_salts)?;
-        // The public setup is also committed by the hiding LMCS. Its salts are deterministic,
-        // but occupy storage in the retained tree at the preprocessing height.
-        model.setup_bytes_per_preprocessed_row = model
-            .setup_bytes_per_preprocessed_row
-            .checked_add(salt_bytes.checked_mul(blowup)?)?;
         model.blinded_heights = Some(heights);
         Some(model)
     }
@@ -421,6 +453,16 @@ impl<const N: usize> ProvingBudget<N> {
 
     pub const fn limit_bytes(&self) -> u64 {
         self.limit_bytes
+    }
+
+    /// Padding floors for constructing the original trace. Zero leaves its AIR's minimum in force.
+    /// AIRs requiring an original-height witness must accommodate the masks before trace
+    /// construction.
+    pub fn minimum_original_heights(&self) -> [usize; N] {
+        self.model
+            .blinded_heights
+            .as_ref()
+            .map_or([0; N], |h| h.minimum_original_heights)
     }
 
     pub fn prover_peak_bytes(&self, heights: &[usize; N]) -> Option<u64> {
@@ -547,7 +589,7 @@ mod tests {
     fn estimate(multi_air: &TestMultiAir, heights: [usize; 2], params: &PcsParams) -> Option<u64> {
         let direct = prover_peak_bytes::<Felt, QuadFelt, _>(multi_air, &heights, params);
         let supplied =
-            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(multi_air, params)
+            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(multi_air, params, false)
                 .and_then(|model| model.prover_peak_bytes(&heights));
         assert_eq!(supplied, direct);
         direct
@@ -575,6 +617,7 @@ mod tests {
             ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(
                 &multi_air,
                 &overflowing_params,
+                false,
             )
             .is_none()
         );
@@ -660,9 +703,10 @@ mod tests {
         }
         for budget in [0, 1, 1 << 20, u64::MAX] {
             let cap = max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, &params);
-            let model =
-                ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
-                    .unwrap();
+            let model = ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(
+                &multi_air, &params, false,
+            )
+            .unwrap();
             assert_eq!(model.max_any_height_for_budget(budget), cap);
             let fits = |height| {
                 [[height, 0], [0, height]].into_iter().any(|heights| {
@@ -679,9 +723,11 @@ mod tests {
                 cap
             );
             assert_eq!(
-                ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
-                    .unwrap()
-                    .max_any_height_for_budget(budget),
+                ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(
+                    &multi_air, &params, false
+                )
+                .unwrap()
+                .max_any_height_for_budget(budget),
                 cap
             );
             multi_air.airs.reverse();
@@ -737,7 +783,8 @@ mod tests {
         assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&empty, &[], &params), Some(0));
         assert_eq!(max_any_height_for_budget::<Felt, QuadFelt, _>(&empty, 0, &params), 0);
         let empty =
-            ProverMemoryModel::<0>::from_multi_air::<Felt, QuadFelt, _>(&empty, &params).unwrap();
+            ProverMemoryModel::<0>::from_multi_air::<Felt, QuadFelt, _>(&empty, &params, false)
+                .unwrap();
         assert_eq!(empty.prover_peak_bytes(&[]), Some(0));
         assert_eq!(empty.max_any_height_for_budget(0), 0);
         let zero = model([0], 0);

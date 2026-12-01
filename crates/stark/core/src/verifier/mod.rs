@@ -13,10 +13,8 @@
 //! prover module-level docs for the full binding contract and recommended
 //! pattern.
 //!
-//! The proof's per-AIR log trace heights are carried on [`StarkProofData`] (in
-//! instance order); [`VerifierInstance::verify`](crate::VerifierInstance::verify)
-//! observes the derived instance count and those heights at the protocol layer.
-//! Callers must not pre-observe them.
+//! [`VerifierInstance::verify`](crate::VerifierInstance::verify) binds the length and
+//! contents of [`StarkProofData::trace_shape`] after observing the statement inputs.
 //!
 //! # Trace heights
 //!
@@ -25,7 +23,7 @@
 //! [`LiftedAir::log_preprocessed_height`].
 //!
 //! Applications that additionally require a specific trace size must check
-//! [`StarkProofData::log_trace_heights`] against that requirement alongside successful
+//! [`StarkProofData::trace_shape`] against that requirement alongside successful
 //! verification.
 //!
 //! # Transcript boundaries (strict consumption)
@@ -57,7 +55,7 @@ use thiserror::Error;
 use crate::{
     StarkConfig,
     air::{BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, RowWindow, Statement},
-    blinding::{BlindingParams, BlindingPlanError},
+    blinding::BlindingPlanError,
     domain::{Coset, DomainError},
     lmcs::Lmcs,
     order::{ShapeError, TraceOrder},
@@ -90,7 +88,7 @@ where
     config: &'a SC,
     statement: &'a Statement<F, EF, MA>,
     preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
-    blinding: Option<BlindingParams>,
+    zk: bool,
 }
 
 /// Transcript digest and PCS coefficient capacity authenticated by STARK verification.
@@ -127,42 +125,34 @@ where
             config,
             statement,
             preprocessed_commitment,
-            blinding: None,
+            zk: false,
         })
     }
 
-    /// Expect blinded main, auxiliary and quotient polynomials. The caller
-    /// supplies the mask budget and the root of the doubled public setup.
-    pub fn new_blinded(
-        config: &'a SC,
-        statement: &'a Statement<F, EF, MA>,
-        preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
-        params: BlindingParams,
-    ) -> Result<Self, PreprocessedValidationError> {
-        let mut instance = Self::new(config, statement, preprocessed_commitment)?;
-        instance.blinding = Some(params);
-        Ok(instance)
+    /// Select the opening layout declared by the enclosing proof. ZK proofs carry a
+    /// physical-lift exponent for each AIR and open a DEEP mask at the PCS queries.
+    pub fn with_zk(mut self, zk: bool) -> Self {
+        self.zk = zk;
+        self
     }
 
-    /// Derive domains and both permutations from validated proof-carried original heights.
-    pub(crate) fn geometry(
-        &self,
-        log_heights: Vec<u8>,
-    ) -> Result<ProtocolGeometry<F>, VerifierError> {
+    pub(crate) fn geometry(&self, shape: &[u8]) -> Result<ProtocolGeometry<F>, VerifierError> {
         let airs = self.statement.airs();
-        let original_order = TraceOrder::from_log_heights::<F, EF, _>(airs, log_heights)?;
-        match self.blinding {
-            Some(params) => {
-                ProtocolGeometry::blinded::<EF, _>(airs, original_order, self.config.pcs(), params)
-                    .map_err(|error| match error {
-                        BlindingPlanError::Shape(shape) => VerifierError::Shape(shape),
-                        BlindingPlanError::Domain(domain) => VerifierError::Domain(domain),
-                        other => VerifierError::Blinding(other),
-                    })
-            },
-            None => {
-                Ok(ProtocolGeometry::ordinary::<EF, _>(airs, original_order, self.config.pcs())?)
-            },
+        let expected = airs.len() * (1 + usize::from(self.zk));
+        if shape.len() != expected {
+            return Err(ShapeError::InvalidShapeLength { expected, actual: shape.len() }.into());
+        }
+        let (heights, log_lifts) = shape.split_at(airs.len());
+        let order = TraceOrder::from_log_heights::<F, EF, _>(airs, heights.to_vec())?;
+        if self.zk {
+            ProtocolGeometry::from_log_lifts::<EF, _>(airs, order, self.config.pcs(), log_lifts)
+                .map_err(|error| match error {
+                    BlindingPlanError::Shape(shape) => VerifierError::Shape(shape),
+                    BlindingPlanError::Domain(domain) => VerifierError::Domain(domain),
+                    other => VerifierError::Blinding(other),
+                })
+        } else {
+            Ok(ProtocolGeometry::ordinary::<EF, _>(airs, order, self.config.pcs())?)
         }
     }
 
@@ -211,10 +201,9 @@ where
             // tallest preprocessed trace. Original trace heights increase in setup order.
             let mut preprocessed_widths = Vec::new();
             let mut tallest = None;
-            for position in geometry.original_order.positions().filter(|p| p.preprocessed.is_some())
-            {
-                preprocessed_widths.push(airs[position.instance].preprocessed_width());
-                tallest = Some(geometry.original_order.log_heights()[position.instance]);
+            for instance in geometry.order.setup_instances() {
+                preprocessed_widths.push(airs[instance].preprocessed_width());
+                tallest = Some(geometry.order.log_heights()[instance]);
             }
             let preprocessed_log_height = tallest
                 .expect("preprocessed group is non-empty when a commitment is present")
@@ -223,6 +212,9 @@ where
                 root: commitment.clone(),
                 widths: preprocessed_widths,
                 log_height: preprocessed_log_height,
+                public_stride: Some(u8::from(
+                    self.config.shared_preprocessed() && !geometry.is_zk(),
+                )),
             });
         }
         let [main_commit, aux_commit, quotient_commit] = roots;
@@ -234,23 +226,26 @@ where
             })
             .unzip();
         let mut quotient_widths = vec![geometry.reconstruction.quotient_degree() * EF::DIMENSION];
-        if geometry.blinding().is_some() {
+        if geometry.is_zk() {
             quotient_widths.push(EF::DIMENSION);
         }
         commitments.push(CommitmentGroup {
             root: main_commit,
             widths: main_widths,
             log_height: full_log_height,
+            public_stride: None,
         });
         commitments.push(CommitmentGroup {
             root: aux_commit,
             widths: aux_widths,
             log_height: full_log_height,
+            public_stride: None,
         });
         commitments.push(CommitmentGroup {
             root: quotient_commit,
             widths: quotient_widths,
             log_height: full_log_height,
+            public_stride: None,
         });
         commitments
     }
@@ -319,7 +314,7 @@ pub enum VerifierError {
 ///
 /// Verification checks [`Statement::eval_external`] with auxiliary scalars in instance order,
 /// then checks the reconstructed quotient times `z^L - 1` against the folded constraints.
-/// Applications that require particular heights can check [`StarkProofData::log_trace_heights`]
+/// Applications that require particular heights can check [`StarkProofData::trace_shape`]
 /// directly alongside successful verification.
 ///
 /// # Trust contract
@@ -355,12 +350,12 @@ where
     let config = instance.config();
     let statement: &Statement<F, EF, MA> = instance.statement();
     let preprocessed_commitment = instance.preprocessed_commitment();
-    let geometry = instance.geometry(proof.log_trace_heights.clone())?;
-    let original_order = &geometry.original_order;
+    let geometry = instance.geometry(proof.trace_shape())?;
+    let original_order = &geometry.order;
     let airs = statement.airs();
     let air_inputs = statement.air_inputs();
     let air_max = geometry.reconstruction.lifted();
-    let max_trace_height = air_max.trace_height();
+    let max_trace_height = air_max.base_height();
 
     instance.observe_statement(&geometry, &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &proof.transcript);
@@ -386,7 +381,7 @@ where
         &commitments,
         &geometry.pcs_max,
         points,
-        geometry.blinding().is_some(),
+        geometry.is_zk(),
         &mut channel,
     )?;
 
@@ -488,13 +483,13 @@ where
         .expect("quotient row width should match: PCS verify_aligned validates this upstream");
     let quotient_z = geometry.reconstruction.reconstruct_quotient::<EF>(z, &quotient_chunks);
 
-    let vanishing = air_max.trace_subgroup().vanishing_at(z);
+    let vanishing = air_max.base_subgroup().vanishing_at(z);
     if accumulated != quotient_z * vanishing {
         return Err(VerifierError::ConstraintMismatch);
     }
 
     Ok(VerifiedStark {
         digest: channel.finalize()?,
-        log_max_capacity: geometry.pcs_max.log_trace_height(),
+        log_max_capacity: geometry.pcs_max.log_base_height(),
     })
 }

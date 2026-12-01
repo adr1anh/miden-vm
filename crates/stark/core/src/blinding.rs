@@ -1,6 +1,5 @@
 //! Parameters and sizing bounds for blinded witnesses and quotients.
 
-use p3_challenger::CanObserve;
 use p3_field::{Field, TwoAdicField};
 use thiserror::Error;
 
@@ -33,12 +32,6 @@ impl BlindingParams {
         1usize
             .checked_shl(self.log_h.into())
             .ok_or(BlindingPlanError::MaskSizeOverflow { log_h: self.log_h })
-    }
-
-    /// Bind the profile even when two budgets induce the same commitment geometry.
-    pub(crate) fn observe<F: Field, C: CanObserve<F>>(self, challenger: &mut C) {
-        challenger.observe(F::from_u32(u32::from_be_bytes(*b"BLND")));
-        challenger.observe(F::from_u8(self.log_h));
     }
 }
 
@@ -88,6 +81,13 @@ impl BlindingSizing {
         Ok(log_quotient)
     }
 
+    /// The smallest original power-of-two height for which the witness needs no repetition.
+    pub(crate) fn minimum_unlifted_height(&self, log_degree: u8) -> Option<usize> {
+        quotient_mask_excess(log_degree, self.hiding_coefficients)?
+            .checked_add(1)?
+            .checked_next_power_of_two()
+    }
+
     /// Size the PCS coefficient capacity 2M and the excess above D·M quotient coefficients.
     pub(crate) fn air_size(
         &self,
@@ -118,10 +118,15 @@ fn repeated_shape(n: usize, log_d: u8, h: usize) -> Option<(usize, usize)> {
     if n < 2 || !n.is_power_of_two() {
         return None;
     }
-    let d = 1usize.checked_shl(u32::from(log_d))?;
-    let a = (d + 1).checked_mul(h - 1)?.checked_add(1)?;
+    let a = quotient_mask_excess(log_d, h)?;
     let m = a.div_ceil(n - 1).checked_next_power_of_two()?;
     Some((m.checked_mul(n)?, a.checked_add(m)?))
+}
+
+/// Coefficients above the unmasked envelope, before adding the lifted transition factor.
+fn quotient_mask_excess(log_degree: u8, h: usize) -> Option<usize> {
+    let d = 1usize.checked_shl(u32::from(log_degree))?;
+    (d + 1).checked_mul(h - 1)?.checked_add(1)
 }
 
 #[derive(Debug, Error)]
@@ -182,7 +187,7 @@ mod tests {
             );
             assert_eq!(plan.hiding_coefficients, 1 << log_h);
             assert_eq!(air.physical_lift(), m);
-            assert_eq!(air.pcs_domain().trace_height(), 2 * repeated);
+            assert_eq!(air.pcs_domain().base_height(), 2 * repeated);
             assert_eq!(plan.quotient_bound, d * repeated + excess);
 
             let (native, original) = plan.quotient_sampling_domains(0);
@@ -204,16 +209,16 @@ mod tests {
             ProtocolGeometry::<Felt>::ordinary::<QuadFelt, _>(&airs, order, &TEST_PCS_PARAMS)
                 .unwrap();
         assert_eq!(plan.commitment_order(), [1, 0]);
-        assert_eq!(plan.blinding(), None);
+        assert!(!plan.is_zk());
         assert_eq!(plan.hiding_coefficients, 0);
-        assert_eq!(plan.pcs_max.trace_height(), 32);
+        assert_eq!(plan.pcs_max.base_height(), 32);
         assert_eq!(plan.reconstruction.quotient_degree(), 8);
         assert_eq!(plan.quotient_bound, plan.reconstruction.size());
         assert_eq!(plan.aggregate_grid(), plan.reconstruction);
         for (instance, n, d) in [(0, 32, 1), (1, 8, 8)] {
             let air = &plan.airs[instance];
             assert_eq!(air.physical_lift(), 1);
-            assert_eq!(air.pcs_domain().trace_height(), n);
+            assert_eq!(air.pcs_domain().base_height(), n);
             let (witness, public) = plan.quotient_sampling_domains(instance);
             assert_eq!(witness, public);
             assert_eq!(witness.lifted(), air.pcs_domain());

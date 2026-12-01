@@ -5,14 +5,14 @@ use miden_air::vm::{MidenMultiAir, config};
 use miden_air_definitions::vm::PublicInputs;
 use miden_core::{
     Felt,
-    deferred::{DeferredRoot, TRUE_DIGEST},
+    deferred::TRUE_DIGEST,
     field::QuadFelt,
     program::ExecutionClaim,
     proof::{HashFunction, MAX_STARK_PROOF_BYTES, VmProof},
 };
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
-    BlindingParams, PreprocessedValidationError, StarkConfig, VerifierInstance,
+    PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
     config::{blake3_256_config, keccak_config, observe_protocol_params},
     lmcs::Lmcs,
@@ -25,18 +25,22 @@ use serde_wincode::{SerdeCompat, wincode};
 
 use crate::{
     security,
-    setup::config::{
-        EIDOS_ZK_PREPROCESSED_COMMITMENT, ZK_BLINDING_PARAMS, eidos_config, eidos_zk_config,
-    },
+    setup::config::{eidos_config, eidos_zk_config},
 };
 
 type PreprocessedCommitment<SC> = <<SC as StarkConfig<Felt, QuadFelt>>::Lmcs as Lmcs>::Commitment;
 
-/// Rejects oversized VM STARK payloads before any cryptographic work.
+/// Checks the VM payload size and supported proving mode before cryptographic work.
 pub fn preflight(proof: &VmProof) -> Result<(), VerificationError> {
     let size = proof.proof.bytes().len();
     if size > MAX_STARK_PROOF_BYTES {
         return Err(VerificationError::ProofTooLarge { size, max: MAX_STARK_PROOF_BYTES });
+    }
+    if proof.zk && proof.proof.hash_fn() != HashFunction::Eidos {
+        return Err(VerificationError::UnsupportedZkHash(proof.proof.hash_fn()));
+    }
+    if proof.zk && proof.precompile_root != TRUE_DIGEST {
+        return Err(VerificationError::ZkPrecompileObligation);
     }
     Ok(())
 }
@@ -50,87 +54,60 @@ pub fn verify(
     claim: &ExecutionClaim,
     proof: &VmProof,
 ) -> Result<ProofSecurityParameters, VerificationError> {
-    let pub_inputs = public_inputs(claim, proof.precompile_root);
-    let stark = &proof.proof;
-    let proof_bytes = stark.bytes();
+    preflight(proof)?;
+    let pub_inputs = PublicInputs::new(
+        claim.to_program_info(),
+        *claim.stack_inputs(),
+        *claim.stack_outputs(),
+        proof.precompile_root,
+    );
     let pcs_params = config::pcs_params();
+    let hash = proof.proof.hash_fn();
+    let (log_max_capacity, alignment) = match hash {
+        HashFunction::Blake3_256 => verify_stark_proof(
+            &blake3_256_config(pcs_params, config::RELATION_DIGEST),
+            &pub_inputs,
+            proof,
+            config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
+        ),
+        HashFunction::Keccak => verify_stark_proof(
+            &keccak_config(pcs_params, config::RELATION_DIGEST),
+            &pub_inputs,
+            proof,
+            config::KECCAK_PREPROCESSED_COMMITMENT.into(),
+        ),
+        // Verification reads commitment salts from the proof. It never draws from this seed.
+        HashFunction::Eidos if proof.zk => verify_stark_proof(
+            &eidos_zk_config([0; 32]),
+            &pub_inputs,
+            proof,
+            config::EIDOS_PREPROCESSED_COMMITMENT.into(),
+        ),
+        HashFunction::Eidos => verify_stark_proof(
+            &eidos_config(pcs_params, config::RELATION_DIGEST),
+            &pub_inputs,
+            proof,
+            config::EIDOS_PREPROCESSED_COMMITMENT.into(),
+        ),
+    }?;
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
-    match stark.hash_fn() {
-        HashFunction::Blake3_256 => {
-            let config = blake3_256_config(pcs_params, config::RELATION_DIGEST);
-            verify_stark_proof(
-                &config,
-                &pub_inputs,
-                proof_bytes,
-                config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
-                None,
-            )
-        },
-        HashFunction::Eidos => {
-            let config = eidos_config(pcs_params, config::RELATION_DIGEST);
-            verify_stark_proof(
-                &config,
-                &pub_inputs,
-                proof_bytes,
-                config::EIDOS_PREPROCESSED_COMMITMENT.into(),
-                None,
-            )
-        },
-        HashFunction::Keccak => {
-            let config = keccak_config(pcs_params, config::RELATION_DIGEST);
-            verify_stark_proof(
-                &config,
-                &pub_inputs,
-                proof_bytes,
-                config::KECCAK_PREPROCESSED_COMMITMENT.into(),
-                None,
-            )
-        },
-    }
-    .map(|(log_max_capacity, alignment)| {
-        security::proof_security_parameters(
+    if proof.zk {
+        security::zk_proof_security_parameters(
             &pcs_params,
             u32::from(log_max_capacity),
             num_kernel_procedures,
             alignment,
-            stark.hash_fn(),
         )
-    })
-}
-
-/// Verifies a blinded Eidos VM STARK against `claim` and the settled precompile root.
-///
-/// The verifier selects the fixed blinding parameters, PCS configuration and public setup root.
-/// The returned security parameters use the PCS coefficient capacity authenticated by this profile.
-pub fn verify_zk(
-    claim: &ExecutionClaim,
-    proof_bytes: &[u8],
-) -> Result<ProofSecurityParameters, VerificationError> {
-    // The seed supplies salts during commitment construction. Verification reads the proof's salts.
-    let config = eidos_zk_config([0; 32]);
-    let (log_max_capacity, alignment) = verify_stark_proof(
-        &config,
-        &public_inputs(claim, TRUE_DIGEST),
-        proof_bytes,
-        EIDOS_ZK_PREPROCESSED_COMMITMENT.into(),
-        Some(ZK_BLINDING_PARAMS),
-    )?;
-    security::zk_proof_security_parameters(
-        config.pcs(),
-        u32::from(log_max_capacity),
-        claim.kernel().proc_hashes().len() as u32,
-        alignment,
-    )
-    .ok_or(VerificationError::InvalidZkSecurityParameters)
-}
-
-fn public_inputs(claim: &ExecutionClaim, precompile_root: DeferredRoot) -> PublicInputs {
-    PublicInputs::new(
-        claim.to_program_info(),
-        *claim.stack_inputs(),
-        *claim.stack_outputs(),
-        precompile_root,
-    )
+        .ok_or(VerificationError::InvalidZkSecurityParameters)
+    } else {
+        Ok(security::proof_security_parameters(
+            &pcs_params,
+            u32::from(log_max_capacity),
+            num_kernel_procedures,
+            alignment,
+            hash,
+        ))
+    }
 }
 
 /// Verifies a multi-AIR STARK proof for the Miden VM statement, returning its maximum log
@@ -142,25 +119,17 @@ fn public_inputs(claim: &ExecutionClaim, precompile_root: DeferredRoot) -> Publi
 fn verify_stark_proof<SC>(
     config: &SC,
     pub_inputs: &PublicInputs,
-    proof_bytes: &[u8],
+    vm: &VmProof,
     preprocessed_commitment: PreprocessedCommitment<SC>,
-    blinding: Option<BlindingParams>,
 ) -> Result<(u8, usize), VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: DeserializeOwned,
 {
-    if proof_bytes.len() > MAX_STARK_PROOF_BYTES {
-        return Err(VerificationError::ProofTooLarge {
-            size: proof_bytes.len(),
-            max: MAX_STARK_PROOF_BYTES,
-        });
-    }
-
     let proof_encoding_config = wincode::config::Configuration::default()
         .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
     let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, SC>>, _>(
-        proof_bytes,
+        vm.proof.bytes(),
         proof_encoding_config,
     )?;
 
@@ -179,15 +148,8 @@ where
     )
     .map_err(|error| VerificationError::Verifier(VerifierError::from(error)))?;
 
-    let verifier = match blinding {
-        Some(params) => VerifierInstance::new_blinded(
-            config,
-            &statement,
-            Some(preprocessed_commitment),
-            params,
-        )?,
-        None => VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?,
-    };
+    let verifier =
+        VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?.with_zk(vm.zk);
     let verified = verifier.verify_with_capacity(&proof, challenger)?;
     Ok((verified.log_max_capacity, config.lmcs().alignment()))
 }
@@ -195,6 +157,10 @@ where
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
+    #[error("the native blinded VM profile requires Eidos, got {0:?}")]
+    UnsupportedZkHash(HashFunction),
+    #[error("the native blinded VM profile requires a settled precompile root")]
+    ZkPrecompileObligation,
     #[error(
         "blinded VM DEEP batching term count exceeds the security estimator's supported bounds"
     )]

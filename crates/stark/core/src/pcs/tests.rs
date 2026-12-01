@@ -62,6 +62,7 @@ fn run_pcs_case(
     let commitment_groups: Vec<_> = trees
         .iter()
         .map(|t| CommitmentGroup {
+            public_stride: None,
             root: t.root(),
             widths: t.widths(),
             log_height: log2_strict_u8(t.height()),
@@ -83,6 +84,7 @@ fn run_pcs_case(
         eval_points,
         &trace_trees,
         has_deep_mask,
+        0,
         &mut prover_channel,
     );
     let (prover_digest, transcript) = prover_channel.finalize();
@@ -194,7 +196,12 @@ fn test_pcs_cases() {
 
 #[test]
 fn trailing_mask_checks_logical_shape_before_alignment() {
-    let group = |widths, log_height| CommitmentGroup { root: (), widths, log_height };
+    let group = |widths, log_height| CommitmentGroup {
+        root: (),
+        widths,
+        log_height,
+        public_stride: None,
+    };
     let valid = [group(vec![3, 2], 6)];
     let groups = verifier::aligned_commitments(&valid, 4, true, 2, 6).unwrap();
     assert_eq!(groups[0].widths, [4, 4]);
@@ -258,6 +265,7 @@ fn fri_rejects_composition_missing_authenticated_mask() {
         &[&tree],
         points,
         true,
+        0,
         &mut prover,
     );
     // The source is zero, so omitting R gives the zero final polynomial at every query.
@@ -271,6 +279,7 @@ fn fri_rejects_composition_missing_authenticated_mask() {
     let (_, transcript) = prover.finalize();
 
     let groups = [CommitmentGroup {
+        public_stride: None,
         root: tree.root(),
         widths: tree.widths(),
         log_height,

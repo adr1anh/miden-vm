@@ -182,6 +182,22 @@ impl BaseAir<Felt> for MidenAir {
 impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    /// Select one block of the declared original height in each AIR. Its local constraints,
+    /// periodic columns, preprocessed table and selectors agree with the original evaluation.
+    /// Only the final-to-first successor changes. Core ends in HALT and Chiplets in padding.
+    /// Their terminal gates discharge successor-dependent operations. And8's table is row-local.
+    /// All three anchor the cyclic LogUp accumulator at zero on each block's first row, so
+    /// closing a block preserves its recurrence and the same normalized boundary scalar.
+    ///
+    /// EidosCompression's paired narrow lookup still includes the successor in a cleared
+    /// denominator on the last footer. Use original-height padding for this AIR.
+    fn supports_physical_lift(&self) -> bool {
+        match self {
+            Self::Core | Self::Chiplets | Self::And8Lookup => true,
+            Self::EidosCompression => false,
+        }
+    }
+
     fn log_preprocessed_height(&self) -> Option<u8> {
         match self {
             Self::And8Lookup => Some(trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT),

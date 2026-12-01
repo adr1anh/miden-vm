@@ -10,18 +10,18 @@
 //!    shift `s ∈ F`.
 //!
 //! 3. [`LiftedDomain<F>`] — the STARK-protocol object: an LDE coset `g^r · K` together with a
-//!    smaller trace subgroup `H ⊆ K` and a lift ratio `r` relative to the max coset `g · K_max`.
-//!    **Single home of `F::GENERATOR` in this crate** (used in [`LiftedDomain::try_canonical`] and
-//!    [`LiftedDomain::try_sub_domain`] to compute the canonical LDE coset shift).
+//!    smaller base subgroup `H ⊆ K` and a lift ratio `r` relative to the max coset `g · K_max`.
+//!    [`LiftedDomain::try_canonical`] chooses a shift, which [`LiftedDomain::try_sub_domain`]
+//!    raises to the appropriate lift ratio.
 //!
 //! [`TwoAdicSubgroup`] and [`TwoAdicCoset`] both implement the [`Coset`]
 //! trait, which captures the shared `(log_size, shift, generator)` interface
 //! and provides default bodies for `size`, `point_at`, `points`,
 //! `bit_reversed_points`, `vanishing_at`, `contains`, `generator_inverse`.
-//! [`LiftedDomain`] does *not* implement [`Coset`] — it composes a trace
+//! [`LiftedDomain`] does *not* implement [`Coset`] — it composes a base
 //! subgroup and an LDE coset, and exposing a single coset interface would
 //! silently pick one of two distinct vanishing polynomials. Callers say
-//! `domain.trace_subgroup()` or `domain.lde_coset()` to disambiguate.
+//! `domain.base_subgroup()` or `domain.lde_coset()` to disambiguate.
 
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -50,15 +50,15 @@ use crate::{
 /// `testing::canonical_domain` helper instead.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DomainError {
-    /// `log_lde_order = log_trace_height + log_blowup` exceeds the smaller of
+    /// `log_lde_order = log_base_height + log_blowup` exceeds the smaller of
     /// `F::TWO_ADICITY` (no `2^log`-th root of unity exists) and
     /// `usize::BITS - 1` (32-bit overflow guard).
     #[error(
         "LDE log order {log_lde_order} exceeds bound {bound} (min of F::TWO_ADICITY and usize::BITS-1)"
     )]
     LdeOrderTooLarge { log_lde_order: usize, bound: usize },
-    /// Sub-domain construction with a trace height larger than the parent's.
-    #[error("sub-domain trace log size {smaller} exceeds parent {parent}")]
+    /// Sub-domain construction with a base height larger than the parent's.
+    #[error("sub-domain base log size {smaller} exceeds parent {parent}")]
     SubDomainTooLarge { smaller: u8, parent: u8 },
     /// No heights supplied to a multi-height constructor.
     #[error("no trace heights supplied")]
@@ -78,11 +78,11 @@ pub enum DomainError {
 
 /// Check the LDE order before constructing either the domain or a coefficient buffer.
 pub(crate) fn checked_log_lde_height(
-    log_trace_height: u8,
+    log_base_height: u8,
     log_blowup: u8,
     two_adicity: usize,
 ) -> Result<u8, DomainError> {
-    let log_lde_order = usize::from(log_trace_height) + usize::from(log_blowup);
+    let log_lde_order = usize::from(log_base_height) + usize::from(log_blowup);
     let bound = two_adicity.min((usize::BITS - 1) as usize);
     if log_lde_order > bound {
         return Err(DomainError::LdeOrderTooLarge { log_lde_order, bound });
@@ -109,9 +109,9 @@ pub(crate) fn checked_log_lde_height(
 /// reduce to the unshifted case.
 ///
 /// [`LiftedDomain`] deliberately does **not** implement this trait: it composes
-/// a trace subgroup and an LDE coset, each with its own vanishing polynomial,
+/// a base subgroup and an LDE coset, each with its own vanishing polynomial,
 /// and exposing a single `Coset` interface would force one to silently win.
-/// Callers reach into the parts: `domain.trace_subgroup()` or
+/// Callers reach into the parts: `domain.base_subgroup()` or
 /// `domain.lde_coset()`.
 pub trait Coset<F: TwoAdicField>: Sized {
     /// Log₂ of the domain order.
@@ -337,24 +337,18 @@ impl<F: TwoAdicField> Coset<F> for TwoAdicCoset<F> {
 // LiftedDomain
 // ============================================================================
 
-/// STARK lifted-domain object: an LDE coset `g^r·K` together with a smaller
-/// trace subgroup `H ⊆ K` and a lift ratio `r` relative to the max coset
-/// `g·K_max`.
+/// A base subgroup `H` and its LDE coset, with a lift relative to the largest domain.
+/// For an AIR, `|H|` counts constraint rows. For a PCS commitment, `|H|` is the
+/// polynomial coefficient capacity, which can exceed the repeated AIR height.
 ///
-/// **Single home of `F::GENERATOR` in this crate** — exposed via
-/// `canonical_lde_shift` and used internally by `try_canonical` and
-/// [`LiftedDomain::try_sub_domain`].
-///
-/// # Invariants
-///
-/// - `lde_coset.log_size() = trace_subgroup.log_size() + log_blowup` (where `log_blowup = lde −
-///   trace`)
-/// - `lde_coset.shift() = F::GENERATOR.exp_power_of_2(F::TWO_ADICITY − lde_coset.log_size())` — the
-///   canonical, batch-independent shift for this LDE order.
+/// The LDE has `|H|·2^log_blowup` points. The ordinary domain uses the canonical
+/// shift for its LDE height. Widening the coset for a blinded commitment preserves
+/// the shift of the original grid. Each subdomain raises its parent shift to the
+/// power `parent.base_height() / child.base_height()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiftedDomain<F: TwoAdicField> {
-    /// Trace domain `H` — size `2^log_trace_height`.
-    trace_subgroup: TwoAdicSubgroup<F>,
+    /// Base subgroup `H` of size `2^log_base_height`.
+    base_subgroup: TwoAdicSubgroup<F>,
     /// LDE evaluation coset `g^r·K` — size `2^log_lde_height`, shift `g^r`.
     lde_coset: TwoAdicCoset<F>,
     /// Log₂ of the lift ratio: `log_max_lde_height − log_lde_height`.
@@ -376,65 +370,73 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         Some(F::GENERATOR.exp_power_of_2(exp))
     }
 
-    /// Create the canonical domain for `(trace, blowup)`: trace height
-    /// `2^log_trace_height`, LDE blowup `2^log_blowup`, `log_lift_ratio = 0`.
+    /// Create the canonical domain with base height
+    /// `2^log_base_height`, LDE blowup `2^log_blowup`, `log_lift_ratio = 0`.
     ///
     /// The LDE coset shift is the **canonical generator power**
     /// `g^(2^(F::TWO_ADICITY − log_lde_order))`, where `log_lde_order =
-    /// log_trace_height + log_blowup`. This shift depends only on the LDE
+    /// log_base_height + log_blowup`. This shift depends only on the LDE
     /// order — it is invariant of which other matrices appear in the same
     /// batch — making the LDE shift of `try_canonical(t, b)` a function of
     /// the field and `(t, b)` alone.
     ///
     /// This is the **primary constructor**. Per-batch sub-domains derive
     /// from this one via [`try_sub_domain`](Self::try_sub_domain), which
-    /// shrinks the trace subgroup; the shift is recomputed from the new LDE
-    /// order (still canonical for that order).
+    /// shrinks the base subgroup and raises the shift to the lift ratio.
     ///
     /// Validates parameters that may come from untrusted input (proofs,
     /// instance metadata), returning [`DomainError::LdeOrderTooLarge`] if
-    /// `log_trace_height + log_blowup` exceeds the smaller of `F::TWO_ADICITY`
+    /// `log_base_height + log_blowup` exceeds the smaller of `F::TWO_ADICITY`
     /// (no `2^log`-th root of unity exists) and `usize::BITS - 1` (32-bit
     /// overflow guard). Fixtures with statically valid sizes use the
     /// `testing::canonical_domain` helper.
     #[inline]
-    pub(crate) fn try_canonical(log_trace_height: u8, log_blowup: u8) -> Result<Self, DomainError> {
-        let log_lde_height = checked_log_lde_height(log_trace_height, log_blowup, F::TWO_ADICITY)?;
-        let shift = Self::canonical_lde_shift(log_lde_height)
+    pub(crate) fn try_canonical(log_base_height: u8, log_blowup: u8) -> Result<Self, DomainError> {
+        Self::try_canonical_with_extra_capacity(log_base_height, log_blowup, 0)
+    }
+
+    /// Widen the evaluation coset while retaining the shift of the underlying AIR grid.
+    /// The original grid is the even-indexed half of a coset widened by one bit.
+    pub(crate) fn try_canonical_with_extra_capacity(
+        log_base_height: u8,
+        log_blowup: u8,
+        extra_capacity_bits: u8,
+    ) -> Result<Self, DomainError> {
+        let log_lde_height = checked_log_lde_height(log_base_height, log_blowup, F::TWO_ADICITY)?;
+        let shift = Self::canonical_lde_shift(log_lde_height - extra_capacity_bits)
             .expect("log_lde_order ≤ F::TWO_ADICITY validated above");
         Ok(Self {
-            trace_subgroup: TwoAdicSubgroup::new(log_trace_height),
+            base_subgroup: TwoAdicSubgroup::new(log_base_height),
             lde_coset: TwoAdicCoset::new(TwoAdicSubgroup::new(log_lde_height), shift),
             log_lift_ratio: 0,
         })
     }
 
-    /// Derive a sub-domain with a smaller trace subgroup, sharing this
-    /// domain's blowup. The new domain's shift is the canonical shift for
-    /// its own (smaller) LDE order — independent of the parent's lift ratio.
-    /// The new `log_lift_ratio` grows by the trace shrink amount, recording
+    /// Derive a sub-domain with a smaller base subgroup, sharing this
+    /// domain's blowup. Raising the parent shift to the lift ratio preserves
+    /// the power-map relation even when its evaluation coset was widened.
+    /// The new `log_lift_ratio` grows by the base-height difference, recording
     /// the batch context for OOD lifting.
     ///
     /// Validates parameters that may come from untrusted input, returning
-    /// [`DomainError::SubDomainTooLarge`] if `smaller_log_trace_height >
-    /// self.log_trace_height()`.
+    /// [`DomainError::SubDomainTooLarge`] if `smaller_log_base_height >
+    /// self.log_base_height()`.
     #[inline]
-    pub fn try_sub_domain(&self, smaller_log_trace_height: u8) -> Result<Self, DomainError> {
-        let log_trace = self.log_trace_height();
-        if smaller_log_trace_height > log_trace {
+    pub fn try_sub_domain(&self, smaller_log_base_height: u8) -> Result<Self, DomainError> {
+        let log_base = self.log_base_height();
+        if smaller_log_base_height > log_base {
             return Err(DomainError::SubDomainTooLarge {
-                smaller: smaller_log_trace_height,
-                parent: log_trace,
+                smaller: smaller_log_base_height,
+                parent: log_base,
             });
         }
         let log_blowup = self.log_blowup();
-        let log_lift_ratio_inc = log_trace - smaller_log_trace_height;
+        let log_lift_ratio_inc = log_base - smaller_log_base_height;
         let new_log_lift_ratio = self.log_lift_ratio + log_lift_ratio_inc;
-        let new_log_lde = smaller_log_trace_height + log_blowup;
-        let shift = Self::canonical_lde_shift(new_log_lde)
-            .expect("new_log_lde ≤ parent log_lde_height ≤ F::TWO_ADICITY");
+        let new_log_lde = smaller_log_base_height + log_blowup;
+        let shift = self.lde_shift().exp_power_of_2(usize::from(log_lift_ratio_inc));
         Ok(Self {
-            trace_subgroup: TwoAdicSubgroup::new(smaller_log_trace_height),
+            base_subgroup: TwoAdicSubgroup::new(smaller_log_base_height),
             lde_coset: TwoAdicCoset::new(TwoAdicSubgroup::new(new_log_lde), shift),
             log_lift_ratio: new_log_lift_ratio,
         })
@@ -442,10 +444,10 @@ impl<F: TwoAdicField> LiftedDomain<F> {
 
     // ============ Subgroup / coset accessors ============
 
-    /// The trace domain `H` as a `TwoAdicSubgroup`.
+    /// The base subgroup `H`.
     #[inline]
-    pub fn trace_subgroup(&self) -> &TwoAdicSubgroup<F> {
-        &self.trace_subgroup
+    pub fn base_subgroup(&self) -> &TwoAdicSubgroup<F> {
+        &self.base_subgroup
     }
 
     /// The LDE evaluation coset `g^r·K` as a `TwoAdicCoset`.
@@ -456,10 +458,10 @@ impl<F: TwoAdicField> LiftedDomain<F> {
 
     // ============ Protocol-named height / shift sugar ============
 
-    /// Log₂ of the original trace height.
+    /// Log₂ of the base subgroup order.
     #[inline]
-    pub fn log_trace_height(&self) -> u8 {
-        self.trace_subgroup.log_size()
+    pub fn log_base_height(&self) -> u8 {
+        self.base_subgroup.log_size()
     }
 
     /// Log₂ of this matrix's LDE height.
@@ -468,16 +470,16 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         self.lde_coset.log_size()
     }
 
-    /// Log₂ of the blowup factor for this matrix: `log_lde_height − log_trace_height`.
+    /// Log₂ of the blowup factor for this matrix: `log_lde_height − log_base_height`.
     #[inline]
     pub(crate) fn log_blowup(&self) -> u8 {
-        self.log_lde_height() - self.log_trace_height()
+        self.log_lde_height() - self.log_base_height()
     }
 
-    /// The trace height (number of constraint rows).
+    /// The number of elements in the base subgroup.
     #[inline]
-    pub fn trace_height(&self) -> usize {
-        self.trace_subgroup.size()
+    pub fn base_height(&self) -> usize {
+        self.base_subgroup.size()
     }
 
     /// The LDE height for this matrix.
@@ -528,8 +530,8 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         EF: ExtensionField<F>,
     {
         let z_lift = z.exp_power_of_2(self.log_lift_ratio as usize);
-        let vanishing = self.trace_subgroup.vanishing_at(z_lift);
-        let omega_h_inv = self.trace_subgroup.generator_inverse();
+        let vanishing = self.base_subgroup.vanishing_at(z_lift);
+        let omega_h_inv = self.base_subgroup.generator_inverse();
         Selectors {
             is_first_row: vanishing / (z_lift - F::ONE),
             is_last_row: vanishing / (z_lift - omega_h_inv),
@@ -551,7 +553,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         loop {
             let candidate: EF = channel.sample_algebra_element();
             if !candidate.is_zero()
-                && !self.trace_subgroup.contains(candidate)
+                && !self.base_subgroup.contains(candidate)
                 && !self.lde_coset.contains(candidate)
             {
                 break candidate;
@@ -660,7 +662,7 @@ pub fn quotient_recomposition_inputs<F: TwoAdicField>(
 /// [`Coset::vanishing_at`] etc. for coset-level operations.
 ///
 /// Reach the parent context via [`lifted`](Self::lifted) for accessors that
-/// belong to the LDE / trace side (`trace_subgroup`, `lde_coset`,
+/// belong to the LDE / trace side (`base_subgroup`, `lde_coset`,
 /// `log_blowup`, `selectors_at`, `sample_ood_point`, …).
 ///
 /// # Invariant
@@ -738,13 +740,13 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     /// Defines `Z_H(x) = x^N − 1` for vanishing and selector periodicity.
     #[inline]
     pub fn log_trace_height(&self) -> u8 {
-        self.domain.log_trace_height()
+        self.domain.log_base_height()
     }
 
     /// Trace height `N = 2^log_trace_height`.
     #[inline]
     pub fn trace_height(&self) -> usize {
-        self.domain.trace_height()
+        self.domain.base_height()
     }
 
     /// The evaluation coset's underlying subgroup (order
@@ -783,7 +785,7 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
 
         // Coset points in natural order.
         let xs: Vec<F> = self.generator().shifted_powers(shift).collect_n(coset_size);
-        let omega_h_inv = self.domain.trace_subgroup().generator_inverse();
+        let omega_h_inv = self.domain.base_subgroup().generator_inverse();
 
         // Unnormalized Lagrange selector: selᵢ = Z_H(xᵢ) / (xᵢ − basis_point).
         let single_point_selector = |basis_point: F| -> Vec<F> {
@@ -866,7 +868,7 @@ impl<F: TwoAdicField> Coset<F> for EvaluationDomain<F> {
     /// Log₂ of the number of evaluation points.
     #[inline]
     fn log_size(&self) -> u8 {
-        self.domain.log_trace_height() + self.log_sampling_factor
+        self.domain.log_base_height() + self.log_sampling_factor
     }
 
     /// The evaluation coset shares the parent LDE coset's shift.
@@ -1055,7 +1057,7 @@ mod tests {
     fn domain_canonical_is_unlifted() {
         // Canonical of trace 2^10, blowup 2^3 — no lifting.
         let info: LiftedDomain<Felt> = canonical_domain(10, 3);
-        assert_eq!(info.log_trace_height(), 10);
+        assert_eq!(info.log_base_height(), 10);
         assert_eq!(info.log_lde_height(), 13);
         assert_eq!(info.log_blowup(), 3);
         // Field-relative shift: g^(2^(TWO_ADICITY − log_lde_order)).
@@ -1076,14 +1078,14 @@ mod tests {
         let parent: LiftedDomain<Felt> = canonical_domain(12, 3);
         let sub = parent.try_sub_domain(10).expect("sub-domain trace height out of range");
 
-        assert_eq!(sub.log_trace_height(), 10);
+        assert_eq!(sub.log_base_height(), 10);
         assert_eq!(sub.log_lde_height(), 13);
         assert_eq!(sub.log_blowup(), 3);
-        assert_eq!(sub.trace_height(), 1024);
+        assert_eq!(sub.base_height(), 1024);
         assert_eq!(sub.lde_height(), 8192);
 
-        // Shift is canonical for the sub-domain's own LDE order (13), not derived
-        // from the parent's lift ratio. Crucially, equal to canonical_domain(10, 3).lde_shift().
+        // Taking the fourth power of the parent's ordinary shift gives the canonical
+        // shift for the smaller ordinary LDE of order 2^13.
         let expected_shift = Felt::GENERATOR.exp_power_of_2(Felt::TWO_ADICITY - 13);
         assert_eq!(sub.lde_shift(), expected_shift);
         assert_eq!(sub.lde_shift(), canonical_domain::<Felt>(10, 3).lde_shift());
@@ -1094,7 +1096,7 @@ mod tests {
         let tallest: LiftedDomain<Felt> = canonical_domain(10, 3);
         let same = tallest.try_sub_domain(10).expect("sub-domain trace height out of range");
         assert_eq!(same.lde_shift(), tallest.lde_shift());
-        assert_eq!(same.log_trace_height(), tallest.log_trace_height());
+        assert_eq!(same.log_base_height(), tallest.log_base_height());
         assert_eq!(same.log_lde_height(), tallest.log_lde_height());
     }
 

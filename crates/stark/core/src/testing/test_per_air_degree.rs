@@ -36,6 +36,11 @@ impl BaseAir<Felt> for PowerAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for PowerAir {
+    // The transition is gated at each block boundary and the auxiliary identity is row-local.
+    fn supports_physical_lift(&self) -> bool {
+        true
+    }
+
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn num_randomness(&self) -> usize {

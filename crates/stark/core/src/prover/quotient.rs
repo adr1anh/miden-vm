@@ -16,7 +16,7 @@ use p3_field::{
     BasedVectorSpace, ExtensionField, Field, TwoAdicField, par_add_scaled_slice_in_place,
     par_scale_slice_in_place,
 };
-use p3_matrix::dense::RowMajorMatrix;
+use p3_matrix::{bitrev::BitReversedMatrixView, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 use p3_util::{log2_strict_usize, reverse_bits_len};
 use tracing::trace_span;
@@ -25,7 +25,7 @@ use crate::{
     StarkConfig,
     domain::{Coset, EvaluationDomain, LiftedDomain},
     lmcs::Lmcs,
-    prover::commit::Committed,
+    prover::commit::{Committed, coefficient_lde},
 };
 
 // ============================================================================
@@ -66,8 +66,8 @@ where
 /// ```
 ///
 /// On return, `accumulator.len() == contribution.len()`. `contribution.len()` and
-/// (when non-empty) `accumulator.len()` must be powers of two, with
-/// `contribution.len() >= accumulator.len()`.
+/// (when non-empty) `accumulator.len()` must have the same coset columns per trace row.
+/// The larger height must be a power-of-two multiple of the smaller height.
 /// For a contribution on `g * H_m`, a nonempty prior accumulator must be evaluated on
 /// `g^r * H_n`, where `n` and `m` are their lengths and `r = m / n`.
 ///
@@ -83,9 +83,7 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
     contribution: Vec<EF>,
     beta: EF,
 ) {
-    debug_assert!(contribution.len().is_power_of_two());
-    debug_assert!(accumulator.is_empty() || accumulator.len().is_power_of_two());
-    debug_assert!(contribution.len() >= accumulator.len());
+    debug_assert!(accumulator.is_empty() || contribution.len().is_multiple_of(accumulator.len()));
 
     if accumulator.is_empty() {
         *accumulator = contribution;
@@ -103,12 +101,12 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
     }
 
     par_scale_slice_in_place(accumulator, beta);
-    let mask = accumulator.len() - 1;
     let mut contribution = contribution;
-    contribution
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(i, value)| *value += accumulator[i & mask]);
+    contribution.par_chunks_mut(accumulator.len()).for_each(|rows| {
+        rows.par_iter_mut()
+            .zip(accumulator.par_iter())
+            .for_each(|(new, old)| *new += *old);
+    });
     *accumulator = contribution;
 }
 
@@ -159,7 +157,7 @@ where
 /// Commit the encoded quotient chunks as matrix 0 and a fresh DEEP mask as matrix 1.
 fn commit_chunks_with_deep_mask<F, EF, SC>(
     config: &SC,
-    chunks: <SC::Dft as TwoAdicSubgroupDft<F>>::Evaluations,
+    chunks: BitReversedMatrixView<RowMajorMatrix<F>>,
     pcs_domain: &LiftedDomain<F>,
     fill_mask_coefficients: impl FnOnce(&mut [F]),
 ) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
@@ -169,13 +167,10 @@ where
     SC: StarkConfig<F, EF>,
 {
     let width = EF::DIMENSION;
-    let mut coefficients = F::zero_vec(pcs_domain.lde_height() * width);
-    // Each row of the prefix is one uniform extension-field coefficient. The zero tail
-    // bounds the polynomial degree by the PCS capacity before its forward coset DFT.
-    fill_mask_coefficients(&mut coefficients[..pcs_domain.trace_height() * width]);
-    let mask = config
-        .dft()
-        .coset_dft_batch(RowMajorMatrix::new(coefficients, width), pcs_domain.lde_shift());
+    // Each row is one uniform extension-field coefficient, up to the full PCS capacity.
+    let mut coefficients = F::zero_vec(pcs_domain.base_height() * width);
+    fill_mask_coefficients(&mut coefficients);
+    let mask = coefficient_lde(config.dft(), RowMajorMatrix::new(coefficients, width), pcs_domain);
     Committed::new(config.lmcs().build_aligned_tree(vec![chunks, mask]))
 }
 
@@ -280,7 +275,7 @@ mod tests {
         let quotient_domain = pcs_domain.evaluation_domain(1);
         let quotient_evals = coeffs(quotient_domain.size());
         let plain = commit_quotient(&config, quotient_evals.clone(), &quotient_domain);
-        let capacity = pcs_domain.trace_height();
+        let capacity = pcs_domain.base_height();
         let chunks = quotient_chunk_lde(&config, quotient_evals, &quotient_domain);
         let masked = commit_chunks_with_deep_mask::<_, QuadFelt, _>(
             &config,

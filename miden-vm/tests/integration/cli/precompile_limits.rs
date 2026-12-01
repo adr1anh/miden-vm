@@ -335,7 +335,7 @@ fn cli_precompile_verification_status_limits_and_failures() {
     let invalid_vm = ExecutionProof::new(
         VmProof {
             proof: StarkProof::new(bytes, deferred.vm().proof.hash_fn()),
-            precompile_root: deferred.vm().precompile_root,
+            ..deferred.vm().clone()
         },
         deferred.precompile().clone(),
     );

@@ -318,14 +318,14 @@ fn malformed_log_trace_heights_is_rejected() {
     let stark_statement =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
 
-    // Poke the `pub(crate)` `log_trace_heights` directly to feed the verifier
+    // Poke the `pub(crate)` `trace_shape` directly to feed the verifier
     // malformed shapes that bypass `ProverStatement` construction — the cases
     // that would otherwise panic or overflow rather than return a clean error.
 
     // log_h = 200 trips the `usize` overflow guard in `TraceOrder::from_log_heights`,
     // before `1usize << log_h` could overflow.
     let mut bad_proof = output.proof.clone();
-    bad_proof.log_trace_heights = vec![200];
+    bad_proof.trace_shape = vec![200];
     let err = stark_statement
         .verify(&bad_proof, test_challenger())
         .expect_err("oversized log trace height should fail verification");
@@ -336,12 +336,25 @@ fn malformed_log_trace_heights_is_rejected() {
 
     // log_h = 30 with log_blowup = 3 and Felt::TWO_ADICITY = 32 overflows the LDE
     // domain (33 > 32), rejected by `try_canonical` before any generator lookup.
-    let mut bad_proof = output.proof;
-    bad_proof.log_trace_heights = vec![30];
+    let mut bad_proof = output.proof.clone();
+    bad_proof.trace_shape = vec![30];
     let err = stark_statement
         .verify(&bad_proof, test_challenger())
         .expect_err("log_h + log_blowup exceeding two-adicity should fail verification");
     assert!(matches!(err, VerifierError::Domain(DomainError::LdeOrderTooLarge { .. })));
+
+    // Changing the mode and appending a lift cannot enable physical repetition for an
+    // AIR whose implementation has not established the extraction contract.
+    let mut unsupported = output.proof;
+    unsupported.trace_shape.push(1);
+    let err = stark_statement
+        .with_zk(true)
+        .verify(&unsupported, test_challenger())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        VerifierError::Shape(ShapeError::UnsupportedPhysicalLift { air: 0 })
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -458,10 +471,10 @@ fn air_order_reflects_caller_order() {
             .unwrap(),
         digest
     );
-    assert_eq!(output.proof.log_trace_heights.as_slice(), &[4, 3, 2]);
+    assert_eq!(output.proof.trace_shape.as_slice(), &[4, 3, 2]);
     let trace_order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(
         statement.airs(),
-        output.proof.log_trace_heights.clone(),
+        output.proof.trace_shape.clone(),
     )
     .unwrap();
     assert_eq!(trace_order.instance_indices(), &[2, 1, 0]);

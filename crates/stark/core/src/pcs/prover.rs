@@ -29,7 +29,7 @@ pub fn open_sources_with_channel<F, EF, L, M, Ch, const N: usize>(
     M: Matrix<F>,
     Ch: ProverChannel<F = F, Commitment = L::Commitment>,
 {
-    open_with_channel(params, lmcs, domain, eval_points, trace_trees, false, channel);
+    open_with_channel(params, lmcs, domain, eval_points, trace_trees, false, 0, channel);
 }
 
 /// Open committed matrices at N evaluation points, writing to a prover channel.
@@ -60,6 +60,7 @@ pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     eval_points: [EF; N],
     trace_trees: &[&L::Tree<M>],
     has_deep_mask: bool,
+    setup_stride: u8,
     channel: &mut Ch,
 ) where
     F: TwoAdicField,
@@ -84,6 +85,7 @@ pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
             trace_trees,
             eval_points,
             has_deep_mask,
+            setup_stride,
             channel,
         )
     });
@@ -121,8 +123,13 @@ pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
         // Open input trees at all query indices at once (one proof per tree)
         trace_span!(target: "miden::vm::prove", "open input trees", n_trees = trace_trees.len())
             .in_scope(|| {
-                for tree in trace_trees {
-                    tree.prove_lifted_batch(lmcs, &tree_indices, channel);
+                for (i, tree) in trace_trees.iter().enumerate() {
+                    let stride = if i == 0 { setup_stride } else { 0 };
+                    let logical_depth = tree.height().ilog2() as u8 - stride;
+                    let leaves = tree_indices
+                        .embedded(logical_depth, stride)
+                        .expect("validated source domain");
+                    tree.prove_batch(lmcs, &leaves, channel);
                 }
             });
 

@@ -98,12 +98,18 @@ where
         let deep_witnesses: Vec<_> = commitments
             .iter()
             .map(|group| {
-                lmcs.read_lifted_batch_proof(
-                    &group.widths,
-                    &tree_indices,
-                    group.log_height,
-                    channel,
-                )
+                (if let Some(stride) = group.public_stride {
+                    tree_indices.embedded(group.log_height, stride).and_then(|indices| {
+                        lmcs.public().read_batch_proof(&group.widths, &indices, channel)
+                    })
+                } else {
+                    lmcs.read_lifted_batch_proof(
+                        &group.widths,
+                        &tree_indices,
+                        group.log_height,
+                        channel,
+                    )
+                })
                 .map_err(|e| match e {
                     LmcsError::TranscriptError(te) => te,
                     _ => TranscriptError::NoMoreFields,

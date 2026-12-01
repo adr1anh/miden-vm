@@ -4,7 +4,8 @@
 
 #### Features
 
-- Added `Prover::prove_zk` and `Verifier::verify_zk` for native Eidos VM executions without deferred precompiles. The profile blinds witness, quotient, and DEEP polynomials. Original trace heights and LogUp summaries remain public.
+- Added `Prover::prove_zk` for native Eidos VM executions without deferred precompiles. It blinds the witness, quotient, and DEEP polynomials. `Verifier::verify` verifies either mode. The serialized `VmProof` now starts with a mode byte. Execution proofs now use transport format 4 for every hash.
+- [BREAKING] `ProofSecurityParameters::proven_security_report()` and `proven_security_level()` now return `Option`. Ordinary VM and precompile proofs retain their proven estimates. The masked DEEP mode returns `None` pending its soundness reduction.
 - Added `VerifierInstance::verify_with_capacity` for callers that need the transcript digest and the log₂ of the maximum verified PCS coefficient capacity.
 - Added `seal_and_commit` and `seal_preprocessed_and_commit` to encrypt with EcGFp5/Eidos and return the envelope commitment. Added `commit_envelope` to compute the same commitment from an envelope in memory. Rust callers use `Envelope::to_commitment` ([#4245](https://github.com/0xMiden/miden-vm/pull/4245)).
 - [BREAKING] Added sparse MAST extraction from local procedure roots with a predicate for known procedures. Dense conversion deduplicates local procedures by digest, represents unresolved digests as externals, and returns the source-to-dense node ID mapping. Exhaustive matches on `MastForestError` must handle the new `ExternalProcedureRoot` variant ([#4251](https://github.com/0xMiden/miden-vm/pull/4251)).

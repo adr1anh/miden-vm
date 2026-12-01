@@ -19,11 +19,11 @@ use p3_field::{
 use p3_matrix::{Matrix, bitrev::BitReversedMatrixView, dense::RowMajorMatrixView};
 #[cfg(feature = "concurrent")]
 use p3_maybe_rayon::prelude::*;
-use packed_row_bitrev::collect_vertically_packed_row_pair_bitrev_into;
+use packed_row_bitrev::{MAX_PACKING_WIDTH, collect_vertically_packed_row_pair_bitrev_into};
 
 use crate::{
     air::{LiftedAir, RowWindow, symbolic::ConstraintLayout},
-    domain::{Coset, EvaluationDomain},
+    domain::EvaluationDomain,
     prover::periodic::PeriodicLde,
     selectors::Selectors,
 };
@@ -54,8 +54,8 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 /// batch-inverts the `s` distinct values to produce `inv_z_h`. Multiplying by these
 /// inverses as we write the output saves a second pass over the buffer.
 ///
-/// `output` must be a fresh zero-initialized buffer of length `n_j * s`; each
-/// point is written once. Upsampling to the batch-wide target and beta-accumulation
+/// `grid_index` maps each output slot to its point on the full native grid. Each
+/// requested point is written once. Upsampling to the batch-wide target and beta-accumulation
 /// into the shared quotient accumulator happen in the caller.
 ///
 /// Trace views must be [`BitReversedMatrixView`] over dense row-major storage (as
@@ -82,6 +82,7 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_constraints_into<F, EF, A>(
     output: &mut [EF],
+    grid_index: impl Fn(usize) -> usize + Sync,
     air: &A,
     main_on_gj: &BitReversedMatrixView<RowMajorMatrixView<'_, F>>,
     preprocessed_on_gj: Option<&BitReversedMatrixView<RowMajorMatrixView<'_, F>>>,
@@ -106,14 +107,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     type PE<F, EF> = PackedExt<F, EF>;
 
     let row_stride = eval_domain.sampling_factor();
-    let gj_height = eval_domain.size();
-    assert_eq!(output.len(), gj_height);
     let width = P::<F>::WIDTH;
-
-    assert!(
-        gj_height < width || gj_height.is_multiple_of(width),
-        "quotient height must be smaller than or divisible by packing width"
-    );
     assert_eq!(inv_z_h.len(), row_stride, "inv_z_h length must equal the sampling factor");
     // The inverse table has power-of-two length s, so i & (s - 1) selects i mod s.
     let inv_z_h_mask: usize = inv_z_h.len() - 1;
@@ -166,13 +160,19 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let r = g * ROW_BLOCKS_PER_PARALLEL_TASK + sub_r;
             let i_start = r * width;
 
-            // Extract packed selectors from precomputed vectors
-            let selectors = selectors.packed_at::<P<F>>(i_start);
+            // The final partial pack may repeat a lane. Only actual samples are written.
+            // Build the lane mapping once for all witness columns, selectors and periodic values.
+            let mut rows = [0usize; MAX_PACKING_WIDTH];
+            let rows = &mut rows[..width];
+            for (lane, row) in rows.iter_mut().enumerate() {
+                *row = grid_index(i_start + lane.min(chunk.len() - 1));
+            }
+            let selectors = selectors.packed_at::<P<F>>(rows);
 
             // Get main trace as packed row pair (stays in base field)
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                 &main_trace_view,
-                i_start,
+                rows,
                 row_stride,
                 main_buf,
             );
@@ -184,7 +184,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let preprocessed = if let Some(view) = preproc_trace_view.as_ref() {
                 collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                     view,
-                    i_start,
+                    rows,
                     row_stride,
                     preproc_buf,
                 );
@@ -198,7 +198,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             // Get aux trace as packed row pair and convert to packed extension field
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                 &aux_trace_view,
-                i_start,
+                rows,
                 row_stride,
                 aux_base_buf,
             );
@@ -215,7 +215,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let aux_mat = RowMajorMatrixView::new(aux_pe_buf.as_slice(), aux_ef_width);
 
             // Get packed periodic values
-            let periodic_values: Vec<P<F>> = periodic_lde.packed_values_at(i_start).collect();
+            let periodic_values: Vec<P<F>> = periodic_lde.packed_values_at(rows).collect();
 
             // Build packed folder and evaluate constraints
             let mut folder: ProverConstraintFolder<'_, F, EF, P<F>, PE<F, EF>> =
@@ -245,7 +245,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             for (k, (slot, val)) in
                 chunk.iter_mut().zip(PE::<F, EF>::to_ext_iter([folded])).enumerate()
             {
-                *slot = val * inv_z_h[(i_start + k) & inv_z_h_mask];
+                *slot = val * inv_z_h[rows[k] & inv_z_h_mask];
             }
         }
     };

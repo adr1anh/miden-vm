@@ -31,7 +31,10 @@ use crate::{
     protocol::ProtocolGeometry,
     prover::{
         commit::{Committed, blinded_trace_lde},
-        quotient::{blinded::commit_blinded_quotient, evaluation::QuotientEvaluator},
+        quotient::{
+            blinded::commit_blinded_quotient,
+            evaluation::{QuotientCosets, QuotientEvaluator},
+        },
     },
     transcript::{ProverTranscript, VerifierTranscript},
     util::packing::row_to_packed_ext,
@@ -131,6 +134,12 @@ impl BaseAir<Felt> for QuotientAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for QuotientAir {
+    // The only next-row constraint is transition-gated. The claimed auxiliary scalar
+    // is constrained independently on the last row of each original-height block.
+    fn supports_physical_lift(&self) -> bool {
+        true
+    }
+
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn log_preprocessed_height(&self) -> Option<u8> {
@@ -210,18 +219,17 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         BlindingParams { log_h: 2 },
     )
     .unwrap();
-    assert_eq!(plan.original_order.instance_indices(), &[1, 2, 0, 3]);
+    assert_eq!(plan.order.setup_instances(), [1, 2, 0, 3]);
     assert_eq!(plan.commitment_order(), [2, 0, 1, 3]);
     assert_eq!(plan.quotient_bound, 575);
 
     let setup_rows = airs.each_ref().map(|air| air.preprocessed_trace().unwrap());
     let public_values = setup_rows.each_ref().map(|rows| vec![rows.values[0]]);
     let setup_ldes = plan
-        .original_order
-        .instance_indices()
-        .iter()
-        .map(|&i| {
-            let i = usize::from(i);
+        .order
+        .setup_instances()
+        .into_iter()
+        .map(|i| {
             let shift = plan.pcs_max.lde_shift().exp_u64((64 / ORIGINAL[i]) as u64);
             config.dft.coset_lde_batch(setup_rows[i].clone(), 4, shift)
         })
@@ -277,7 +285,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         let i = position.instance;
         let entry = &plan.airs[i];
         let (witness, public) = plan.quotient_sampling_domains(i);
-        let values = evaluator.native_evals(position, &witness, &public);
+        let values = evaluator.native_evals(position, &witness, &public, QuotientCosets::All);
         let log_size = log2_strict_u8(2 * entry.repeated_height()) + entry.log_quotient_degree();
         let points = TwoAdicSubgroup::<Felt>::new(log_size).points();
         assert_eq!(values.len(), points.len());
@@ -288,9 +296,14 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     }
 
     let grid = plan.aggregate_grid();
-    let aggregate = evaluator.aggregate(&config.dft, beta, &grid, plan.positions(), |position| {
-        plan.quotient_sampling_domains(position.instance)
-    });
+    let aggregate = evaluator.aggregate(
+        &config.dft,
+        beta,
+        &grid,
+        QuotientCosets::All,
+        plan.positions(),
+        |position| plan.quotient_sampling_domains(position.instance),
+    );
     assert_eq!(aggregate.len(), grid.size());
     for (&value, x) in aggregate.iter().zip(grid.points()) {
         let expected = [2, 0, 1, 3].into_iter().fold(QuadFelt::ZERO, |sum, i| {
@@ -303,8 +316,24 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
     // The degree-nine constraint contributes degree 287 natively and degree 574 after lifting.
     let coeffs = config.dft.coset_idft_algebra(aggregate.clone(), grid.shift());
     assert_eq!(coeffs.iter().rposition(|c| !c.is_zero()), Some(574));
+    // Differential check for the production layout across unequal native degrees and lifts.
+    let chunks = plan.reconstruction.quotient_degree();
+    let sparse = evaluator.aggregate(
+        &config.dft,
+        beta,
+        &grid,
+        QuotientCosets::ReconstructionAndExtra { chunks },
+        plan.positions(),
+        |position| plan.quotient_sampling_domains(position.instance),
+    );
+    let expected: Vec<_> = aggregate
+        .chunks_exact(2 * chunks)
+        .flat_map(|row| row.iter().step_by(2).chain(core::iter::once(&row[1])))
+        .copied()
+        .collect();
+    assert_eq!(sparse, expected);
     let mut draws = 0;
-    let quotient = commit_blinded_quotient(&config, aggregate, &plan, &mut |limbs| {
+    let quotient = commit_blinded_quotient(&config, sparse, &plan, &mut |limbs| {
         for slot in limbs {
             draws += 1;
             *slot = Felt::from_usize(draws);
@@ -326,6 +355,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
 
     let trees = [setup.tree(), main.tree(), aux.tree(), quotient.tree()];
     let groups = trees.map(|tree| CommitmentGroup {
+        public_stride: None,
         root: tree.root(),
         widths: tree.widths(),
         log_height: log2_strict_u8(tree.height()),
@@ -345,6 +375,7 @@ fn mixed_height_blinded_quotient_matches_polynomial_and_authenticated_openings()
         points,
         &trees,
         true,
+        0,
         &mut prover,
     );
     let (digest, transcript) = prover.finalize();

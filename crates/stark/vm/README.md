@@ -47,15 +47,44 @@ live in `miden_stark::{config,security}`.
 
 For an execution with no deferred precompile work, build the trace with
 `memory::blinded_budget(max_prover_memory_bytes)` and pass it to `prover::prove_zk(trace, rng)`
-with fresh private randomness. The execution claim, original AIR heights, and LogUp summaries
-are public.
+with fresh private randomness. The execution claim and original AIR heights are public. Per-AIR
+LogUp summaries are public. Blinding those summaries is separate work.
 
 For each AIR, the prover and memory model start from its padded height and use the mask budget
 and quotient degree to compute the height after physical repetition. The PCS coefficient capacity
 is twice that height. The memory estimate uses these capacities and includes quotient interpolation,
 the DEEP mask and composition, and commitment salts.
 
-`verifier::verify_zk(claim, proof_bytes)` selects the blinded Eidos configuration and its public
-And8 setup root. The returned security parameters use the maximum coefficient capacity checked by
-FRI. The DEEP batching count includes the mask, and the out-of-domain bound accounts for one extra
-source degree.
+With `D` quotient chunks, the encoder uses the `D` original reconstruction cosets and one
+supplementary coset. An AIR at maximum degree evaluates constraints directly on these `D + 1`
+cosets. A lower-degree AIR evaluates its smaller regular grid, extends the quotient by FFT and
+selects the same cosets for aggregation. For `D = 8`, the aggregate has nine columns per row.
+
+Core, Chiplets, and And8 permit physical repetition. Closing any one original-height
+block preserves their constraints, including the lookup accumulator's anchored first row.
+EidosCompression reads its successor in a final lookup denominator. The ZK trace builder
+pads it to at least 256 original rows before counting lookups, so it can use lift one.
+
+For And8, `N = 65,536` and the PCS blowup is `B = 8`. Both modes use one unsalted public
+tree with `2BN` leaves. Ordinary query `j` authenticates leaf `2(j mod BN)`. A blinded
+query can also select an odd leaf. The quotient evaluator reads only the required native
+grid (at most `4N` points for And8) and wraps lookup indices at that grid's length.
+The full tree supplies authenticated rows at the additional PCS query points. Its
+bit-reversed prefix supplies the ordinary LDE without a second cached setup.
+
+`verifier::verify(claim, &vm_proof)` checks the mode recorded by `VmProof::zk`. Both Eidos modes
+use the same PCS parameters and public And8 setup. The returned security parameters use the
+maximum coefficient capacity checked by FRI. The conjectured estimate includes the additional
+DEEP batching term and allows one more source degree in the out-of-domain bound. The proven
+estimate is unavailable for this mode until the proximity and list-decoding analysis covers
+the committed mask in `C(X) = R(X) + β D(X)`.
+
+The native prover sets its witness mask budget from the opening schedule. Each of the 27 FRI
+query indices opens one row in each input tree. Reconstructing the quotient at that row can
+depend on its successor, which gives at most 54 base-field observations per witness column.
+Opening the quotient at `z` and `ωz` can depend on witness values at `z`, `ωz`, and `ω²z`.
+These three quadratic-extension values account for six more base-field observations. Rounding
+60 up to a power of two gives 64 random coefficients per column. FRI folding rows belong to
+the masked composition. This calculation sizes the honest prover's masks. The verifier checks
+the transmitted lifts and PCS capacities. A joint simulation of the witness, quotient and DEEP
+messages remains open.

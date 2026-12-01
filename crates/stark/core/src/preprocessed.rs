@@ -14,7 +14,7 @@
 //! config; it runs at [`ProverInstance::new`](crate::ProverInstance::new)
 //! construction time, so the prover never re-checks the shape.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, TwoAdicField};
@@ -26,7 +26,7 @@ use crate::{
     StarkConfig,
     air::{BaseAir, LiftedAir, MultiAir, ProverStatement, Statement, log2_strict_u8},
     domain::{DomainError, LiftedDomain},
-    lmcs::{Lmcs, LmcsError, LmcsTree, tree_indices::TreeIndices},
+    lmcs::{Lmcs, LmcsTree},
     order::{ShapeError, TraceOrder},
     prover::commit::Committed,
 };
@@ -58,7 +58,7 @@ where
     /// `preprocessed_trace` re-allocates on every call, so they are computed
     /// once here and retained for validation, auxiliary-trace construction,
     /// and `check_constraints`.
-    traces: Vec<Option<RowMajorMatrix<F>>>,
+    traces: Arc<[Option<RowMajorMatrix<F>>]>,
     /// Committed LDE tree, one committed LDE trace per preprocessed AIR.
     committed: Committed<F, RowMajorMatrix<F>, L>,
 }
@@ -85,7 +85,8 @@ where
         MA: MultiAir<F, EF>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
-        Self::build_with_capacity(statement, config, 0).expect("invalid preprocessed LDE order")
+        Self::build_with_capacity(statement, config, u8::from(config.shared_preprocessed()))
+            .expect("invalid preprocessed LDE order")
     }
 
     /// Encode each public polynomial on 2BN points. Its global power map then has
@@ -154,7 +155,7 @@ where
             .map(|(air_idx, trace)| {
                 let log_h = log2_strict_u8(trace.height());
                 let domain =
-                    LiftedDomain::<F>::try_canonical(log_h + extra_capacity_bit, log_blowup)?;
+                    LiftedDomain::<F>::try_canonical_with_extra_capacity(log_h + extra_capacity_bit, log_blowup, extra_capacity_bit)?;
                 let added_bits = usize::from(domain.log_lde_height() - log_h);
                 let width = trace.width();
                 Ok(trace_span!(target: "miden::vm::prove", "preprocessed LDE", air = air_idx, log_height = log_h, width)
@@ -165,9 +166,20 @@ where
             .collect::<Result<_, DomainError>>()?;
 
         Ok(Some(Self {
-            traces,
-            committed: Committed::new(config.lmcs().build_aligned_tree(ldes)),
+            traces: traces.into(),
+            committed: Committed::new(config.lmcs().build_public_tree(ldes)),
         }))
+    }
+
+    /// Reuse fixed public data across commitment configurations with the same tree representation.
+    pub fn rebind<K>(&self) -> Preprocessed<F, K>
+    where
+        K: Lmcs<F = F, Tree<RowMajorMatrix<F>> = L::Tree<RowMajorMatrix<F>>>,
+    {
+        Preprocessed {
+            traces: self.traces.clone(),
+            committed: self.committed.rebind(),
+        }
     }
 
     /// Commitment (Merkle root) of the preprocessed LDE tree — handed to the
@@ -179,26 +191,6 @@ where
     /// Raw setup traces in AIR instance order.
     pub(crate) fn raw_traces(&self) -> &[Option<RowMajorMatrix<F>>] {
         &self.traces
-    }
-
-    /// Build an LMCS batch opening for setup-fixed preprocessed rows.
-    ///
-    /// The returned proof opens the queried rows against [`Self::commitment`].
-    /// Callers that need standalone row authentication can pair this proof with
-    /// the preprocessed commitment supplied to their verifier instance.
-    pub fn batch_proof<EF, C>(
-        &self,
-        config: &C,
-        query_indices: impl IntoIterator<Item = usize>,
-        query_log_height: u8,
-    ) -> Result<L::BatchProof, LmcsError>
-    where
-        EF: ExtensionField<F>,
-        C: StarkConfig<F, EF, Lmcs = L>,
-    {
-        let tree = self.committed.tree();
-        let indices = TreeIndices::new(query_indices, query_log_height)?;
-        config.lmcs().lifted_batch_proof(tree, &indices)
     }
 
     /// The committed LDE tree, for opening and per-AIR quotient-domain views.
@@ -253,7 +245,9 @@ where
     let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &heights)?;
 
     // Raw cached matrices must line up with AIR declarations in instance order.
-    for (air_idx, (air, raw_preprocessed)) in airs.iter().zip(&preprocessed.traces).enumerate() {
+    for (air_idx, (air, raw_preprocessed)) in
+        airs.iter().zip(preprocessed.traces.iter()).enumerate()
+    {
         let expected_presence = air.preprocessed_width() > 0;
         let actual_presence = raw_preprocessed.is_some();
         if actual_presence != expected_presence {

@@ -42,8 +42,8 @@ The processor keeps final advice outside the witness, so callers can inspect or 
 changing the serialized proving input.
 
 For a native blinded Eidos proof, call `Prover::new().prove_zk(witness, &mut rng)` with private
-cryptographic randomness and an execution with no deferred precompile work. The claim, original
-AIR heights, and LogUp summaries are public. See the
+cryptographic randomness and an execution with no deferred precompile work. Verify the result
+with `Verifier::verify`. See the scope and public inputs in the
 [VM backend guide](../crates/stark/vm/README.md#native-blinded-eidos-proofs).
 
 ### Deferred precompile workflow

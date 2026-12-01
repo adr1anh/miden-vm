@@ -140,9 +140,9 @@ fn mixed_height_blinded_witness_openings() {
         BlindingParams { log_h: 2 },
     )
     .unwrap();
-    assert_eq!(plan.original_order.instance_indices(), &[1, 2, 0, 3]);
+    assert_eq!(plan.order.log_heights(), &[5, 3, 4, 6]);
     assert_eq!(plan.commitment_order(), [2, 0, 1, 3]);
-    assert_eq!(plan.pcs_max.trace_height(), 128);
+    assert_eq!(plan.pcs_max.base_height(), 128);
     assert_eq!(plan.pcs_max.lde_height(), 1024);
     assert_eq!(plan.hiding_coefficients, H);
     for (i, air) in plan.airs.iter().enumerate() {
@@ -150,7 +150,7 @@ fn mixed_height_blinded_witness_openings() {
         assert_eq!(1usize << air.log_quotient_degree(), QUOTIENT_CHUNKS[i]);
         assert_eq!(air.physical_lift(), PHYSICAL_LIFT[i]);
         assert_eq!(air.repeated_height(), REPEATED[i]);
-        assert_eq!(air.pcs_domain().trace_height(), 2 * REPEATED[i]);
+        assert_eq!(air.pcs_domain().base_height(), 2 * REPEATED[i]);
         assert_eq!(
             air.pcs_domain().lde_shift(),
             plan.pcs_max.lde_shift().exp_u64(VIRTUAL_LIFT[i] as u64)
@@ -168,6 +168,7 @@ fn mixed_height_blinded_witness_openings() {
         lmcs.build_aligned_tree(ldes)
     });
     let groups = [0, 1].map(|g| CommitmentGroup {
+        public_stride: None,
         root: trees[g].root(),
         widths: vec![g + 1; ORIGINAL.len()], // One main column or the two limbs of one aux column.
         log_height: plan.pcs_max.log_lde_height(),

@@ -14,8 +14,8 @@ verifier evaluates the portable witness and checks its root. The outcome exposes
 authenticated root and VM security parameters. For a complete proof, the verifier also checks the
 aggregate precompile STARK when present and returns its security parameters.
 
-`Verifier::verify` also dispatches native blinded Eidos proofs to their matching verifier.
-Use `Verifier::new().verify_zk(&claim, &proof)` to require that profile.
+`Verifier::verify` authenticates the proof mode together with its AIR heights. After successful
+verification, `proof.vm().zk` identifies a proof produced in the native Eidos blinding mode.
 
 Use `Verifier::new().verify_precompile(&proof, expected_root)` to validate a `PrecompileProof`
 without first attaching it to an execution proof. It checks the expected-root membership and full
@@ -39,11 +39,12 @@ This per-STARK minimum is not an end-to-end security guarantee. For example, a p
 complete proof need extra margin.
 
 By default, no minimum is enforced. Successful results always retain the actual authenticated
-parameters, so callers can estimate the corresponding security levels themselves. Use
-`parameters.conjectured_security_level()` or `parameters.proven_security_level()` for a whole-bit
-level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
-selects the stronger complete bound, including DEEP batching and lookup soundness. Proven bounds
-retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
+parameters. `parameters.conjectured_security_level()` returns a whole-bit estimate for either VM
+mode and for precompile proofs. For ordinary VM and precompile proofs,
+`parameters.proven_security_report()` returns both unique- and list-decoding bounds and
+`parameters.proven_security_level()` returns the stronger complete bound. Both return `None`
+for masked DEEP pending its proximity and list-decoding analysis. Proven bounds retain the hash
+and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
 of ordinary Eidos proofs can pass the verified descriptor to
 `stark::security::compute_proven_security_level` and compare its conservative whole-bit bound
 with their own threshold. `miden_core_lib::proven_security_estimator_root()` exposes that

@@ -14,7 +14,7 @@ See the [lifted STARK protocol overview](../../README.md).
 | `VerifierInstance::verify_with_capacity` | Also return the authenticated log₂ maximum PCS coefficient capacity, before LDE blowup |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
-| `StarkProofData` | Original log trace heights and raw transcript data |
+| `StarkProofData` | Public shape and raw transcript data |
 | `StarkProof::from_data` | Parse a structured proof and return its transcript digest |
 
 For ordinary proofs, use the trusted setup root whenever the statement declares preprocessed columns.
@@ -25,8 +25,8 @@ let digest = verifier.verify(&proof, challenger)?;
 ```
 
 For blinded proofs, construct the instance with
-`VerifierInstance::new_blinded(&config, &statement, blinded_setup_root, params)?`
-using the corresponding public setup and the prover's blinding parameters.
+`VerifierInstance::new(&config, &statement, setup_root)?.with_zk(true)`
+using the corresponding trusted public setup root. The proof carries the physical lift exponents.
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
 from `eval_external`) plus the statement-owned `air_inputs` and (if any)
@@ -49,8 +49,8 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 ## Protocol flow
 
 1. Validate the original heights from the proof in instance order and derive the commitment order.
-   For a blinded proof, bind the blinding parameters and mask layout. Observe the optional setup
-   root, the statement inputs, and the original trace shape.
+   Observe the optional setup root, the statement inputs, and the length and contents of the shape.
+   The ZK shape appends one physical lift exponent per AIR to the original log heights.
 2. Read the main root and draw the auxiliary randomness. Read the auxiliary root and each AIR's
    auxiliary scalar values in commitment order. Draw the constraint folding challenge `alpha` and
    cross-AIR folding challenge `beta`, then read the quotient root.

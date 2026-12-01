@@ -5,7 +5,10 @@ use p3_field::{ExtensionField, TwoAdicField};
 use crate::{
     air::{LiftedAir, MultiAir, Statement, log2_strict_u8},
     blinding::{AirSize, BlindingParams, BlindingPlanError, BlindingSizing},
-    domain::{Coset, DomainError, EvaluationDomain, LiftedDomain, log_quotient_degree},
+    domain::{
+        Coset, DomainError, EvaluationDomain, LiftedDomain, checked_log_lde_height,
+        log_quotient_degree,
+    },
     order::{AirPosition, ShapeError, TraceOrder},
     pcs::params::PcsParams,
     transcript::{Channel, TranscriptChallenger},
@@ -49,9 +52,7 @@ impl<F: TwoAdicField> AirGeometry<F> {
 /// witness heights, as do the auxiliary scalar claims on the wire.
 #[derive(Debug)]
 pub(crate) struct ProtocolGeometry<F: TwoAdicField> {
-    pub(crate) original_order: TraceOrder,
-    blinded_order: Option<Vec<u8>>,
-    blinding: Option<BlindingParams>,
+    pub(crate) order: TraceOrder,
     /// Entries in statement order.
     pub(crate) airs: Vec<AirGeometry<F>>,
     pub(crate) hiding_coefficients: usize,
@@ -79,7 +80,7 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
             log_capacity: log_height,
             quotient_excess: 0,
         };
-        Self::from_sizes(order, size, pcs_max, None, 0)
+        Self::from_sizes(order, size, pcs_max, 0)
     }
 
     pub(crate) fn blinded<EF, A: LiftedAir<F, EF>>(
@@ -105,48 +106,95 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
                 sizing.air_size(index, 1usize << log_n, log_d)
             })
             .collect::<Result<_, _>>()?;
+        Self::with_lifted_sizes(airs, order, pcs, &shapes, sizing.hiding_coefficients)
+    }
+
+    /// Build verifier geometry solely from the declared heights and physical lifts. The
+    /// number of random mask coefficients is an honest-prover parameter.
+    pub(crate) fn from_log_lifts<EF, A: LiftedAir<F, EF>>(
+        airs: &[A],
+        order: TraceOrder,
+        pcs: &PcsParams,
+        log_lifts: &[u8],
+    ) -> Result<Self, BlindingPlanError> {
+        let shapes = airs
+            .iter()
+            .zip(order.log_heights())
+            .zip(log_lifts)
+            .enumerate()
+            .map(|(i, ((air, &log_n), &log_lift))| {
+                let log_capacity = log_n
+                    .checked_add(log_lift)
+                    .and_then(|log_m| log_m.checked_add(1))
+                    .ok_or(BlindingPlanError::LiftOverflow { air: i })?;
+                checked_log_lde_height(log_capacity, pcs.log_blowup(), F::TWO_ADICITY)?;
+                Ok(AirSize {
+                    original_height: 1usize << log_n,
+                    repeated_height: 1usize << (log_capacity - 1),
+                    log_quotient_degree: log_quotient_degree::<F, EF, _>(air),
+                    log_capacity,
+                    quotient_excess: 0,
+                })
+            })
+            .collect::<Result<Vec<_>, BlindingPlanError>>()?;
+        Self::with_lifted_sizes(airs, order, pcs, &shapes, 0)
+    }
+
+    fn with_lifted_sizes<EF, A: LiftedAir<F, EF>>(
+        airs: &[A],
+        mut order: TraceOrder,
+        pcs: &PcsParams,
+        shapes: &[AirSize],
+        hiding_coefficients: usize,
+    ) -> Result<Self, BlindingPlanError> {
+        let mut log_lifts = Vec::with_capacity(shapes.len());
+        for (i, (shape, air)) in shapes.iter().zip(airs).enumerate() {
+            if shape.repeated_height > shape.original_height && !air.supports_physical_lift() {
+                return Err(ShapeError::UnsupportedPhysicalLift { air: i }.into());
+            }
+            log_lifts.push(log2_strict_u8(shape.repeated_height / shape.original_height));
+        }
+        order.apply_log_lifts(&log_lifts);
         let max_log_capacity = shapes
             .iter()
-            .map(|shape| shape.log_capacity)
+            .map(|s| s.log_capacity)
             .max()
             .expect("TraceOrder requires at least one AIR");
-        let pcs_max = LiftedDomain::try_canonical(max_log_capacity, pcs.log_blowup())?;
-        Ok(Self::from_sizes(
-            order,
-            |instance, _| shapes[instance],
-            pcs_max,
-            Some(params),
-            sizing.hiding_coefficients,
-        )?)
+        let pcs_max =
+            LiftedDomain::try_canonical_with_extra_capacity(max_log_capacity, pcs.log_blowup(), 1)?;
+        Ok(Self::from_sizes(order, |i, _| shapes[i], pcs_max, hiding_coefficients)?)
     }
 
     fn from_sizes(
-        original_order: TraceOrder,
+        order: TraceOrder,
         size: impl Fn(usize, u8) -> AirSize,
         pcs_max: LiftedDomain<F>,
-        blinding: Option<BlindingParams>,
         hiding_coefficients: usize,
     ) -> Result<Self, DomainError> {
         // The views share an LDE order and shift. AIR rotations use L, while PCS uses
         // the coefficient capacity, which is doubled for blinded witnesses.
-        let air_max = if blinding.is_some() {
-            LiftedDomain::try_canonical(pcs_max.log_trace_height() - 1, pcs_max.log_blowup() + 1)?
+        let air_max = if order.is_zk() {
+            LiftedDomain::try_canonical_with_extra_capacity(
+                pcs_max.log_base_height() - 1,
+                pcs_max.log_blowup() + 1,
+                1,
+            )?
         } else {
             pcs_max
         };
-        let mut airs = Vec::with_capacity(original_order.log_heights().len());
+        let mut airs = Vec::with_capacity(order.log_heights().len());
         let mut max_log_degree = 0;
         let mut quotient_bound = 0;
-        for (instance, &log_height) in original_order.log_heights().iter().enumerate() {
+        for (instance, &log_height) in order.log_heights().iter().enumerate() {
             let shape = size(instance, log_height);
             let pcs_domain = pcs_max.try_sub_domain(shape.log_capacity)?;
-            if blinding.is_some() {
+            if hiding_coefficients > 0 {
                 // Composing the native quotient with X^ℓ multiplies its degree by ℓ.
                 // Blinded sizing checked D_i ≤ B and the excess is at most M_i.
                 let native_degree = (shape.repeated_height << shape.log_quotient_degree)
                     + shape.quotient_excess
                     - 1;
-                let virtual_lift = air_max.trace_height() / shape.repeated_height;
+                let virtual_lift = air_max.base_height() / shape.repeated_height;
                 quotient_bound = quotient_bound.max(native_degree * virtual_lift + 1);
             }
             max_log_degree = max_log_degree.max(shape.log_quotient_degree);
@@ -165,18 +213,11 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
             });
         }
         let reconstruction = air_max.evaluation_domain(max_log_degree);
-        if blinding.is_none() {
+        if !order.is_zk() {
             quotient_bound = reconstruction.size();
         }
-        let blinded_order = blinding.map(|_| {
-            let mut order = original_order.instance_indices().to_vec();
-            order.sort_unstable_by_key(|&i| (airs[usize::from(i)].repeated_height, i));
-            order
-        });
         Ok(Self {
-            original_order,
-            blinded_order,
-            blinding,
+            order,
             airs,
             hiding_coefficients,
             pcs_max,
@@ -185,23 +226,20 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
         })
     }
 
-    pub(crate) fn blinding(&self) -> Option<BlindingParams> {
-        self.blinding
+    pub(crate) fn is_zk(&self) -> bool {
+        self.order.is_zk()
     }
 
     pub(crate) fn commitment_order(&self) -> &[u8] {
-        self.blinded_order
-            .as_deref()
-            .unwrap_or_else(|| self.original_order.instance_indices())
+        self.order.instance_indices()
     }
 
     pub(crate) fn positions(&self) -> impl ExactSizeIterator<Item = AirPosition> + '_ {
-        self.original_order.positions_in(self.commitment_order())
+        self.order.positions()
     }
 
     pub(crate) fn into_proof_shape(self) -> (Vec<u8>, Vec<u8>) {
-        let (heights, order) = self.original_order.into_parts();
-        (heights, self.blinded_order.unwrap_or(order))
+        self.order.into_parts()
     }
 
     /// Sample the witness on s Dᵢ Mᵢ points. Raising those points to Mᵢ/Nᵢ
@@ -211,7 +249,7 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
         instance: usize,
     ) -> (EvaluationDomain<F>, EvaluationDomain<F>) {
         let air = &self.airs[instance];
-        if self.blinding.is_none() {
+        if !self.is_zk() {
             let domain = air.pcs_domain.evaluation_domain(air.log_quotient_degree);
             return (domain, domain);
         }
@@ -233,9 +271,9 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
     }
 
     pub(crate) fn aggregate_grid(&self) -> EvaluationDomain<F> {
-        self.reconstruction.lifted().evaluation_domain(
-            self.reconstruction.log_quotient_degree() + u8::from(self.blinding.is_some()),
-        )
+        self.reconstruction
+            .lifted()
+            .evaluation_domain(self.reconstruction.log_quotient_degree() + u8::from(self.is_zk()))
     }
     /// Bind the opening layout, trusted public setup, statement inputs and original trace heights.
     pub(crate) fn observe_statement<EF, MA, C>(
@@ -247,19 +285,11 @@ impl<F: TwoAdicField> ProtocolGeometry<F> {
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
     {
-        if let Some(params) = self.blinding {
-            params.observe::<F, _>(challenger);
-            // The mask is matrix 1 of the final [quotient chunks, R] commitment.
-            // Keep its physical coordinates in the Fiat–Shamir transcript.
-            challenger.observe(F::from_u32(u32::from_be_bytes(*b"DEEP")));
-            challenger.observe(F::from_usize(2 + usize::from(setup_root.is_some())));
-            challenger.observe(F::ONE);
-        }
         if let Some(root) = setup_root {
             challenger.observe(root);
         }
-        statement.observe(challenger, self.original_order.log_heights());
-        self.original_order.observe_shape::<F, _>(challenger);
+        statement.observe(challenger, self.order.log_heights());
+        self.order.observe_shape::<F, _>(challenger);
     }
 }
 
@@ -270,5 +300,5 @@ pub(crate) fn opening_points<F: TwoAdicField, EF: ExtensionField<F>>(
     channel: &mut impl Channel<F = F>,
 ) -> [EF; 2] {
     let z: EF = pcs_max.sample_ood_point(channel);
-    [z, z * air_max.trace_subgroup().generator()]
+    [z, z * air_max.base_subgroup().generator()]
 }

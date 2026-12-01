@@ -37,22 +37,20 @@ type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitm
 /// STARK proof: per-AIR log trace heights (instance order) plus the raw
 /// transcript data.
 ///
-/// The proof carries the original heights. Both sides use them with the AIRs and protocol
-/// parameters to derive main and auxiliary commitment order. They sort by original height
-/// for ordinary witnesses and by repeated height for blinded witnesses, breaking ties by
-/// instance index. The same order determines the auxiliary scalar messages, quotient fold,
-/// and main and auxiliary PCS openings.
+/// The proof carries the original heights and, in ZK mode, the physical lift exponents. Both sides
+/// use them with the AIRs and protocol parameters to derive main and auxiliary commitment order.
+/// They sort by original height for ordinary witnesses and by repeated height for blinded
+/// witnesses, breaking ties by instance index. The same order determines the auxiliary scalar
+/// messages, quotient fold, and main and auxiliary PCS openings.
 ///
-/// [`Self::log_trace_heights`] exposes the original heights. After replay,
+/// [`Self::trace_shape`] exposes the protocol shape bytes. After replay,
 /// [`StarkProof::air_order`] maps each private commitment position to its AIR.
 // Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
 #[serde(bound(deserialize = "TranscriptData<F, Commitment<F, EF, SC>>: Deserialize<'de>"))]
 pub struct StarkProofData<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
-    /// Per-AIR log₂ trace heights, in instance order. Matches
-    /// [`crate::air::Statement::airs`] position-for-position.
-    pub(crate) log_trace_heights: Vec<u8>,
+    pub(crate) trace_shape: Vec<u8>,
     pub(crate) transcript: TranscriptData<F, Commitment<F, EF, SC>>,
 }
 
@@ -65,7 +63,7 @@ where
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("StarkProofData")
-            .field("log_trace_heights", &self.log_trace_heights)
+            .field("trace_shape", &self.trace_shape)
             .field("transcript", &self.transcript)
             .finish()
     }
@@ -77,18 +75,11 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    /// Number of traces (instances) the proof was produced for.
-    pub fn num_traces(&self) -> usize {
-        self.log_trace_heights.len()
-    }
-
-    /// Per-AIR log₂ trace heights, in instance order.
-    ///
-    /// Bound into the Fiat-Shamir transcript during verification, so a verified proof's heights
-    /// are the ones it was produced with. Security terms that scale with trace length read them
-    /// from here.
-    pub fn log_trace_heights(&self) -> &[u8] {
-        &self.log_trace_heights
+    /// Original log₂ heights in statement order, followed in ZK mode by one log₂
+    /// physical-lift exponent per AIR. Verification authenticates this entire sequence;
+    /// [`StarkProof::log_trace_heights`] exposes just the original heights after replay.
+    pub fn trace_shape(&self) -> &[u8] {
+        &self.trace_shape
     }
 
     /// Number of base-field elements in the transcript.
@@ -103,7 +94,7 @@ where
 
     /// Total byte size of the proof.
     pub fn size_in_bytes(&self) -> usize {
-        self.log_trace_heights.len() + self.transcript.size_in_bytes()
+        self.trace_shape.len() + self.transcript.size_in_bytes()
     }
 }
 
@@ -246,7 +237,7 @@ where
     {
         let config = instance.config();
         let airs = instance.statement().airs();
-        let geometry = instance.geometry(data.log_trace_heights.clone())?;
+        let geometry = instance.geometry(data.trace_shape())?;
         instance.observe_statement(&geometry, &mut challenger);
         let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
@@ -266,7 +257,7 @@ where
             &commitments,
             &geometry.pcs_max,
             points,
-            geometry.blinding().is_some(),
+            geometry.is_zk(),
             &mut channel,
         )
         .map_err(|error| match error {

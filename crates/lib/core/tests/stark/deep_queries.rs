@@ -55,7 +55,7 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
     );
     let pcs = &proof.pcs_proof;
     let deep = &pcs.deep_proof;
-    let points = [proof.z, proof.z * domain.trace_subgroup().generator()];
+    let points = [proof.z, proof.z * domain.base_subgroup().generator()];
     let reduced_ood: [QuadFelt; 2] = core::array::from_fn(|p| {
         deep.evals
             .iter()
@@ -66,7 +66,7 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
             })
             .fold(QuadFelt::ZERO, |acc, value| acc * deep.challenge_columns + *value)
     });
-    // A shorter commitment uses the low bits of the full-domain query index.
+    // A shorter tree wraps its index. The shared VM setup embeds logical rows at even leaves.
     let masks: Vec<_> = pcs
         .deep_witnesses
         .iter()
@@ -82,7 +82,11 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
                 .deep_witnesses
                 .iter()
                 .zip(&masks)
-                .flat_map(|(batch, mask)| batch.opening(index & mask).unwrap().iter_values())
+                .enumerate()
+                .flat_map(|(group, (batch, mask))| {
+                    let stride = usize::from(group == 0 && config.shared_preprocessed());
+                    batch.opening((index << stride) & mask).unwrap().iter_values()
+                })
                 .fold(QuadFelt::ZERO, |acc, value| acc * deep.challenge_columns + value);
             let point = domain.lde_coset().point_at(index as u64);
             let value = (reduced_ood[0] - reduced_row) / (points[0] - point)

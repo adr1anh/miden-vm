@@ -8,15 +8,13 @@ use rand::{SeedableRng, rngs::StdRng};
 
 use super::{BaseAir, ORIGINAL, QuotientAir};
 use crate::{
-    GenericStarkConfig, Preprocessed, PreprocessedValidationError, ProverInstance, ShapeError,
-    VerifierError, VerifierInstance,
+    GenericStarkConfig, Preprocessed, ProverInstance, ShapeError, VerifierError, VerifierInstance,
     air::{MultiAir, ProverStatement, ReductionError, Statement, log2_strict_u8},
     blinding::BlindingParams,
     domain::{Coset, DomainError, LiftedDomain, TwoAdicSubgroup},
     lmcs::{Lmcs, LmcsTree, hiding_config::HidingLmcsConfig, proof::BatchProofView},
     pcs::params::PcsParams,
     proof::{StarkOutput, StarkProof, StarkProofData, TranscriptData, TranscriptError},
-    prover::blinded::BlindedProverError,
     testing::configs::goldilocks_poseidon2::{
         DIGEST, Felt, Lmcs as TestLmcs, PackedFelt, QuadFelt, TestConfig, WIDTH, test_challenger,
         test_config,
@@ -104,7 +102,7 @@ fn check_mixed_proof(
     assert_eq!(parsed.log_trace_heights(), [5, 3, 4, 6]);
     assert_eq!(parsed.air_order(), order);
     let airs = verifier.statement().airs();
-    let geometry = verifier.geometry(proof.log_trace_heights().to_vec()).unwrap();
+    let geometry = verifier.geometry(proof.trace_shape()).unwrap();
     let mut challenger = test_challenger();
     verifier.observe_statement(&geometry, &mut challenger);
     let mut replay = VerifierTranscript::from_data(challenger, &proof.transcript);
@@ -147,7 +145,8 @@ fn check_mixed_proof(
     }
 
     // L_j(z) = P(z) / ((z^L - a_j) D a_j^(D-1)), for P(z) = z^(DL) - shift^(DL).
-    let shift = LiftedDomain::<Felt>::canonical_lde_shift(log_lde_height).unwrap();
+    let shift =
+        LiftedDomain::<Felt>::canonical_lde_shift(log_lde_height - u8::from(blinded)).unwrap();
     let roots = TwoAdicSubgroup::<Felt>::new(3).points();
     let p = z.exp_u64(512) - shift.exp_u64(512);
     assert_eq!(groups[3].len(), 1);
@@ -165,11 +164,14 @@ fn check_mixed_proof(
 
     let query = pcs.query_indices[0];
     // The tallest setup trace has 16 rows and the tallest private trace has 64 in both profiles.
-    let setup_depth = usize::from(log_lde_height) - 2;
-    assert_eq!(
-        pcs.deep_witnesses[0].path(query % (1 << setup_depth)).unwrap().len(),
-        setup_depth
-    );
+    let logical_depth = usize::from(log_lde_height) - 2;
+    let stride = usize::from(!blinded);
+    let leaf = (query % (1 << logical_depth)) << stride;
+    let setup_witness = &pcs.deep_witnesses[0];
+    assert_eq!(setup_witness.path(leaf).unwrap().len(), logical_depth + stride);
+    if !blinded {
+        assert!(setup_witness.indices().all(|index| index.is_multiple_of(2)));
+    }
     for witness in &pcs.deep_witnesses[1..] {
         assert_eq!(witness.path(query).unwrap().len(), usize::from(log_lde_height));
     }
@@ -184,11 +186,11 @@ fn check_mixed_proof(
 
 #[test]
 fn mixed_heights_reuse_public_setup_across_private_proofs() {
-    let config = config();
+    let config = config().with_shared_preprocessed();
     let params = BlindingParams { log_h: 2 };
     let make_inputs = || inputs(&[0, 1, 2, 3], &[1, 2]);
     let first = make_inputs();
-    let setup = Preprocessed::build_for_blinding(first.statement(), &config).unwrap().unwrap();
+    let setup = Preprocessed::build(first.statement(), &config).unwrap();
     // AIRs 1 and 2 claim different first rows and occupy private commitment slots 2 and 0.
     let mut swapped = first.statement().air_inputs().to_vec();
     assert_ne!(swapped[1], swapped[2]);
@@ -199,52 +201,33 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
         vec![],
     )
     .unwrap();
-    let swapped_verifier = VerifierInstance::new_blinded(
-        &config,
-        &swapped_statement,
-        Some(setup.commitment()),
-        params,
-    )
-    .unwrap();
+    let swapped_verifier =
+        VerifierInstance::new(&config, &swapped_statement, Some(setup.commitment()))
+            .unwrap()
+            .with_zk(true);
     let tree = setup.committed().tree();
     assert_eq!(tree.leaves().iter().map(Matrix::height).collect::<Vec<_>>(), [128, 256]);
-    let ordinary_setup = Preprocessed::build(first.statement(), &config).unwrap();
-    let (ordinary, statement) = ProverInstance::new(&config, make_inputs(), Some(&ordinary_setup))
+    let (ordinary, statement) = ProverInstance::new(&config, make_inputs(), Some(&setup))
         .unwrap()
         .prove(test_challenger())
         .unwrap();
     let ordinary_verifier =
-        VerifierInstance::new(&config, &statement, Some(ordinary_setup.commitment())).unwrap();
+        VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
     check_mixed_proof(&ordinary, &ordinary_verifier, false);
     let wrong_inputs =
-        VerifierInstance::new(&config, &swapped_statement, Some(ordinary_setup.commitment()))
-            .unwrap();
+        VerifierInstance::new(&config, &swapped_statement, Some(setup.commitment())).unwrap();
     assert!(wrong_inputs.verify(&ordinary.proof, test_challenger()).is_err());
 
-    assert!(matches!(
-        ProverInstance::new_blinded(&config, make_inputs(), Some(&ordinary_setup), params),
-        Err(BlindedProverError::Preprocessed(
-            PreprocessedValidationError::LdeHeightMismatch { .. }
-        ))
-    ));
     let mut roots = Vec::new();
     for (ps, seed) in [(first, 1037), (make_inputs(), 2025)] {
         let prover = ProverInstance::new_blinded(&config, ps, Some(&setup), params).unwrap();
         let (output, statement) =
             prover.prove(test_challenger(), &mut StdRng::seed_from_u64(seed)).unwrap();
-        let verifier =
-            VerifierInstance::new_blinded(&config, &statement, Some(setup.commitment()), params)
-                .unwrap();
+        let verifier = VerifierInstance::new(&config, &statement, Some(setup.commitment()))
+            .unwrap()
+            .with_zk(true);
         assert!(swapped_verifier.verify(&output.proof, test_challenger()).is_err());
         roots.push(check_mixed_proof(&output, &verifier, true));
-        let wrong = VerifierInstance::new_blinded(
-            &config,
-            &statement,
-            Some(ordinary_setup.commitment()),
-            params,
-        )
-        .unwrap();
-        assert!(wrong.verify(&output.proof, test_challenger()).is_err());
     }
     for (first, second) in roots[0].iter().zip(&roots[1]) {
         assert_ne!(first, second);
@@ -252,7 +235,7 @@ fn mixed_heights_reuse_public_setup_across_private_proofs() {
 }
 
 #[test]
-fn budget_and_mode_are_bound_even_with_identical_commitment_geometry() {
+fn verifier_authenticates_lifts_and_accepts_different_prover_budgets() {
     let base = config();
     let salts = rand::rngs::SmallRng::seed_from_u64(783);
     let hiding = HidingLmcsConfig::<PackedFelt, PackedFelt, _, _, _, WIDTH, DIGEST, 4>::new(
@@ -270,10 +253,7 @@ fn budget_and_mode_are_bound_even_with_identical_commitment_geometry() {
         .unwrap()
         .prove(test_challenger(), &mut rng)
         .unwrap();
-    let verifier = VerifierInstance::new_blinded(&config, &statement, None, params).unwrap();
-    let other =
-        VerifierInstance::new_blinded(&config, &statement, None, BlindingParams { log_h: 2 })
-            .unwrap();
+    let verifier = VerifierInstance::new(&config, &statement, None).unwrap().with_zk(true);
     let (parsed, digest) =
         StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
     assert_eq!(digest, output.digest);
@@ -292,20 +272,17 @@ fn budget_and_mode_are_bound_even_with_identical_commitment_geometry() {
         }
     }
 
-    // Feed exactly the same main root to both challengers, so that only log_h can differ.
-    let [actual, different_budget] = [&verifier, &other].map(|verifier| {
-        let geometry = verifier.geometry(vec![6]).unwrap();
-        assert_eq!(geometry.pcs_max.lde_height(), 1024);
-        assert_eq!(geometry.reconstruction.quotient_degree(), 1);
-        let mut challenger = test_challenger();
-        verifier.observe_statement(&geometry, &mut challenger);
-        let mut replay = VerifierTranscript::from_data(challenger, &output.proof.transcript);
-        replay.receive_commitment().unwrap();
-        replay.sample_algebra_element::<QuadFelt>()
-    });
-    assert_eq!(parsed.all_aux_values[0][0], statement.airs()[0].aux_value() + actual);
-    assert_ne!(actual, different_budget);
-    assert!(other.verify(&output.proof, test_challenger()).is_err());
+    let (other, _) =
+        ProverInstance::new_blinded(&config, make_inputs(), None, BlindingParams { log_h: 2 })
+            .unwrap()
+            .prove(test_challenger(), &mut rng)
+            .unwrap();
+    assert_eq!(output.proof.trace_shape(), &[6, 0]);
+    assert_eq!(other.proof.trace_shape(), output.proof.trace_shape());
+    assert_eq!(verifier.verify(&other.proof, test_challenger()).unwrap(), other.digest);
+    let mut changed = output.proof.clone();
+    changed.trace_shape[1] = 1;
+    assert!(verifier.verify(&changed, test_challenger()).is_err());
     let plain = VerifierInstance::new(&config, &statement, None).unwrap();
     assert!(plain.verify(&output.proof, test_challenger()).is_err());
     let ordinary = ProverInstance::new(&config, make_inputs(), None).unwrap();
@@ -321,7 +298,7 @@ fn malformed_blinded_proofs_fail_verification_and_structural_replay() {
         .unwrap()
         .prove(test_challenger(), &mut StdRng::seed_from_u64(1037))
         .unwrap();
-    let verifier = VerifierInstance::new_blinded(&config, &statement, None, params).unwrap();
+    let verifier = VerifierInstance::new(&config, &statement, None).unwrap().with_zk(true);
     let errors = |proof: &StarkProofData<Felt, QuadFelt, TestConfig>| {
         [
             verifier.verify(proof, test_challenger()).expect_err("verification must fail"),
@@ -331,12 +308,12 @@ fn malformed_blinded_proofs_fail_verification_and_structural_replay() {
         ]
     };
     let mut malformed = output.proof.clone();
-    malformed.log_trace_heights[0] = 200;
+    malformed.trace_shape[0] = 200;
     for error in errors(&malformed) {
         assert!(matches!(error, VerifierError::Shape(ShapeError::LogTraceHeightTooLarge { .. })));
     }
     // The original 2^29 trace fits at B=8 in Goldilocks. Its doubled capacity exceeds two-adicity.
-    malformed.log_trace_heights[0] = 29;
+    malformed.trace_shape[0] = 29;
     for error in errors(&malformed) {
         assert!(matches!(error, VerifierError::Domain(DomainError::LdeOrderTooLarge { .. })));
     }
