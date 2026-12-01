@@ -119,6 +119,9 @@ fn build_verifier_inputs(
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let vm = proof.vm();
     let stark = &vm.proof;
+    if stark.is_zk() {
+        return Err(RecursiveVerifierInputsError::UnsupportedZkProof);
+    }
     if stark.hash_fn() != HashFunction::Eidos {
         return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(stark.hash_fn()));
     }
@@ -148,6 +151,8 @@ fn build_verifier_inputs(
 /// Errors returned while building the advice for recursive verification.
 #[derive(Debug, thiserror::Error)]
 pub enum RecursiveVerifierInputsError {
+    #[error("recursive VM verification requires an ordinary proof")]
+    UnsupportedZkProof,
     #[error("proof deserialization error: {0}")]
     ProofDeserialization(String),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
@@ -333,9 +338,9 @@ mod tests {
 
     use super::*;
 
-    /// The top-level entry rejects non-Eidos proofs up front, before touching the proof bytes.
+    /// The recursive adapter checks the profile and hash before parsing the proof.
     #[test]
-    fn recursive_verifier_inputs_reject_non_eidos_proofs() {
+    fn recursive_verifier_inputs_reject_unsupported_profiles_and_hashes() {
         let proof = ExecutionProof::new(
             VmProof {
                 proof: CoreStarkProof::new(Vec::new(), HashFunction::Blake3_256),
@@ -354,6 +359,17 @@ mod tests {
         assert!(matches!(
             err,
             RecursiveVerifierInputsError::UnsupportedHashFunction(HashFunction::Blake3_256)
+        ));
+        let native = ExecutionProof::new(
+            VmProof {
+                proof: CoreStarkProof::new_zk(Vec::new(), HashFunction::Eidos),
+                precompile_root: miden_core::deferred::TRUE_DIGEST,
+            },
+            PrecompileStatus::Empty,
+        );
+        assert!(matches!(
+            RecursiveVerifierInputs::for_request(Word::default(), &native, &claim),
+            Err(RecursiveVerifierInputsError::UnsupportedZkProof)
         ));
     }
 
@@ -475,9 +491,9 @@ mod tests {
         assert_eq!(
             digest,
             [
-                22, 205, 53, 144, 42, 118, 197, 91, 246, 128, 247, 36, 82, 227, 108, 189, 167, 67,
-                115, 236, 163, 158, 131, 74, 185, 255, 112, 93, 248, 168, 19, 246
-            ],
+                210, 76, 115, 47, 160, 95, 71, 254, 233, 162, 176, 207, 109, 150, 161, 213, 107,
+                168, 122, 68, 251, 211, 9, 183, 68, 3, 218, 214, 19, 14, 71, 174
+            ]
         );
     }
 }

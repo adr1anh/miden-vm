@@ -4,27 +4,41 @@ End-to-end proving for the lifted STARK protocol using LMCS commitments
 and the lifted FRI PCS. Supports multiple traces of different power-of-two
 heights of at least 2 rows via virtual lifting.
 
-Protocol-level overview lives in `miden-stark/README.md`.
+See the [lifted STARK protocol overview](../../README.md).
 
 ## Entry Points
 
 | Item | Purpose |
 |------|---------|
-| `prove` | Prove one or more AIR instances |
+| `ProverInstance::new` | Validate the ordinary prover inputs and setup |
+| `ProverInstance::new_blinded` | Validate the inputs and plan witness and quotient blinding |
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 
-```text
-prove(config, &prover_statement, challenger)
+For an ordinary proof, pass the setup built by `Preprocessed::build` when the AIRs declare preprocessed columns.
+
+```rust,ignore
+let setup = Preprocessed::build(prover_statement.statement(), &config);
+let prover = ProverInstance::new(&config, prover_statement, setup.as_ref())?;
+let (output, statement) = prover.prove(challenger)?;
+```
+
+For a blinded proof, build the corresponding setup with `Preprocessed::build_for_blinding`
+and supply a privately seeded cryptographic RNG when proving.
+
+```rust,ignore
+let setup = Preprocessed::build_for_blinding(prover_statement.statement(), &config)?;
+let prover = ProverInstance::new_blinded(&config, prover_statement, setup.as_ref(), params)?;
+let (output, statement) = prover.prove(challenger, &mut rng)?;
 ```
 
 A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
 and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and
 `observe(challenger, ...)` (defaults: zero `aux_inputs` budget, no cross-AIR assertions,
 and framed observation of the total public-input count, flattened `air_inputs`, `max_aux_inputs()`,
-`aux_inputs.len()`, then `aux_inputs`; the protocol observes instance count and
-`log_heights` after that hook). Each AIR builds its auxiliary trace via
+`aux_inputs.len()`, then `aux_inputs`; the protocol then observes the shape length, original log heights
+and, in ZK mode, the physical lift exponents). Each AIR builds its auxiliary trace via
 `LiftedAir::build_aux_trace_with_preprocessed`. The default delegates to
 `build_aux_trace` for AIRs that do not use the cached preprocessed trace.
 
@@ -36,38 +50,45 @@ with `traces()` (per-AIR main witness traces in instance order); `ProverStatemen
 validates the trace shape. The same `MultiAir` drives both proving and
 verification — the verifier takes the `Statement`, the prover the `ProverStatement`.
 
-The proof is written into the provided transcript channel. This crate does not
-prescribe the *initial* challenger state used for Fiat-Shamir.
+Both methods create the transcript channel from the supplied challenger.
+`output.proof` contains the original heights and the transcript data.
 
 ## Fiat-Shamir / transcript binding
 
 The caller must bind protocol parameters and AIR configurations into the
-challenger before calling `prove`. The wire-format AIR ordering is derived
-deterministically from the trace heights (no explicit `air_order` to bind).
-The statement's `air_inputs` and `aux_inputs` are absorbed by
-`Statement::observe` using the `MultiAir::observe` framing; the protocol then
-observes the instance count and log trace heights in instance order. See the
-Rust module-level docs for the full contract and code examples.
+challenger before calling `prove`. Bind the AIRs in instance order. The prover
+and verifier derive [commitment order](../../README.md#air-ordering) from the
+AIRs and proof shape. Both modes observe the public setup root and statement inputs, then
+the length and contents of the shape. ZK appends each AIR's physical lift exponent to
+the original log heights in instance order. The prover chooses its mask budget privately.
 
 ## Protocol flow
 
-0. Absorb caller-supplied inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger.
-1. Validate trace dimensions against AIR definition.
-2. Commit main trace LDE on nested coset (bit-reversed), observe commitment.
-3. Sample aux randomness, build aux trace, commit aux LDE.
-4. Sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
-5. Build periodic LDEs for periodic columns.
-6. Compute each AIR's quotient on its native quotient coset.
-7. Lift and accumulate per-AIR quotients onto the max quotient domain.
-8. Commit quotient chunks via fused iDFT + scaling + DFT pipeline.
-9. Sample OOD point `z` (rejection-sampled outside trace domain), derive `z_next`.
-10. Open via PCS at `[z, z_next]` for main, aux, and quotient trees.
+1. Validate the instance and bind the profile, public setup, statement, and original heights as
+   described above.
+2. Commit the main trace LDEs and send the root. Draw the auxiliary randomness, build and commit the
+   auxiliary traces, then send the auxiliary root and each AIR's auxiliary scalar values in
+   commitment order.
+3. Draw the constraint folding challenge `alpha` and the cross-AIR folding challenge `beta`.
+4. Evaluate each AIR's quotient in commitment order. Read main and auxiliary matrices at their
+   commitment position, public inputs by AIR instance index, and setup columns by their public setup
+   position. Upsample each quotient as needed and fold with `beta`.
+5. Encode the aggregate quotient and send its commitment. The ordinary encoder reshapes the
+   evaluations by coset and uses a fused transform. The blinded encoder interpolates on each of
+   the `D` reconstruction cosets and one supplementary coset. The extra sample in each coefficient
+   row determines the high quotient term absorbed by the final chunk. To evaluate the masked
+   witness, quotient chunks, and DEEP mask on the PCS domain, the prover splits its `B·K` points
+   into `B` cosets of size `K`, the polynomial capacity. Each forward FFT works on `K` rows and
+   produces one contiguous block of the commitment's bit-reversed evaluations.
+6. Sample a nonzero OOD point `z` outside the PCS trace subgroup and LDE coset. Derive `z_next` by
+   multiplying by the generator of the batch's AIR trace subgroup. Open the source matrices from the
+   optional setup, main, auxiliary, and quotient commitments at both points.
 
 ## Mathematical background
 
-This section assumes familiarity with classic STARKs and focuses on what
-changes with **lifting** — how the prover avoids work on the largest
-("lifted") domains. All sizes are powers of two.
+The derivation below describes ordinary proofs, where the witness and public selector
+sampling domains coincide. For physical repetition, the blinded sampling domains, and
+the trailing mask, see [Blinded proofs](../../README.md#blinded-proofs).
 
 ### Domains and cosets
 
@@ -80,7 +101,7 @@ Let:
   $n_j D_j$. Let $D_{\max} = \max_j D_j$.
 - $B$ be the **PCS/FRI blowup** used for commitment domains, with
   $D_{\max} \le B$.
-- $g$ be the fixed multiplicative shift (`F::GENERATOR`).
+- $g$ be the canonical coset shift for the maximum LDE order.
 
 Define two-adic subgroups:
 

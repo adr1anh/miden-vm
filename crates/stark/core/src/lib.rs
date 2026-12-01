@@ -70,6 +70,7 @@ extern crate std;
 // ============================================================================
 
 pub mod air;
+mod blinding;
 pub mod config;
 pub mod debug;
 pub(crate) mod domain;
@@ -80,6 +81,7 @@ mod order;
 pub mod pcs;
 mod preprocessed;
 pub mod proof;
+mod protocol;
 pub mod prover;
 pub mod recursive;
 pub mod security;
@@ -88,6 +90,7 @@ pub mod transcript;
 pub(crate) mod util;
 pub mod verifier;
 
+pub use blinding::{BlindingParams, BlindingPlanError};
 pub use config::{GenericStarkConfig, StarkConfig};
 pub use debug::check_constraints;
 // `domain` and `order` are internal modules. Their error types surface through the public
@@ -98,7 +101,7 @@ pub use domain::{
 };
 pub use order::ShapeError;
 pub use preprocessed::{Preprocessed, PreprocessedValidationError};
-pub use prover::{ProverError, ProverInstance};
+pub use prover::{BlindedProverError, BlindedProverInstance, ProverError, ProverInstance};
 pub use verifier::{VerifierError, VerifierInstance};
 
 // ============================================================================

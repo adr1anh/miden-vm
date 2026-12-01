@@ -28,10 +28,10 @@ const COMPLETE_PROOF_DISCRIMINANT: u8 = 1;
 
 /// The recursive VM verifier root declared by proofs from the current prover.
 pub const CURRENT_VM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(3223954665599901117),
-    crate::Felt::new_unchecked(8073916412432927369),
-    crate::Felt::new_unchecked(9007241368715754818),
-    crate::Felt::new_unchecked(8246585383530848516),
+    crate::Felt::new_unchecked(7814754006078461134),
+    crate::Felt::new_unchecked(1847028620611654353),
+    crate::Felt::new_unchecked(6045089755003577919),
+    crate::Felt::new_unchecked(1158431932735925678),
 ]);
 /// The recursive precompile verifier root declared by proofs from the current prover.
 pub const CURRENT_PVM_VERIFIER_ROOT: Word = Word::new([
@@ -248,16 +248,15 @@ impl Deserializable for PrecompileProof {
 /// not affect compatibility checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionProofCompatibility {
-    format: u8,
     vm_verifier_roots: Vec<Word>,
     pvm_verifier_roots: Vec<Word>,
 }
 
 impl ExecutionProofCompatibility {
-    /// Execution proof transport format carrying portable singleton witnesses.
-    pub const FORMAT_V2: u8 = 2;
+    /// The current transport carries the proving mode in each STARK proof.
+    pub const FORMAT: u8 = 5;
 
-    /// Creates a proof compatibility declaration for format `2`.
+    /// Creates a compatibility declaration for the current proof format.
     ///
     /// # Errors
     ///
@@ -273,11 +272,7 @@ impl ExecutionProofCompatibility {
             return Err(ExecutionProofCompatibilityError::DuplicatePvmVerifierRoot);
         }
 
-        Ok(Self {
-            format: Self::FORMAT_V2,
-            vm_verifier_roots,
-            pvm_verifier_roots,
-        })
+        Ok(Self { vm_verifier_roots, pvm_verifier_roots })
     }
 
     /// Returns the compatibility declared by proofs produced by the current prover.
@@ -288,7 +283,7 @@ impl ExecutionProofCompatibility {
 
     /// Returns the transport format.
     pub const fn format(&self) -> u8 {
-        self.format
+        Self::FORMAT
     }
 
     /// Returns the VM verifier roots which can be used to verify this proof.
@@ -426,40 +421,9 @@ impl ExecutionProof {
 
 impl Serializable for ExecutionProof {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        target.write_u8(self.compatibility.format);
+        target.write_u8(ExecutionProofCompatibility::FORMAT);
         self.compatibility.vm_verifier_roots.write_into(target);
         self.compatibility.pvm_verifier_roots.write_into(target);
-        self.write_into_v2(target);
-    }
-}
-
-impl Deserializable for ExecutionProof {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        let format = source.read_u8()?;
-        if format != ExecutionProofCompatibility::FORMAT_V2 {
-            return Err(DeserializationError::InvalidValue(format!(
-                "unsupported execution proof format {format}"
-            )));
-        }
-
-        let vm_verifier_roots = Vec::<Word>::read_from(source)?;
-        let pvm_verifier_roots = Vec::<Word>::read_from(source)?;
-        let compatibility = ExecutionProofCompatibility::new(vm_verifier_roots, pvm_verifier_roots)
-            .map_err(|error| DeserializationError::InvalidValue(error.to_string()))?;
-
-        Self::read_from_v2(source, compatibility)
-    }
-
-    fn min_serialized_size() -> usize {
-        u8::min_serialized_size()
-            + Vec::<Word>::min_serialized_size()
-            + Vec::<Word>::min_serialized_size()
-            + ExecutionProof::min_serialized_size_v2()
-    }
-}
-
-impl ExecutionProof {
-    fn write_into_v2<W: ByteWriter>(&self, target: &mut W) {
         match &self.precompile {
             PrecompileStatus::Deferred(precompile) => {
                 target.write_u8(DEFERRED_PROOF_DISCRIMINANT);
@@ -478,11 +442,22 @@ impl ExecutionProof {
             },
         }
     }
+}
 
-    fn read_from_v2<R: ByteReader>(
-        source: &mut R,
-        compatibility: ExecutionProofCompatibility,
-    ) -> Result<Self, DeserializationError> {
+impl Deserializable for ExecutionProof {
+    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
+        let format = source.read_u8()?;
+        if format != ExecutionProofCompatibility::FORMAT {
+            return Err(DeserializationError::InvalidValue(format!(
+                "unsupported execution proof format {format}"
+            )));
+        }
+
+        let vm_verifier_roots = Vec::<Word>::read_from(source)?;
+        let pvm_verifier_roots = Vec::<Word>::read_from(source)?;
+        let compatibility = ExecutionProofCompatibility::new(vm_verifier_roots, pvm_verifier_roots)
+            .map_err(|error| DeserializationError::InvalidValue(error.to_string()))?;
+
         let discriminant = source.read_u8()?;
         if !matches!(discriminant, DEFERRED_PROOF_DISCRIMINANT | COMPLETE_PROOF_DISCRIMINANT) {
             return Err(DeserializationError::InvalidValue(format!(
@@ -505,8 +480,11 @@ impl ExecutionProof {
         Ok(Self { compatibility, vm, precompile })
     }
 
-    fn min_serialized_size_v2() -> usize {
+    fn min_serialized_size() -> usize {
         u8::min_serialized_size()
+            + Vec::<Word>::min_serialized_size()
+            + Vec::<Word>::min_serialized_size()
+            + u8::min_serialized_size()
             + VmProof::min_serialized_size()
             + Option::<PrecompileProof>::min_serialized_size()
     }
@@ -564,7 +542,7 @@ pub enum ExecutionProofError {
 // STARK PROOF
 // ================================================================================================
 
-/// A serialized STARK proof and the hash function used during proof generation.
+/// A serialized STARK proof with its hash function and proving mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
@@ -573,12 +551,23 @@ pub enum ExecutionProofError {
 pub struct StarkProof {
     bytes: Vec<u8>,
     hash_fn: HashFunction,
+    zk: bool,
 }
 
 impl StarkProof {
-    /// Creates a new instance of [StarkProof] from proof bytes and hash function.
+    /// Wraps an ordinary STARK proof with its hash function.
     pub const fn new(bytes: Vec<u8>, hash_fn: HashFunction) -> Self {
-        Self { bytes, hash_fn }
+        Self { bytes, hash_fn, zk: false }
+    }
+
+    /// Wraps a blinded STARK proof with its hash function.
+    pub const fn new_zk(bytes: Vec<u8>, hash_fn: HashFunction) -> Self {
+        Self { bytes, hash_fn, zk: true }
+    }
+
+    /// Whether verification must use the blinded opening layout.
+    pub const fn is_zk(&self) -> bool {
+        self.zk
     }
 
     /// Returns the serialized STARK proof bytes.
@@ -591,14 +580,15 @@ impl StarkProof {
         self.hash_fn
     }
 
-    /// Returns the serialized STARK proof bytes and hash function.
-    pub fn into_parts(self) -> (Vec<u8>, HashFunction) {
-        (self.bytes, self.hash_fn)
+    /// Returns the serialized STARK proof bytes, hash function and ZK mode flag.
+    pub fn into_parts(self) -> (Vec<u8>, HashFunction, bool) {
+        (self.bytes, self.hash_fn, self.zk)
     }
 }
 
 impl Serializable for StarkProof {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
+        target.write_bool(self.zk);
         self.bytes.write_into(target);
         self.hash_fn.write_into(target);
     }
@@ -606,6 +596,7 @@ impl Serializable for StarkProof {
 
 impl Deserializable for StarkProof {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
+        let zk = source.read_bool()?;
         let byte_count = source.read_usize()?;
         if byte_count > MAX_STARK_PROOF_BYTES {
             return Err(DeserializationError::InvalidValue(format!(
@@ -614,7 +605,7 @@ impl Deserializable for StarkProof {
         }
         let bytes = source.read_many_iter::<u8>(byte_count)?.collect::<Result<Vec<_>, _>>()?;
         let hash_fn = HashFunction::read_from(source)?;
-        Ok(Self::new(bytes, hash_fn))
+        Ok(Self { bytes, hash_fn, zk })
     }
 
     fn read_from_bytes(bytes: &[u8]) -> Result<Self, DeserializationError> {
@@ -623,7 +614,9 @@ impl Deserializable for StarkProof {
     }
 
     fn min_serialized_size() -> usize {
-        Vec::<u8>::min_serialized_size() + HashFunction::min_serialized_size()
+        u8::min_serialized_size()
+            + Vec::<u8>::min_serialized_size()
+            + HashFunction::min_serialized_size()
     }
 }
 
@@ -772,16 +765,37 @@ mod tests {
         let bytes = proof.to_bytes();
         let decoded = ExecutionProof::read_from_bytes(&bytes).unwrap();
 
-        assert_eq!(bytes[0], ExecutionProofCompatibility::FORMAT_V2);
+        assert_eq!(bytes[0], ExecutionProofCompatibility::FORMAT);
         assert_eq!(decoded, proof);
-        assert_eq!(decoded.compatibility().format(), ExecutionProofCompatibility::FORMAT_V2);
+        assert_eq!(decoded.compatibility().format(), ExecutionProofCompatibility::FORMAT);
         assert_eq!(decoded.compatibility().vm_verifier_roots(), &[root(11), root(12)]);
         assert_eq!(decoded.compatibility().pvm_verifier_roots(), &[root(21)]);
     }
 
     #[test]
+    fn stark_mode_is_canonical_in_standalone_and_execution_proofs() {
+        for stark in [
+            StarkProof::new(Vec::new(), HashFunction::Eidos),
+            StarkProof::new_zk(Vec::new(), HashFunction::Eidos),
+        ] {
+            let mut bytes = stark.to_bytes();
+            assert_eq!(bytes[0], u8::from(stark.is_zk()));
+            assert_eq!(StarkProof::read_from_bytes(&bytes).unwrap(), stark);
+            bytes[0] = 2;
+            assert!(StarkProof::read_from_bytes(&bytes).is_err());
+
+            let vm = VmProof {
+                proof: stark,
+                precompile_root: TRUE_DIGEST,
+            };
+            let proof = ExecutionProof::new(vm, PrecompileStatus::Empty);
+            assert_eq!(ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap(), proof);
+        }
+    }
+
+    #[test]
     fn versioned_proof_decoder_rejects_unknown_format_before_body() {
-        for version in [0, 1, ExecutionProofCompatibility::FORMAT_V2 + 1] {
+        for version in [0, 1, 2, 3, 4, ExecutionProofCompatibility::FORMAT + 1] {
             let error = ExecutionProof::read_from_bytes(&[version]).unwrap_err();
             assert!(matches!(error, DeserializationError::InvalidValue(message)
                 if message.contains("unsupported execution proof format")));
@@ -808,7 +822,7 @@ mod tests {
 
     #[test]
     fn versioned_proof_decoder_applies_the_input_budget_to_root_lists() {
-        let mut bytes = vec![ExecutionProofCompatibility::FORMAT_V2];
+        let mut bytes = vec![ExecutionProofCompatibility::FORMAT];
         bytes.write_usize(usize::MAX);
 
         let error = ExecutionProof::read_from_bytes(&bytes).unwrap_err();
@@ -833,7 +847,7 @@ mod tests {
         let proof_bytes = proof.to_bytes();
         let body = &proof_bytes[version_prefix().len()..];
 
-        let mut duplicate_vm = vec![ExecutionProofCompatibility::FORMAT_V2];
+        let mut duplicate_vm = vec![ExecutionProofCompatibility::FORMAT];
         vec![root(1), root(1)].write_into(&mut duplicate_vm);
         Vec::<Word>::new().write_into(&mut duplicate_vm);
         duplicate_vm.extend_from_slice(body);
@@ -842,7 +856,7 @@ mod tests {
             matches!(error, DeserializationError::InvalidValue(message) if message.contains("VM verifier roots must not contain duplicates"))
         );
 
-        let mut duplicate_pvm = vec![ExecutionProofCompatibility::FORMAT_V2];
+        let mut duplicate_pvm = vec![ExecutionProofCompatibility::FORMAT];
         Vec::<Word>::new().write_into(&mut duplicate_pvm);
         vec![root(2), root(2)].write_into(&mut duplicate_pvm);
         duplicate_pvm.extend_from_slice(body);
@@ -856,38 +870,39 @@ mod tests {
     fn proof_minimum_serialized_sizes_match_shortest_canonical_encodings() {
         let stark = StarkProof::new(Vec::new(), HashFunction::Eidos);
         assert_eq!(StarkProof::min_serialized_size(), stark.to_bytes().len());
-        assert_eq!(StarkProof::min_serialized_size(), 2);
+        assert_eq!(StarkProof::min_serialized_size(), 3);
 
         let vm = VmProof {
             proof: stark,
             precompile_root: TRUE_DIGEST,
         };
         assert_eq!(VmProof::min_serialized_size(), vm.to_bytes().len());
-        assert_eq!(VmProof::min_serialized_size(), 34);
+        assert_eq!(VmProof::min_serialized_size(), 35);
 
         let empty = PrecompileProof {
             proof: StarkProof::new(Vec::new(), HashFunction::Eidos),
             roots: Vec::new(),
         };
         assert_eq!(PrecompileProof::min_serialized_size(), empty.to_bytes().len());
-        assert_eq!(PrecompileProof::min_serialized_size(), 3);
+        assert_eq!(PrecompileProof::min_serialized_size(), 4);
 
         let singleton = PrecompileProof {
             proof: StarkProof::new(Vec::new(), HashFunction::Eidos),
             roots: alloc::vec![root(1)],
         };
-        assert_eq!(singleton.to_bytes().len(), 35);
+        assert_eq!(singleton.to_bytes().len(), 36);
 
         let proofs = alloc::vec![singleton.clone(), singleton];
         let bytes = proofs.to_bytes();
-        assert_eq!(bytes.len(), 71);
-        let decoded = Vec::<PrecompileProof>::read_from_bytes_with_budget(&bytes, 71).unwrap();
+        assert_eq!(bytes.len(), 73);
+        let decoded = Vec::<PrecompileProof>::read_from_bytes_with_budget(&bytes, 73).unwrap();
         assert_eq!(decoded.to_bytes(), bytes);
     }
 
     #[test]
     fn stark_proof_decoder_rejects_oversized_length_before_payload() {
         let mut bytes = Vec::new();
+        bytes.write_bool(false);
         bytes.write_usize(MAX_STARK_PROOF_BYTES + 1);
 
         let error = StarkProof::read_from_bytes(&bytes).unwrap_err();
@@ -991,12 +1006,12 @@ mod tests {
         assert!(ExecutionProof::read_from_bytes(&bad_discriminant).is_err());
 
         let canonical = versioned(vm_proof(TRUE_DIGEST), PrecompileStatus::Empty).to_bytes();
-        let prefix_len = version_prefix().len();
-        assert_eq!(canonical[prefix_len + 1], 3, "one STARK byte uses a one-byte vint encoding");
-        let mut noncanonical = canonical[..prefix_len + 1].to_vec();
+        let length_offset = version_prefix().len() + 2; // precompile discriminant and STARK mode
+        assert_eq!(canonical[length_offset], 3, "one STARK byte uses a one-byte vint encoding");
+        let mut noncanonical = canonical[..length_offset].to_vec();
         noncanonical.push(0);
         noncanonical.extend_from_slice(&1u64.to_le_bytes());
-        noncanonical.extend_from_slice(&canonical[prefix_len + 2..]);
+        noncanonical.extend_from_slice(&canonical[length_offset + 1..]);
         let error = ExecutionProof::read_from_bytes(&noncanonical).unwrap_err();
         assert!(
             matches!(error, DeserializationError::InvalidValue(message) if message.contains("not canonically encoded"))
@@ -1004,6 +1019,7 @@ mod tests {
 
         let mut oversized_proof = version_prefix();
         oversized_proof.write_u8(COMPLETE_PROOF_DISCRIMINANT);
+        oversized_proof.write_bool(false);
         oversized_proof.write_usize(MAX_STARK_PROOF_BYTES + 1);
         let error = ExecutionProof::read_from_bytes(&oversized_proof).unwrap_err();
         assert!(
@@ -1039,8 +1055,9 @@ mod proof_arbitrary {
                     Just(HashFunction::Keccak),
                     Just(HashFunction::Eidos),
                 ],
+                any::<bool>(),
             )
-                .prop_map(|(bytes, hash_fn)| StarkProof::new(bytes, hash_fn))
+                .prop_map(|(bytes, hash_fn, zk)| Self { bytes, hash_fn, zk })
                 .boxed()
         }
     }
@@ -1050,7 +1067,6 @@ mod proof_arbitrary {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // DeferredRoot is a Word alias; both fields are any-valid.
             (any::<StarkProof>(), any::<Word>())
                 .prop_map(|(proof, precompile_root)| Self { proof, precompile_root })
                 .boxed()

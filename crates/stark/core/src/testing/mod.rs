@@ -15,15 +15,19 @@ pub mod fri_vectors;
 pub mod params;
 
 #[cfg(test)]
+mod test_blinded_quotient;
+#[cfg(test)]
 mod test_external_assertions;
 #[cfg(test)]
 mod test_multi_aux_alignment;
 #[cfg(test)]
-mod test_per_air_degree;
+pub(crate) mod test_per_air_degree;
 #[cfg(test)]
 mod test_preprocessed;
 #[cfg(test)]
 mod test_tiny_air;
+#[cfg(test)]
+mod test_witness_blinding;
 
 // Re-export commonly used params at the module level for convenience.
 use alloc::vec::Vec;
@@ -47,9 +51,9 @@ pub use crate::{
     lmcs::{Lmcs, LmcsTree},
     pcs::{
         deep::interpolate::PointQuotients, fri::fold::FriFold, params::PcsParams,
-        prover::open_with_channel,
+        prover::open_sources_with_channel as open_with_channel,
     },
-    prover::quotient::commit_quotient,
+    prover::{commit::coefficient_lde, quotient::commit_quotient},
 };
 
 // =============================================================================

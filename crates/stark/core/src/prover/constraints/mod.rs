@@ -19,12 +19,13 @@ use p3_field::{
 use p3_matrix::{Matrix, bitrev::BitReversedMatrixView, dense::RowMajorMatrixView};
 #[cfg(feature = "concurrent")]
 use p3_maybe_rayon::prelude::*;
-use packed_row_bitrev::collect_vertically_packed_row_pair_bitrev_into;
+use packed_row_bitrev::{MAX_PACKING_WIDTH, collect_vertically_packed_row_pair_bitrev_into};
 
 use crate::{
     air::{LiftedAir, RowWindow, symbolic::ConstraintLayout},
-    domain::{Coset, EvaluationDomain},
+    domain::EvaluationDomain,
     prover::periodic::PeriodicLde,
+    selectors::Selectors,
 };
 
 /// Row-blocks (`i_start = r * packing_width`) processed per rayon task.
@@ -40,27 +41,27 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 /// per-AIR quotient evaluations (constraint numerator divided by `Z_{H_j}`)
 /// into `output`.
 ///
-/// `coset` is the AIR's native quotient evaluation coset `gJ_j` of size `n_j * D_j`,
-/// where `n_j` is the AIR's trace height and `D_j = 2^log_quotient_degree` is its
-/// per-AIR constraint-degree bound. For each point on `gJ_j` we evaluate every
+/// `eval_domain` contains `n_j * s` points, where `n_j` is the native row count and
+/// `s` is the sampling factor (`D_j` for ordinary quotients, `2 D_j` for blinded ones).
+/// For each point on the coset `gJ_j` we evaluate every
 /// constraint, fold with powers of `alpha`, multiply by the precomputed `1 / Z_H`
 /// value, and write the result:
 ///
 /// `output[i] = folded_constraints(x_i) / Z_{H_j}(x_i)`.
 ///
-/// `inv_z_h` is a length-`D_j` slice: `Z_{H_j}(x)` takes only `D_j` distinct
-/// values over `gJ_j` by periodicity, so batch-inverting them once suffices
-/// (use [`crate::domain::EvaluationDomain::inv_vanishing_evals`]). Fusing the
-/// divide into the write loop saves a second pass over the `n_j · D_j`-point
-/// output buffer.
+/// Advancing `s` samples multiplies the point by a generator of `H_j`, leaving
+/// `Z_{H_j}(x) = x^n_j − 1` unchanged. [`crate::domain::EvaluationDomain::inv_vanishing_evals`]
+/// batch-inverts the `s` distinct values to produce `inv_z_h`. Multiplying by these
+/// inverses as we write the output saves a second pass over the buffer.
 ///
-/// `output` must be a fresh zero-initialized buffer of length `n_j * D_j`; each
-/// point is written once. Upsampling to the batch-wide target and beta-accumulation
+/// `grid_index` maps each output slot to its point on the full native grid. Each
+/// requested point is written once. Upsampling to the batch-wide target and beta-accumulation
 /// into the shared quotient accumulator happen in the caller.
 ///
 /// Trace views must be [`BitReversedMatrixView`] over dense row-major storage (as
 /// returned by [`crate::prover::commit::Committed::evals_on_quotient_domain`]), in
-/// natural order on `gJ_j`.
+/// natural order on `gJ_j`. Under physical repetition the preprocessed view and
+/// `selectors` cover the original, shorter grid. They cycle at their own heights.
 ///
 /// Uses SIMD-packed parallel iteration via rayon for optimal performance:
 /// - Processes `WIDTH` points simultaneously using packed field types
@@ -75,18 +76,19 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 /// collapses them into one numerator polynomial while preserving soundness (a non-zero
 /// constraint survives with high probability).
 ///
-/// Why we evaluate on the native coset: the quotient `Q_j = C_j / Z_{H_j}` has degree
-/// `< n_j * D_j` by construction, so `n_j * D_j` evaluation points suffice to determine
-/// it. The committed LDE coset (size `n_j * B`, with `B >= D_j`) contains `gJ_j` as a
-/// subset, so the truncated view the caller passes in is zero-copy.
+/// The native quotient has degree `< n_j * s` and is determined by its samples on
+/// `gJ_j`. This coset shares the committed LDE's shift and its size divides the LDE
+/// size, so its rows form a prefix in bit-reversed storage that callers can borrow.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_constraints_into<F, EF, A>(
     output: &mut [EF],
+    grid_index: impl Fn(usize) -> usize + Sync,
     air: &A,
     main_on_gj: &BitReversedMatrixView<RowMajorMatrixView<'_, F>>,
     preprocessed_on_gj: Option<&BitReversedMatrixView<RowMajorMatrixView<'_, F>>>,
     aux_on_gj: &BitReversedMatrixView<RowMajorMatrixView<'_, F>>,
     eval_domain: &EvaluationDomain<F>,
+    selectors: &Selectors<Vec<F>>,
     alpha: EF,
     randomness: &[EF],
     public_values: &[F],
@@ -104,28 +106,11 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     type P<F> = PackedVal<F>;
     type PE<F, EF> = PackedExt<F, EF>;
 
-    let quotient_degree = eval_domain.quotient_degree();
-    let gj_height = eval_domain.size();
-    assert_eq!(output.len(), gj_height);
+    let row_stride = eval_domain.sampling_factor();
     let width = P::<F>::WIDTH;
-
-    assert!(
-        gj_height < width || gj_height.is_multiple_of(width),
-        "quotient height must be smaller than or divisible by packing width"
-    );
-    assert_eq!(inv_z_h.len(), quotient_degree, "inv_z_h length must equal D_j");
-    // Bitmask for `i % inv_z_h.len()`; len is `2^log_blowup` by construction.
+    assert_eq!(inv_z_h.len(), row_stride, "inv_z_h length must equal the sampling factor");
+    // The inverse table has power-of-two length s, so i & (s - 1) selects i mod s.
     let inv_z_h_mask: usize = inv_z_h.len() - 1;
-
-    // Precompute selectors over the quotient evaluation coset.
-    let mut sels = eval_domain.selectors();
-    if gj_height < width {
-        // Packed arithmetic is lane-wise. Pad the unused selector lanes; trace and periodic
-        // readers wrap around the domain, and only the real output lanes are written below.
-        sels.is_first_row.resize(width, F::ZERO);
-        sels.is_last_row.resize(width, F::ZERO);
-        sels.is_transition.resize(width, F::ZERO);
-    }
 
     // ─── Decompose alpha powers by constraint layout ───
     let aux_ef_width = air.aux_width();
@@ -175,14 +160,20 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let r = g * ROW_BLOCKS_PER_PARALLEL_TASK + sub_r;
             let i_start = r * width;
 
-            // Extract packed selectors from precomputed vectors
-            let selectors = sels.packed_at::<P<F>>(i_start);
+            // The final partial pack may repeat a lane. Only actual samples are written.
+            // Build the lane mapping once for all witness columns, selectors and periodic values.
+            let mut rows = [0usize; MAX_PACKING_WIDTH];
+            let rows = &mut rows[..width];
+            for (lane, row) in rows.iter_mut().enumerate() {
+                *row = grid_index(i_start + lane.min(chunk.len() - 1));
+            }
+            let selectors = selectors.packed_at::<P<F>>(rows);
 
             // Get main trace as packed row pair (stays in base field)
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                 &main_trace_view,
-                i_start,
-                quotient_degree,
+                rows,
+                row_stride,
                 main_buf,
             );
             let main_mat = RowMajorMatrixView::new(main_buf.as_slice(), main_width);
@@ -193,8 +184,8 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let preprocessed = if let Some(view) = preproc_trace_view.as_ref() {
                 collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                     view,
-                    i_start,
-                    quotient_degree,
+                    rows,
+                    row_stride,
                     preproc_buf,
                 );
                 let m = RowMajorMatrixView::new(preproc_buf.as_slice(), preprocessed_width);
@@ -207,8 +198,8 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             // Get aux trace as packed row pair and convert to packed extension field
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                 &aux_trace_view,
-                i_start,
-                quotient_degree,
+                rows,
+                row_stride,
                 aux_base_buf,
             );
 
@@ -224,7 +215,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let aux_mat = RowMajorMatrixView::new(aux_pe_buf.as_slice(), aux_ef_width);
 
             // Get packed periodic values
-            let periodic_values: Vec<P<F>> = periodic_lde.packed_values_at(i_start).collect();
+            let periodic_values: Vec<P<F>> = periodic_lde.packed_values_at(rows).collect();
 
             // Build packed folder and evaluate constraints
             let mut folder: ProverConstraintFolder<'_, F, EF, P<F>, PE<F, EF>> =
@@ -251,12 +242,10 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             air.eval(&mut folder, &data);
             let folded = folder.finalize_constraints();
 
-            // Unpack the folded result, multiply by 1/Z_H (modular indexing since Z_H
-            // takes only D_j distinct values on gJ_j), and write into the output chunk.
             for (k, (slot, val)) in
                 chunk.iter_mut().zip(PE::<F, EF>::to_ext_iter([folded])).enumerate()
             {
-                *slot = val * inv_z_h[(i_start + k) & inv_z_h_mask];
+                *slot = val * inv_z_h[rows[k] & inv_z_h_mask];
             }
         }
     };

@@ -8,9 +8,7 @@ extern crate std;
 use alloc::{boxed::Box, sync::Arc};
 
 #[cfg(test)]
-use miden_air::vm::{MidenMultiAir, config};
-#[cfg(test)]
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 // RE-EXPORTS
 // ================================================================================================
 pub use miden_core::{
@@ -25,16 +23,11 @@ pub use miden_core::{
 };
 use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
-    proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
+    proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT},
 };
-#[cfg(test)]
-use miden_stark::air::Statement;
 pub use miden_stark::security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
-#[cfg(test)]
-use miden_vm_stark::setup::config::eidos_config;
 
 struct VerifierSupport {
-    format: u8,
     accepted_vm_roots: &'static [Word],
     accepted_pvm_roots: &'static [Word],
 }
@@ -42,9 +35,6 @@ struct VerifierSupport {
 impl VerifierSupport {
     fn check(&self, proof: &ExecutionProof) -> Result<(), VerificationError> {
         let compatibility = proof.compatibility();
-        if compatibility.format() != self.format {
-            return Err(VerificationError::UnsupportedProofFormat(compatibility.format()));
-        }
         if !roots_overlap(compatibility.vm_verifier_roots(), self.accepted_vm_roots) {
             return Err(VerificationError::IncompatibleVmVerifier);
         }
@@ -56,8 +46,7 @@ impl VerifierSupport {
     }
 }
 
-const VERIFIER_SUPPORT_V2: VerifierSupport = VerifierSupport {
-    format: ExecutionProofCompatibility::FORMAT_V2,
+const VERIFIER_SUPPORT: VerifierSupport = VerifierSupport {
     accepted_vm_roots: &[CURRENT_VM_VERIFIER_ROOT],
     accepted_pvm_roots: &[CURRENT_PVM_VERIFIER_ROOT],
 };
@@ -124,9 +113,10 @@ impl Verifier {
     /// The outcome reports the authenticated security parameters of the components actually
     /// verified and any precompile root that remains outstanding. Callers can use
     /// [`ProofSecurityParameters::conjectured_security_level`] or
-    /// [`ProofSecurityParameters::proven_security_level`] to estimate each verified proof's
-    /// security level. If configured, the minimum conjectured security level is enforced for each
-    /// verified STARK, before evaluating a deferred witness in the VM's case.
+    /// [`ProofSecurityParameters::proven_security_level`] to inspect each verified proof's
+    /// security level. The proven estimate is available for ordinary VM and precompile proofs. If
+    /// configured, the minimum conjectured security level is enforced for each verified STARK,
+    /// before evaluating a deferred witness in the VM's case.
     ///
     /// # Errors
     ///
@@ -138,22 +128,11 @@ impl Verifier {
         claim: &ExecutionClaim,
         proof: &ExecutionProof,
     ) -> Result<VerificationOutcome, VerificationError> {
-        match proof.compatibility().format() {
-            ExecutionProofCompatibility::FORMAT_V2 => {
-                VERIFIER_SUPPORT_V2.check(proof)?;
-                self.verify_v2(claim, proof)
-            },
-            format => Err(VerificationError::UnsupportedProofFormat(format)),
-        }
-    }
-
-    /// Verifies an execution proof encoded with transport format 2.
-    fn verify_v2(
-        &self,
-        claim: &ExecutionClaim,
-        proof: &ExecutionProof,
-    ) -> Result<VerificationOutcome, VerificationError> {
+        VERIFIER_SUPPORT.check(proof)?;
         let vm = proof.vm();
+        if vm.proof.is_zk() && proof.has_precompiles() {
+            return Err(VerificationError::ZkPrecompileObligation);
+        }
         let (outstanding_root, precompile) = match proof.precompile() {
             PrecompileStatus::Deferred(_) => {
                 let root = vm.precompile_root;
@@ -177,7 +156,7 @@ impl Verifier {
 
         self.preflight_vm_stark(claim, vm)?;
         if let Some(precompile) = precompile {
-            self.preflight_precompile_stark(precompile)?;
+            miden_precompiles_stark::verifier::preflight(&precompile.proof)?;
         }
 
         let vm_security_parameters = self.verify_vm(claim, vm)?;
@@ -225,7 +204,6 @@ impl Verifier {
         expected_root: DeferredRoot,
     ) -> Result<ProofSecurityParameters, VerificationError> {
         self.validate_precompile(proof, expected_root)?;
-        self.preflight_precompile_stark(proof)?;
 
         let aggregate_root =
             proof.aggregate_root().expect("precompile roots were checked to be non-empty");
@@ -286,25 +264,12 @@ impl Verifier {
         })
     }
 
-    fn preflight_precompile_stark(&self, proof: &PrecompileProof) -> Result<(), VerificationError> {
-        let size = proof.proof.bytes().len();
-        if size > MAX_STARK_PROOF_BYTES {
-            return Err(VerificationError::PrecompileStarkVerification(
-                miden_precompiles_stark::verifier::VerifyError::ProofTooLarge {
-                    size,
-                    max: MAX_STARK_PROOF_BYTES,
-                },
-            ));
-        }
-        Ok(())
-    }
-
     /// Verifies the Miden VM STARK proof and returns its authenticated security parameters.
     ///
-    /// The returned parameters include the largest AIR trace height, the DEEP term count implied
-    /// by the commitment scheme's column alignment, and the lookup boundary terms implied by the
-    /// authenticated kernel. The PCS parameters and commitment collision resistance come from the
-    /// configuration used to verify the proof.
+    /// The returned parameters include the largest PCS coefficient capacity, the DEEP term count
+    /// implied by the commitment scheme's column alignment, and the lookup boundary terms
+    /// implied by the authenticated kernel. The PCS parameters and commitment collision
+    /// resistance come from the configuration used to verify the proof.
     fn verify_vm(
         &self,
         claim: &ExecutionClaim,
@@ -377,8 +342,8 @@ impl VerificationOutcome {
 pub enum VerificationError {
     #[error("conjectured security level is {actual} bits, below the required {required} bits")]
     InsufficientSecurityLevel { actual: u32, required: u32 },
-    #[error("execution proof format {0} is not supported")]
-    UnsupportedProofFormat(u8),
+    #[error("the native blinded VM profile requires an execution with no precompile work")]
+    ZkPrecompileObligation,
     #[error("execution proof does not name a compatible VM verifier")]
     IncompatibleVmVerifier,
     #[error("execution proof does not name a compatible PVM verifier")]
@@ -426,7 +391,10 @@ fn roots_overlap(proof_roots: &[Word], accepted_roots: &[Word]) -> bool {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use miden_core::deferred::{DEFERRED_AND_FRAME, PrecompileWitness, PrecompileWitnessEntry};
+    use miden_core::{
+        deferred::{DEFERRED_AND_FRAME, PrecompileWitness, PrecompileWitnessEntry},
+        proof::MAX_STARK_PROOF_BYTES,
+    };
 
     use super::*;
 
@@ -468,6 +436,38 @@ mod tests {
             None => PrecompileStatus::Empty,
         };
         ExecutionProof::new(vm_proof(vm_root), precompile)
+    }
+
+    #[test]
+    fn blinded_vm_rejects_precompile_attachments() {
+        let vm = VmProof {
+            proof: StarkProof::new_zk(Vec::new(), HashFunction::Eidos),
+            precompile_root: TRUE_DIGEST,
+        };
+        let proof =
+            ExecutionProof::new(vm, PrecompileStatus::Proven(precompile_proof(vec![root(1)])));
+        assert!(matches!(
+            Verifier::new().verify(&claim(), &proof),
+            Err(VerificationError::ZkPrecompileObligation)
+        ));
+    }
+
+    #[test]
+    fn blinded_precompile_is_rejected_before_vm_stark_verification() {
+        let root = root(1);
+        let proof = ExecutionProof::new(
+            vm_proof(root),
+            PrecompileStatus::Proven(PrecompileProof {
+                proof: StarkProof::new_zk(Vec::new(), HashFunction::Eidos),
+                roots: vec![root],
+            }),
+        );
+        assert!(matches!(
+            Verifier::new().verify(&claim(), &proof),
+            Err(VerificationError::PrecompileStarkVerification(
+                PrecompileVerificationError::UnsupportedZk
+            ))
+        ));
     }
 
     #[test]
@@ -667,7 +667,7 @@ mod tests {
         let incompatible_vm = ExecutionProof::from_parts(
             ExecutionProofCompatibility::new(
                 vec![root(100)],
-                VERIFIER_SUPPORT_V2.accepted_pvm_roots.to_vec(),
+                VERIFIER_SUPPORT.accepted_pvm_roots.to_vec(),
             )
             .unwrap(),
             proof.vm().clone(),
@@ -675,7 +675,7 @@ mod tests {
         );
         let incompatible_pvm = ExecutionProof::from_parts(
             ExecutionProofCompatibility::new(
-                VERIFIER_SUPPORT_V2.accepted_vm_roots.to_vec(),
+                VERIFIER_SUPPORT.accepted_vm_roots.to_vec(),
                 vec![root(200)],
             )
             .unwrap(),
@@ -708,7 +708,6 @@ mod tests {
             Felt::new_unchecked(0),
         ]);
         const SUPPORT: VerifierSupport = VerifierSupport {
-            format: ExecutionProofCompatibility::FORMAT_V2,
             accepted_vm_roots: &[OLD_VM_ROOT, CURRENT_VM_VERIFIER_ROOT],
             accepted_pvm_roots: &[OLD_PVM_ROOT, CURRENT_PVM_VERIFIER_ROOT],
         };
@@ -724,21 +723,5 @@ mod tests {
             proof.precompile().clone(),
         );
         assert!(SUPPORT.check(&old_compatible).is_ok());
-    }
-
-    #[test]
-    fn eidos_preprocessed_commitment_matches_fixed_table() {
-        let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
-        let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-            Vec::new(),
-        )
-        .unwrap();
-
-        let commitment = miden_stark::Preprocessed::build(&statement, &config)
-            .map(|preprocessed| preprocessed.commitment());
-
-        assert_eq!(commitment, Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()));
     }
 }

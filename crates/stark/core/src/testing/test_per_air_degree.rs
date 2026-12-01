@@ -25,8 +25,8 @@ use crate::{
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
-struct PowerAir {
-    power: u64,
+pub(crate) struct PowerAir {
+    pub(crate) power: u64,
 }
 
 impl BaseAir<Felt> for PowerAir {
@@ -36,6 +36,11 @@ impl BaseAir<Felt> for PowerAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for PowerAir {
+    // The transition is gated at each block boundary and the auxiliary identity is row-local.
+    fn supports_physical_lift(&self) -> bool {
+        true
+    }
+
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn num_randomness(&self) -> usize {
@@ -68,9 +73,10 @@ impl LiftedAir<Felt, QuadFelt> for PowerAir {
         let x: AB::Expr = local[0].into();
         let x_power: AB::Expr = match self.power {
             2 => x.clone() * x,
+            3 => x.cube(),
             5 => x.clone().exp_power_of_2(2) * x,
             9 => x.clone().exp_power_of_2(3) * x,
-            _ => unreachable!("tests only use power in {{2, 5, 9}}"),
+            _ => unreachable!("tests only use power in {{2, 3, 5, 9}}"),
         };
         builder.when_transition().assert_eq(next[0].into(), x_power);
 

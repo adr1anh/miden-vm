@@ -15,7 +15,7 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config, observe_protocol_params},
     lmcs::Lmcs as LmcsTrait,
-    proof::StarkProofData,
+    proof::{ProofShape, StarkProofData},
 };
 use serde::de::DeserializeOwned;
 use serde_wincode::SerdeCompat;
@@ -36,20 +36,26 @@ pub fn verify_deferred(
     proof: &StarkProof,
     public_root: DeferredRoot,
 ) -> Result<ProofSecurityParameters, VerifyError> {
-    let (log_max_height, alignment) = verify_stark(proof, public_root)?;
-
-    Ok(security::proof_security_parameters(
-        &precompile_pcs_params(),
-        log_max_height,
-        alignment,
-        proof.hash_fn(),
-    ))
+    preflight(proof)?;
+    let params = precompile_pcs_params();
+    match proof.hash_fn() {
+        HashFunction::Blake3_256 => {
+            let config = blake3_256_config(params, PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(&config, commitments::BLAKE3.into(), proof, public_root)
+        },
+        HashFunction::Keccak => {
+            let config = keccak_config(params, PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(&config, commitments::KECCAK.into(), proof, public_root)
+        },
+        HashFunction::Eidos => {
+            let config = eidos_config(params, PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(&config, commitments::EIDOS.into(), proof, public_root)
+        },
+    }
 }
 
-fn verify_stark(
-    proof: &StarkProof,
-    public_root: DeferredRoot,
-) -> Result<(u32, usize), VerifyError> {
+/// Checks the payload size and the proving mode supported by precompile verification.
+pub fn preflight(proof: &StarkProof) -> Result<(), VerifyError> {
     if proof.bytes().len() > MAX_STARK_PROOF_BYTES {
         return Err(VerifyError::ProofTooLarge {
             size: proof.bytes().len(),
@@ -57,31 +63,10 @@ fn verify_stark(
         });
     }
 
-    let params = precompile_pcs_params();
-    match proof.hash_fn() {
-        HashFunction::Blake3_256 => {
-            let config = blake3_256_config(params, PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(
-                &config,
-                commitments::BLAKE3.into(),
-                proof.bytes(),
-                public_root,
-            )
-        },
-        HashFunction::Keccak => {
-            let config = keccak_config(params, PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(
-                &config,
-                commitments::KECCAK.into(),
-                proof.bytes(),
-                public_root,
-            )
-        },
-        HashFunction::Eidos => {
-            let config = eidos_config(params, PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(&config, commitments::EIDOS.into(), proof.bytes(), public_root)
-        },
+    if proof.is_zk() {
+        return Err(VerifyError::UnsupportedZk);
     }
+    Ok(())
 }
 
 type PreprocessedCommitment<SC> =
@@ -90,9 +75,9 @@ type PreprocessedCommitment<SC> =
 fn verify_stark_with_config<SC>(
     config: &SC,
     preprocessed_commitment: PreprocessedCommitment<SC>,
-    proof_bytes: &[u8],
+    stark: &StarkProof,
     public_root: DeferredRoot,
-) -> Result<(u32, usize), VerifyError>
+) -> Result<ProofSecurityParameters, VerifyError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     <SC::Lmcs as LmcsTrait>::Commitment: DeserializeOwned,
@@ -100,7 +85,7 @@ where
     let proof_encoding_config = wincode::config::Configuration::default()
         .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
     let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, SC>>, _>(
-        proof_bytes,
+        stark.bytes(),
         proof_encoding_config,
     )?;
 
@@ -117,13 +102,24 @@ where
     VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
-    Ok((log_max_height, config.lmcs().alignment()))
+    let log_height = proof
+        .shape(statement.airs().len(), false)
+        .and_then(ProofShape::log_max_capacity)
+        .map_err(VerifierError::from)?;
+    Ok(security::proof_security_parameters(
+        config.pcs(),
+        log_height.into(),
+        config.lmcs().alignment(),
+        stark.hash_fn(),
+    ))
 }
 
 /// Why precompile STARK verification rejected a proof.
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
+    /// The precompile verifier supports ordinary STARK proofs.
+    #[error("ZK precompile STARKs are unsupported")]
+    UnsupportedZk,
     /// The serialized STARK proof bytes could not be decoded for the selected hash function.
     #[error("failed to deserialize STARK proof: {0}")]
     Deserialization(#[from] wincode::error::ReadError),
@@ -189,6 +185,8 @@ mod tests {
 
         verify_deferred(&proof, root).expect("current Eidos proof must verify");
         assert!(verify_deferred(&proof, TRUE_DIGEST).is_err());
+        let zk = StarkProof::new_zk(proof.bytes().to_vec(), proof.hash_fn());
+        assert!(matches!(verify_deferred(&zk, root), Err(VerifyError::UnsupportedZk)));
     }
 
     #[test]

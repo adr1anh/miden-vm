@@ -43,7 +43,7 @@ impl CapturedAir {
             return Err(invalid("AIR periodic length hint disagrees with its periodic columns"));
         }
         let (graph, constraints) = capture(air);
-        let degrees = constraint_degrees(&graph, &constraints)?;
+        let degrees = constraint_degrees(&graph, &constraints, 1, 0)?;
         let counts = InputCounts {
             preprocessed_width: air.preprocessed_width(),
             width: air.width(),
@@ -75,6 +75,19 @@ impl CapturedAir {
         self.degrees
     }
 
+    /// Checks the degree envelope used when sizing a masked witness, including at lift one.
+    /// The ordinary degree already budgets D+1 full-degree factors per monomial, but assigns
+    /// zero weight to the transition selector. Its pullback contributes up to the lift factor.
+    pub fn validate_blinded_degree_envelope(&self) -> Result<(), AceError> {
+        let factors = constraint_degrees(&self.graph, &self.constraints, 0, 1)?;
+        if factors.max() > 1 {
+            return Err(invalid(format!(
+                "masked AIR allows at most one transition factor per monomial, found {factors:?}"
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn constraint_counts(&self) -> ConstraintCounts {
         ConstraintCounts {
             base: self.constraints.base_roots.len(),
@@ -83,10 +96,13 @@ impl CapturedAir {
     }
 }
 
-// Match SymbolicExpression::degree_multiple without evaluating the AIR a second time.
+// Weighted degree on the captured DAG. Weights (1, 0) match
+// SymbolicExpression::degree_multiple; weights (0, 1) count transition factors.
 fn constraint_degrees(
     graph: &Graph,
     constraints: &CapturedConstraints,
+    trace_weight: usize,
+    transition_weight: usize,
 ) -> Result<ConstraintDegrees, AceError> {
     let mut degrees: Vec<usize> = Vec::with_capacity(graph.len());
     for (_, node) in graph.iter() {
@@ -98,7 +114,8 @@ fn constraint_degrees(
                 | Leaf::IsFirst
                 | Leaf::IsLast
                 | Leaf::Aux { .. },
-            ) => 1,
+            ) => trace_weight,
+            Node::Leaf(Leaf::IsTransition) => transition_weight,
             Node::Leaf(Leaf::ExtBase(inner)) => degrees[inner.index()],
             Node::Leaf(_) => 0,
             Node::Op { op, x, y, .. } => {

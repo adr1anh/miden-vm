@@ -110,7 +110,7 @@ where
 
     fn hash_opening_from_state(
         &self,
-        opening: &LeafOpening<PF::Value, SALT_ELEMS>,
+        opening: &LeafOpening<PF::Value>,
         state: [PD::Value; WIDTH],
     ) -> Hash<PF::Value, PD::Value, DIGEST> {
         let salt = (SALT_ELEMS != 0).then_some(opening.salt.as_slice());
@@ -134,8 +134,21 @@ where
 {
     type F = PF::Value;
     type Commitment = Hash<PF::Value, PD::Value, DIGEST>;
-    type Tree<M: Matrix<PF::Value>> = LiftedMerkleTree<PF::Value, PD::Value, M, DIGEST, SALT_ELEMS>;
-    type BatchProof = BatchProof<PF::Value, Self::Commitment, SALT_ELEMS>;
+    type Tree<M: Matrix<PF::Value>> = LiftedMerkleTree<PF::Value, PD::Value, M, DIGEST>;
+    type BatchProof = BatchProof<PF::Value, Self::Commitment>;
+
+    type Public = LmcsConfig<PF, PD, H, C, WIDTH, DIGEST>;
+
+    fn public(&self) -> Self::Public {
+        LmcsConfig::new(self.sponge.clone(), self.compress.clone())
+    }
+
+    fn build_public_tree<M: BitReversibleMatrix<Self::F>>(
+        &self,
+        leaves: Vec<M>,
+    ) -> Self::Tree<M::BitRev> {
+        self.public().build_aligned_tree(leaves)
+    }
 
     /// Build a tree from domain-ordered matrices with no transcript padding (alignment = 1).
     ///
@@ -256,8 +269,7 @@ where
         );
 
         for &leaf in indices.iter() {
-            let opening =
-                LeafOpening::<_, SALT_ELEMS>::read_from_channel(widths.to_vec(), channel)?;
+            let opening = LeafOpening::read_from_channel(widths.to_vec(), SALT_ELEMS, channel)?;
             leaf_hashes.push((leaf, self.hash_opening_from_state(&opening, initial_state)));
             leaf_rows.insert(leaf, opening.rows);
         }
@@ -303,8 +315,7 @@ where
         );
 
         for &leaf in indices.iter() {
-            let opening =
-                LeafOpening::<_, SALT_ELEMS>::read_from_channel(widths.to_vec(), channel)?;
+            let opening = LeafOpening::read_from_channel(widths.to_vec(), SALT_ELEMS, channel)?;
             leaf_hashes.push((leaf, self.hash_opening_from_state(&opening, initial_state)));
             openings.insert(leaf, opening);
         }

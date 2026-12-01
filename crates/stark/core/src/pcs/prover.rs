@@ -13,7 +13,29 @@ use crate::{
     transcript::ProverChannel,
 };
 
+/// Open every matrix as an ordinary DEEP source.
+#[cfg(any(test, feature = "testing"))]
+pub fn open_sources_with_channel<F, EF, L, M, Ch, const N: usize>(
+    params: &PcsParams,
+    lmcs: &L,
+    domain: &LiftedDomain<F>,
+    eval_points: [EF; N],
+    trace_trees: &[&L::Tree<M>],
+    channel: &mut Ch,
+) where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    L: Lmcs<F = F>,
+    M: Matrix<F>,
+    Ch: ProverChannel<F = F, Commitment = L::Commitment>,
+{
+    open_with_channel(params, lmcs, domain, eval_points, trace_trees, false, 0, channel);
+}
+
 /// Open committed matrices at N evaluation points, writing to a prover channel.
+///
+/// In a blinded batch the final tree contains the quotient chunks and a full-height
+/// extension-field mask. Only source matrices are opened at `eval_points`.
 ///
 /// # Preconditions
 /// - `eval_points` must lie outside both the trace-domain subgroup `H` and the LDE evaluation coset
@@ -31,12 +53,14 @@ use crate::{
 /// Alignment is derived from the trace trees to pad DEEP evaluations consistently.
 /// Trace trees must be built with `build_aligned_tree` to match this padding.
 #[instrument(target = "miden::vm::prove", level = "trace", name = "PCS opening", skip_all)]
-pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
+pub(crate) fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     params: &PcsParams,
     lmcs: &L,
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
     trace_trees: &[&L::Tree<M>],
+    has_deep_mask: bool,
+    setup_stride: u8,
     channel: &mut Ch,
 ) where
     F: TwoAdicField,
@@ -55,7 +79,15 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // Construct DEEP quotient (observes evals, grinds, samples alpha and beta)
     // ─────────────────────────────────────────────────────────────────────────
     let deep_poly = trace_span!(target: "miden::vm::prove", "DEEP quotient").in_scope(|| {
-        DeepPoly::from_trees::<L, M, N, Ch>(params.deep, domain, trace_trees, eval_points, channel)
+        DeepPoly::from_trees::<L, M, N, Ch>(
+            params.deep,
+            domain,
+            trace_trees,
+            eval_points,
+            has_deep_mask,
+            setup_stride,
+            channel,
+        )
     });
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -91,8 +123,13 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
         // Open input trees at all query indices at once (one proof per tree)
         trace_span!(target: "miden::vm::prove", "open input trees", n_trees = trace_trees.len())
             .in_scope(|| {
-                for tree in trace_trees {
-                    tree.prove_lifted_batch(lmcs, &tree_indices, channel);
+                for (i, tree) in trace_trees.iter().enumerate() {
+                    let stride = if i == 0 { setup_stride } else { 0 };
+                    let logical_depth = tree.height().ilog2() as u8 - stride;
+                    let leaves = tree_indices
+                        .embedded(logical_depth, stride)
+                        .expect("validated source domain");
+                    tree.prove_batch(lmcs, &leaves, channel);
                 }
             });
 

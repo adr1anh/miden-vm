@@ -39,7 +39,9 @@ pub struct ProofSecurityParameters {
     pub protocol_params: ProtocolParams,
     /// Log2 of the configured final FRI polynomial degree.
     pub log_final_degree: u32,
-    /// Instance shape derived from the proof and its commitment scheme.
+    /// Instance shape derived from the proof and its commitment scheme. `log_max_height` is the
+    /// base-two logarithm of the maximum PCS coefficient capacity. For a blinded VM proof, this
+    /// capacity is twice the tallest physically repeated trace height.
     pub instance_shape: InstanceShape,
     /// Verified proof-hash configuration, which also selects the Fiat-Shamir challenger.
     pub hash_fn: HashFunction,
@@ -47,6 +49,8 @@ pub struct ProofSecurityParameters {
     pub air_shape: AirShape,
     /// Number of out-of-domain points opened per committed column.
     pub num_ood_points: u32,
+    /// Whether the DEEP composition includes an independently committed polynomial mask.
+    pub has_deep_mask: bool,
     /// Number of lookup fractions contributed by the proof's boundary messages.
     pub num_lookup_boundary_terms: u32,
 }
@@ -174,7 +178,19 @@ impl ProofSecurityParameters {
             self.air_shape.lookup.map_or(0, |lookup| lookup.fractions_per_row),
             self.instance_shape.log_max_height,
         );
-        apply_lookup_correction(report, correction)
+        let report = apply_lookup_correction(report, correction);
+        if !self.has_deep_mask {
+            return report;
+        }
+        // With a mask at capacity K, the divided difference can admit source degree K.
+        // Increasing the source bound by one can at most double the OOD root count.
+        SecurityReport::new((*report.terms()).map(|term| {
+            if term.label == OUT_OF_DOMAIN_LABEL {
+                SecurityTerm::new(term.label, term.bits.saturating_sub(fixed::ONE))
+            } else {
+                term
+            }
+        }))
     }
 
     /// Returns the conjectured security level for the verified proof.
@@ -192,12 +208,19 @@ impl ProofSecurityParameters {
     /// The Eidos sampling support is rounded down to 125 bits, which also covers rejecting
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
-    pub fn proven_security_report(&self) -> ProvenSecurityReport {
+    ///
+    /// Returns `None` for masked DEEP. Its extra source degree is accounted for in the
+    /// conjectured OOD estimate. Extending the proximity and list-decoding reduction to the
+    /// independently committed mask is an open obligation.
+    pub fn proven_security_report(&self) -> Option<ProvenSecurityReport> {
         use p3_security::{
             proximity::{list_size_ldr_m, list_size_udr},
             stark::proven_security_report,
         };
 
+        if self.has_deep_mask {
+            return None;
+        }
         let ProvenInputs { fri, air, shape, grinding, lookup_bits } = self.proven_inputs();
         let lookup = |list_size: f64| {
             // `from_prob(L)` carries `-log2(L)` bits, so this subtracts the list-size loss.
@@ -219,12 +242,12 @@ impl ProofSecurityParameters {
                 proven_security_report(&ldt, &air, &shape, &lookup(list_size), &grinding).ldr
             })
             .max_by(|a, b| a.security_bits().total_cmp(&b.security_bits()));
-        ProvenSecurityReport { udr, ldr }
+        Some(ProvenSecurityReport { udr, ldr })
     }
 
-    /// Returns the stronger proven security bound, in whole bits rounded down.
-    pub fn proven_security_level(&self) -> u32 {
-        self.proven_security_report().security_bits() as u32
+    /// Returns the stronger proven bound in whole bits when the DEEP reduction covers this mode.
+    pub fn proven_security_level(&self) -> Option<u32> {
+        self.proven_security_report().map(|report| report.security_bits() as u32)
     }
 
     /// Plonky3 inputs shared by both proven regimes.

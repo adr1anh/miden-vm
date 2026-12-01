@@ -128,7 +128,7 @@ where
         "fold4_ext2 vectors require a quadratic extension field"
     );
     let domain = canonical_domain::<F>(log_poly_degree, log_blowup);
-    let poly_degree = domain.trace_height();
+    let poly_degree = domain.base_height();
     let lde_size = domain.lde_height();
     let log_domain = domain.log_lde_height();
     assert!(

@@ -14,8 +14,9 @@ mod miden;
 use core::marker::PhantomData;
 
 pub use miden::{
-    Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, blake3_256_config,
-    eidos_config, keccak_config, observe_protocol_params, relation_digest,
+    Blake3Config, EidosConfig, EidosZkConfig, KeccakConfig, MidenStarkConfig, RelationDigest,
+    blake3_256_config, eidos_config, eidos_zk_config, keccak_config, observe_protocol_params,
+    relation_digest,
 };
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
@@ -42,7 +43,8 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     ///
     /// Its evaluations must bit-reverse to an owned [`RowMajorMatrix`] so committed LDEs are
     /// stored in a single concrete layout (e.g. `Radix2DitParallel`).
-    type Dft: TwoAdicSubgroupDft<F, Evaluations: BitReversibleMatrix<F, BitRev = RowMajorMatrix<F>>>;
+    type Dft: TwoAdicSubgroupDft<F, Evaluations: BitReversibleMatrix<F, BitRev = RowMajorMatrix<F>>>
+        + Sync;
     /// Fiat-Shamir challenger.
     type Challenger: TranscriptChallenger<F, <Self::Lmcs as Lmcs>::Commitment>;
 
@@ -62,6 +64,11 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     fn hash_lde_blocks(&self) -> bool {
         false
     }
+
+    /// Whether the public setup commits a double-density grid shared by ordinary and ZK proofs.
+    fn shared_preprocessed(&self) -> bool {
+        false
+    }
 }
 
 /// Generic [`StarkConfig`] implementation.
@@ -76,6 +83,7 @@ pub struct GenericStarkConfig<F, EF, L, Dft, Ch> {
     pub(crate) challenger: Ch,
     /// Whether to hash completed blocks during the final trace LDE. Defaults to `false`.
     pub hash_lde_blocks: bool,
+    shared_preprocessed: bool,
     _phantom: PhantomData<fn() -> (F, EF)>,
 }
 
@@ -87,8 +95,17 @@ impl<F, EF, L, Dft, Ch> GenericStarkConfig<F, EF, L, Dft, Ch> {
             dft,
             challenger,
             hash_lde_blocks: false,
+            shared_preprocessed: false,
             _phantom: PhantomData,
         }
+    }
+}
+
+impl<F, EF, L, Dft, Ch> GenericStarkConfig<F, EF, L, Dft, Ch> {
+    /// Commit the fixed public tables once on the grid needed by the blinded profile.
+    pub fn with_shared_preprocessed(mut self) -> Self {
+        self.shared_preprocessed = true;
+        self
     }
 }
 
@@ -101,6 +118,7 @@ impl<F, EF, L: Clone, Dft: Clone, Ch: Clone> Clone for GenericStarkConfig<F, EF,
             dft: self.dft.clone(),
             challenger: self.challenger.clone(),
             hash_lde_blocks: self.hash_lde_blocks,
+            shared_preprocessed: self.shared_preprocessed,
             _phantom: PhantomData,
         }
     }
@@ -112,7 +130,7 @@ where
     EF: ExtensionField<F>,
     L: Lmcs<F = F>,
     Dft: TwoAdicSubgroupDft<F, Evaluations: BitReversibleMatrix<F, BitRev = RowMajorMatrix<F>>>
-        + Clone,
+        + Sync,
     Ch: TranscriptChallenger<F, L::Commitment>,
 {
     type Lmcs = L;
@@ -138,6 +156,10 @@ where
     fn hash_lde_blocks(&self) -> bool {
         self.hash_lde_blocks
     }
+
+    fn shared_preprocessed(&self) -> bool {
+        self.shared_preprocessed
+    }
 }
 
 /// Eidos LMCS configuration used by Miden STARK proofs.
@@ -148,6 +170,21 @@ pub type EidosLmcs = LmcsConfig<
     EidosLmcsCompressor,
     DIGEST_WIDTH,
     DIGEST_WIDTH,
+>;
+
+/// Number of fresh base-field salt elements per Eidos hiding LMCS leaf.
+pub const LMCS_SALT_ELEMENTS: usize = 4;
+
+/// Salted Eidos commitments used for blinded proofs.
+pub type EidosHidingLmcs<R> = crate::lmcs::hiding_config::HidingLmcsConfig<
+    PackedFelt,
+    [u64; PACKED_LANES],
+    EidosLmcsHasher,
+    EidosLmcsCompressor,
+    R,
+    DIGEST_WIDTH,
+    DIGEST_WIDTH,
+    LMCS_SALT_ELEMENTS,
 >;
 
 /// Creates the Eidos LMCS configuration used by Miden STARK proofs.

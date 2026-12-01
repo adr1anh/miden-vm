@@ -39,7 +39,8 @@ impl<F: TwoAdicField> PeriodicLde<F> {
     /// columns with smaller periods have been repeated cyclically to the maximum period.
     ///
     /// # Arguments
-    /// - `domain`: The evaluation domain (trace + LDE + constraint degree)
+    /// - `domain` is the native quotient grid. Its trace height, shift, and sampling factor
+    ///   determine where the periodic columns are evaluated.
     /// - `repeated_matrix`: Periodic columns extended to a common height (max period), or `None` if
     ///   there are no periodic columns
     ///
@@ -57,7 +58,7 @@ impl<F: TwoAdicField> PeriodicLde<F> {
             "periodic column period ({max_period}) exceeds trace height ({})",
             1 << domain.log_trace_height() as usize,
         );
-        let log_blowup = domain.log_quotient_degree() as usize;
+        let log_sampling_factor = usize::from(domain.log_sampling_factor());
 
         // Compute the coset shift for the max-period subgroup.
         //
@@ -69,25 +70,25 @@ impl<F: TwoAdicField> PeriodicLde<F> {
 
         // Compute LDE
         let ldes = Radix2DFTSmallBatch::<F>::default()
-            .coset_lde_batch(repeated_matrix, log_blowup, period_shift)
+            .coset_lde_batch(repeated_matrix, log_sampling_factor, period_shift)
             .to_row_major_matrix();
 
         Self { ldes: Some(ldes) }
     }
 
-    /// Get packed values for consecutive natural indices [i, i+1, ..., i+WIDTH-1].
+    /// Gather packed values at the natural grid indices selected for this SIMD batch.
     ///
     /// Returns an empty iterator when there are no periodic columns.
     #[inline]
-    pub fn packed_values_at<P: PackedValue<Value = F>>(
-        &self,
-        i: usize,
-    ) -> impl Iterator<Item = P> + '_ {
+    pub fn packed_values_at<'a, P: PackedValue<Value = F>>(
+        &'a self,
+        rows: &'a [usize],
+    ) -> impl Iterator<Item = P> + 'a {
         self.ldes.iter().flat_map(move |ldes| {
             let height = ldes.height();
             (0..ldes.width()).map(move |col| {
                 P::from_fn(|k| {
-                    let row = (i + k) % height;
+                    let row = rows[k] % height;
                     // SAFETY: `row < height` is guaranteed by the modulo operation,
                     // and `col < width` is guaranteed by the iterator bounds (0..ldes.width()).
                     unsafe { ldes.get_unchecked(row, col) }
@@ -169,7 +170,8 @@ mod tests {
         type P = gl::PackedFelt;
         let pack_width = P::WIDTH;
         for start in (0..lde_height).step_by(pack_width) {
-            let packed: Vec<P> = periodic_lde.packed_values_at(start).collect();
+            let rows: Vec<_> = (start..start + pack_width).collect();
+            let packed: Vec<P> = periodic_lde.packed_values_at(&rows).collect();
             assert_eq!(packed.len(), columns.len());
 
             // Verify each lane matches scalar access

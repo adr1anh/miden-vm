@@ -8,7 +8,10 @@ use crate::{
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        deep::proof::DeepProof, fri::proof::FriProof, params::PcsParams, verifier::CommitmentGroup,
+        deep::proof::DeepProof,
+        fri::proof::FriProof,
+        params::PcsParams,
+        verifier::{CommitmentGroup, PcsError, aligned_commitments},
     },
     transcript::{TranscriptError, VerifierChannel},
 };
@@ -46,38 +49,37 @@ where
     L::F: TwoAdicField,
     EF: ExtensionField<L::F>,
 {
-    /// Parse a [`PcsProof`] from a verifier channel without validation.
+    /// Read the DEEP and FRI transcripts and the LMCS query witnesses.
     ///
-    /// Composes [`DeepProof`], [`FriProof`], and per-query LMCS batch proofs.
-    /// Does not verify any claims; validation happens in
-    /// [`verify`](crate::VerifierInstance::verify).
-    /// Commitment widths must match the committed rows (including any alignment padding).
-    /// Each commitment carries its tree depth; groups below the query domain are parsed
-    /// using folded leaf indices.
+    /// Replay checks the commitment layout and proof-of-work witnesses. The supplied widths
+    /// are logical matrix widths, including the trailing mask in the blinded quotient group.
+    /// Tree depths determine how query indices fold for shorter commitments.
+    /// [`VerifierInstance::verify`](crate::VerifierInstance::verify) authenticates these
+    /// openings and checks the DEEP composition and FRI folds.
     pub(crate) fn read_from_channel<Ch, const N: usize>(
         params: &PcsParams,
         lmcs: &L,
         commitments: &[CommitmentGroup<L::Commitment>],
         domain: &LiftedDomain<L::F>,
         eval_points: [EF; N],
+        has_deep_mask: bool,
         channel: &mut Ch,
-    ) -> Result<Self, TranscriptError>
+    ) -> Result<Self, PcsError>
     where
         L::F: TwoAdicField,
         Ch: VerifierChannel<F = L::F, Commitment = L::Commitment>,
     {
         let log_lde_height = domain.log_lde_height();
-        if commitments.is_empty() {
-            return Err(TranscriptError::NoMoreFields);
-        }
-
-        let deep_commitments: Vec<_> = commitments
-            .iter()
-            .map(|group| (group.root.clone(), group.widths.clone()))
-            .collect();
+        let commitments = aligned_commitments(
+            commitments,
+            lmcs.alignment(),
+            has_deep_mask,
+            EF::DIMENSION,
+            log_lde_height,
+        )?;
         let deep_proof = DeepProof::read_from_channel::<Ch>(
             params.deep,
-            &deep_commitments,
+            &commitments,
             eval_points.len(),
             channel,
         )?;
@@ -96,12 +98,18 @@ where
         let deep_witnesses: Vec<_> = commitments
             .iter()
             .map(|group| {
-                lmcs.read_lifted_batch_proof(
-                    &group.widths,
-                    &tree_indices,
-                    group.log_height,
-                    channel,
-                )
+                (if let Some(stride) = group.public_stride {
+                    tree_indices.embedded(group.log_height, stride).and_then(|indices| {
+                        lmcs.public().read_batch_proof(&group.widths, &indices, channel)
+                    })
+                } else {
+                    lmcs.read_lifted_batch_proof(
+                        &group.widths,
+                        &tree_indices,
+                        group.log_height,
+                        channel,
+                    )
+                })
                 .map_err(|e| match e {
                     LmcsError::TranscriptError(te) => te,
                     _ => TranscriptError::NoMoreFields,

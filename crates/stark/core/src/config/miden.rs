@@ -10,7 +10,10 @@ use miden_crypto::{
     field::BinomialExtensionField,
     hash::{
         blake::Blake3Hasher,
-        eidos::{Eidos, EidosDomain, MidenEidosChallenger, Transcript},
+        eidos::{
+            Eidos, EidosDomain, EidosLmcsCompressor, EidosLmcsHasher, MidenEidosChallenger,
+            Transcript,
+        },
         keccak::{Keccak256Hash, KeccakF, VECTOR_LEN},
         stateful::{ChainingHasher, SerializingStatefulSponge, StatefulSponge},
     },
@@ -19,7 +22,7 @@ use p3_challenger::{CanObserve, HashChallenger, SerializingChallenger64};
 use p3_dft::Radix2DitParallel;
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge};
 
-use super::{EidosLmcs, GenericStarkConfig, lmcs_config};
+use super::{EidosHidingLmcs, EidosLmcs, GenericStarkConfig, lmcs_config};
 use crate::{lmcs::config::LmcsConfig, pcs::PcsParams};
 
 // SHARED TYPES
@@ -122,6 +125,22 @@ pub fn eidos_config(
     let lmcs = lmcs_config();
     let transcript_init_cv = Eidos::transcript_init_cv(domain);
     let challenger = MidenEidosChallenger::new(transcript_init_cv, relation_digest.into());
+    GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
+}
+
+/// Eidos configuration with per-leaf salts for blinded proofs.
+pub type EidosZkConfig<R> = MidenStarkConfig<EidosHidingLmcs<R>, MidenEidosChallenger>;
+
+/// Creates a salted Eidos configuration bound to the relation and its transcript domain.
+pub fn eidos_zk_config<R: rand::CryptoRng + Clone>(
+    params: PcsParams,
+    relation_digest: RelationDigest,
+    domain: impl EidosDomain<Encoding = Transcript>,
+    rng: R,
+) -> EidosZkConfig<R> {
+    let lmcs = EidosHidingLmcs::new(EidosLmcsHasher, EidosLmcsCompressor, rng);
+    let challenger =
+        MidenEidosChallenger::new(Eidos::transcript_init_cv(domain), relation_digest.into());
     GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
 }
 

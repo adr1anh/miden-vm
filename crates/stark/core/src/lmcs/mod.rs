@@ -128,6 +128,17 @@ pub trait Lmcs: Clone {
     /// Batch witness type returned by the typed and transcript batch proof APIs.
     type BatchProof: BatchProofView<Self::F, Self::Commitment>;
 
+    /// Unsalted hashing and proof reader used for fixed public tables.
+    type Public: Lmcs<F = Self::F, Commitment = Self::Commitment, BatchProof = Self::BatchProof>;
+
+    fn public(&self) -> Self::Public;
+
+    /// Build an aligned public tree without consuming private commitment randomness.
+    fn build_public_tree<M: BitReversibleMatrix<Self::F>>(
+        &self,
+        leaves: Vec<M>,
+    ) -> Self::Tree<M::BitRev>;
+
     /// Build a tree from domain-ordered matrices with no transcript padding (alignment = 1).
     ///
     /// The LMCS extracts the inner bit-reversed matrices via

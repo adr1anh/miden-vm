@@ -11,7 +11,10 @@ use tracing::trace_span;
 use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
-    pcs::deep::{DeepParams, interpolate::PointQuotients},
+    pcs::deep::{
+        DeepParams,
+        interpolate::{PointQuotients, RowPrefix},
+    },
     transcript::ProverChannel,
     util::align::aligned_widths,
 };
@@ -29,21 +32,22 @@ use crate::{
 /// Q(X) = Σⱼ βʲ · (f_red(zⱼ) − f_red(X)) / (zⱼ − X)
 /// ```
 ///
+/// With a committed mask `R`, FRI receives `R(X) + β · Q(X)`. This reserves the constant
+/// batching coefficient for the mask, which is authenticated only at query points.
+///
 /// If the claimed OOD values `f_red(zⱼ)` are correct, each numerator vanishes at
 /// `X = zⱼ` and cancels the denominator, so `Q` is a (low-degree) polynomial.
 /// If any claim is wrong, the corresponding term has a pole and `Q` is not even a
 /// polynomial; committing to `Q` via FRI then detects the inconsistency.
 pub struct DeepPoly<EF> {
-    /// The DEEP quotient polynomial evaluated over the domain.
+    /// The DEEP composition passed to FRI, including the additive mask when present.
     /// `deep_evals[i]` is the evaluation at the i-th domain point (bit-reversed order).
     pub(crate) deep_evals: Vec<EF>,
 }
 
 impl<EF> DeepPoly<EF> {
-    /// Construct `Q(X)` by evaluating trace trees at the opening points.
-    ///
-    /// This computes the LDE coset points from `domain`, evaluates the committed
-    /// matrices at `eval_points`, and then calls [`Self::from_evals`].
+    /// Construct the DEEP composition by evaluating the ordinary committed sources at
+    /// `eval_points` and combining their divided differences with the optional mask.
     ///
     /// Preconditions:
     /// - `eval_points` must be distinct and lie outside the trace subgroup `H` and LDE evaluation
@@ -51,11 +55,15 @@ impl<EF> DeepPoly<EF> {
     /// - Every trace tree height must be a power of two `≤ domain.lde_height()`. Shorter trees are
     ///   virtually lifted to the max domain during batched evaluation.
     /// - At least one trace tree must have height `domain.lde_height()`.
+    /// - In a blinded batch the final tree contains exactly the full-height quotient chunk matrix
+    ///   and the full-height mask of logical width `EF::DIMENSION`.
     pub fn from_trees<L, M, const N: usize, Ch>(
         params: DeepParams,
         domain: &LiftedDomain<L::F>,
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
+        has_deep_mask: bool,
+        setup_stride: u8,
         channel: &mut Ch,
     ) -> Self
     where
@@ -65,47 +73,87 @@ impl<EF> DeepPoly<EF> {
         M: Matrix<L::F>,
         Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
     {
-        assert!(!trace_trees.is_empty(), "at least one trace tree required");
+        let (last_tree, earlier_trees) =
+            trace_trees.split_last().expect("at least one trace tree required");
         let lde_height = domain.lde_height();
         assert!(
-            trace_trees
-                .iter()
-                .all(|tree| tree.height().is_power_of_two() && tree.height() <= lde_height),
+            trace_trees.iter().enumerate().all(|(i, tree)| tree.height().is_power_of_two()
+                && (tree.height() >> if i == 0 { setup_stride } else { 0 }) <= lde_height),
             "tree heights must be powers of two ≤ the max LDE height"
         );
+        let alignment = trace_trees[0].alignment();
         assert!(
-            trace_trees.iter().any(|tree| tree.height() == lde_height),
-            "at least one tree must fill the max LDE height"
+            trace_trees.iter().all(|tree| tree.alignment() == alignment),
+            "mixed trace tree alignments are not supported"
+        );
+        let (last_sources, mask_matrix) = if has_deep_mask {
+            let [chunks, mask] = last_tree.leaves() else {
+                panic!("masked quotient tree must contain the chunks and the mask");
+            };
+            assert_eq!(chunks.height(), lde_height, "quotient chunks must have full LDE height");
+            assert_eq!(mask.height(), lde_height, "DEEP mask must have full LDE height");
+            assert_eq!(mask.width(), EF::DIMENSION, "DEEP mask must hold one extension element");
+            (core::slice::from_ref(chunks), Some(mask))
+        } else {
+            (last_tree.leaves(), None)
+        };
+        // Bit reversal puts every even natural row of a double-density setup in its first half.
+        // DEEP sees precisely the same ordinary evaluation grid as the quotient evaluator.
+        let source_views: Vec<_> = earlier_trees
+            .iter()
+            .enumerate()
+            .flat_map(|(i, tree)| {
+                tree.leaves().iter().map(move |matrix| {
+                    let stride = if i == 0 { setup_stride } else { 0 };
+                    RowPrefix {
+                        inner: matrix,
+                        height: matrix.height() >> stride,
+                    }
+                })
+            })
+            .chain(
+                last_sources
+                    .iter()
+                    .map(|matrix| RowPrefix { inner: matrix, height: matrix.height() }),
+            )
+            .collect();
+        let sources: Vec<_> = source_views.iter().collect();
+        let mask_view =
+            mask_matrix.map(|matrix| RowPrefix { inner: matrix, height: matrix.height() });
+        assert!(
+            sources.iter().any(|matrix| matrix.height() == lde_height),
+            "at least one source must fill the max LDE height"
         );
 
         let coset_points = domain.lde_coset().bit_reversed_points();
         let log_blowup = domain.log_blowup();
-
-        let matrices_groups: Vec<Vec<&M>> =
-            trace_trees.iter().map(|tree| tree.leaves().iter().collect()).collect();
-
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
         let batched_evals = trace_span!(target: "miden::vm::prove", "evaluate at OOD points")
-            .in_scope(|| quotient.batch_eval_lifted(&matrices_groups, &coset_points, log_blowup));
+            .in_scope(|| quotient.batch_eval_lifted(&sources, &coset_points, log_blowup));
         // DEEP assembly reads only the point quotients, not the domain points themselves.
         drop(coset_points);
 
-        let (deep_poly, _evals) =
-            Self::from_evals::<L, M, N, Ch>(params, trace_trees, batched_evals, &quotient, channel);
-        deep_poly
+        Self::from_evals(
+            params,
+            &sources,
+            mask_view.as_ref(),
+            alignment,
+            batched_evals,
+            &quotient,
+            channel,
+        )
     }
 
     /// Construct `Q(X)` from committed matrices and batched evaluations at N opening points.
     ///
     /// # Arguments
-    /// - `trace_trees`: Trace trees used to derive alignment and matrix groups. All trees must
-    ///   share the same alignment; mixed alignments are not supported.
+    /// - `sources`: Source matrices in commitment order.
+    /// - `mask_matrix`: Optional full-height matrix of base-field coordinates of `R`.
+    /// - `alignment`: Common LMCS alignment for source rows.
     /// - `batched_evals`: One row per matrix, each row holding `FieldArray<EF, N>` per column.
     ///   Widths match the unpadded matrices; alignment padding is applied lazily during channel
     ///   writes and Horner reduction.
     /// - `quotient`: Precomputed `1/(zⱼ − xᵢ)` for all opening points zⱼ and domain points xᵢ.
-    ///
-    /// Returns the constructed `DeepPoly` and the (unaligned) `batched_evals` for test inspection.
     ///
     /// Columns are reduced with a random `α` using Horner
     /// (`f_red(X) = Σᵢ α^{W−1−i} · fᵢ(X)`). This lets the verifier stream the
@@ -114,36 +162,21 @@ impl<EF> DeepPoly<EF> {
     ///
     /// Implementation note: we fuse a sign change into the per-column coefficient stream
     /// so reduction and quotient assembly can share a single traversal over the domain.
-    pub fn from_evals<L, M, const N: usize, Ch>(
+    fn from_evals<F, M, const N: usize, Ch>(
         params: DeepParams,
-        trace_trees: &[&L::Tree<M>],
+        sources: &[&M],
+        mask_matrix: Option<&M>,
+        alignment: usize,
         batched_evals: RowList<FieldArray<EF, N>>,
-        quotient: &PointQuotients<L::F, EF, N>,
+        quotient: &PointQuotients<F, EF, N>,
         channel: &mut Ch,
-    ) -> (Self, RowList<FieldArray<EF, N>>)
+    ) -> Self
     where
-        L: Lmcs,
-        L::F: TwoAdicField,
-        EF: ExtensionField<L::F>,
-        M: Matrix<L::F>,
-        Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
+        F: TwoAdicField,
+        EF: ExtensionField<F>,
+        M: Matrix<F>,
+        Ch: ProverChannel<F = F>,
     {
-        // The alignment of the trees defines the number of virtual zero-values columns were
-        // inserted while hashing the rows of the matrices. The prover pads the opened rows of each
-        // matrix with zeros, so that the length of the row is a multiple of the alignment.
-        // The alignment is tied to the underlying cryptographic permutation's rate.
-        let alignment =
-            trace_trees.first().expect("at least one tree must be provided").alignment();
-        assert!(
-            trace_trees.iter().all(|tree| tree.alignment() == alignment),
-            "mixed trace tree alignments are not supported"
-        );
-
-        // Collect LDE matrices grouped by commitment. Each matrix is at its
-        // committed tree height; shorter groups are lifted when combined/opened.
-        let matrices_groups: Vec<Vec<&M>> =
-            trace_trees.iter().map(|tree| tree.leaves().iter().collect()).collect();
-
         // 1. Bind the prover's OOD evaluation claims into the Fiat-Shamir transcript. The DEEP
         //    challenges (alpha, beta) are derived after this, so a cheating prover cannot adapt its
         //    claims to the challenges. Each matrix row is zero-padded to the tree alignment,
@@ -169,13 +202,11 @@ impl<EF> DeepPoly<EF> {
         let f_reduced_at_points: FieldArray<EF, N> =
             batched_evals.iter_aligned(alignment).rev().horner(challenge_columns);
 
-        let w = <L::F as Field>::Packing::WIDTH;
+        let w = F::Packing::WIDTH;
         let point_quotient = &quotient.point_quotient;
         let n = point_quotient.len();
 
-        let group_sizes: Vec<usize> = matrices_groups.iter().map(Vec::len).collect();
-        let widths: Vec<usize> =
-            matrices_groups.iter().flat_map(|g| g.iter().map(|m| m.width())).collect();
+        let widths: Vec<usize> = sources.iter().map(|matrix| matrix.width()).collect();
 
         // Align each matrix width so padding is explicit in the transcript.
         let aligned_widths = aligned_widths(widths, alignment);
@@ -219,46 +250,39 @@ impl<EF> DeepPoly<EF> {
                 // Fast path: when every matrix has the same height (the common single-AIR /
                 // uniform-height case for `prove_*`), accumulate every group directly into one
                 // shared buffer.
-                let uniform_height =
-                    matrices_groups.iter().flat_map(|g| g.iter()).all(|m| m.height() == n);
+                let uniform_height = sources.iter().all(|matrix| matrix.height() == n);
 
                 let mut neg_f_reduced = if uniform_height {
-                    let mut neg_column_coeffs_iter = neg_column_coeffs.iter();
                     let mut acc = EF::zero_vec(n);
                     let mut packed_coeffs: Vec<EF::ExtensionPacking> = Vec::new();
-                    for (matrices_group, &size) in zip(matrices_groups.iter(), &group_sizes) {
-                        let group_coeffs: Vec<&Vec<EF>> =
-                            neg_column_coeffs_iter.by_ref().take(size).collect();
-                        for (&matrix, coeffs) in zip(matrices_group, group_coeffs.iter()) {
-                            let active_coeffs = &coeffs[..matrix.width()];
-                            packed_coeffs.clear();
-                            packed_coeffs.extend(active_coeffs.chunks(w).map(|chunk| {
-                                if chunk.len() == w {
-                                    EF::ExtensionPacking::from_ext_slice(chunk)
-                                } else {
-                                    let mut padded = EF::zero_vec(w);
-                                    padded[..chunk.len()].copy_from_slice(chunk);
-                                    EF::ExtensionPacking::from_ext_slice(&padded)
-                                }
-                            }));
-                            matrix
-                                .rowwise_packed_dot_product::<EF>(&packed_coeffs)
-                                .zip(acc.par_iter_mut())
-                                .for_each(|(dot_result, acc_val)| {
-                                    *acc_val += dot_result;
-                                });
-                        }
+                    for (&matrix, coeffs) in zip(sources, &neg_column_coeffs) {
+                        let active_coeffs = &coeffs[..matrix.width()];
+                        packed_coeffs.clear();
+                        packed_coeffs.extend(active_coeffs.chunks(w).map(|chunk| {
+                            if chunk.len() == w {
+                                EF::ExtensionPacking::from_ext_slice(chunk)
+                            } else {
+                                let mut padded = EF::zero_vec(w);
+                                padded[..chunk.len()].copy_from_slice(chunk);
+                                EF::ExtensionPacking::from_ext_slice(&padded)
+                            }
+                        }));
+                        matrix
+                            .rowwise_packed_dot_product::<EF>(&packed_coeffs)
+                            .zip(acc.par_iter_mut())
+                            .for_each(|(dot_result, acc_val)| {
+                                *acc_val += dot_result;
+                            });
                     }
                     acc
                 } else {
                     // Preserve commitment-order coefficients when reordering matrices.
-                    let mut matrices: Vec<_> = matrices_groups
+                    let mut matrices: Vec<_> = sources
                         .iter()
-                        .flatten()
                         .copied()
                         .zip(neg_column_coeffs.iter().map(Vec::as_slice))
                         .collect();
-                    accumulate_matrices(&mut matrices)
+                    accumulate_matrices(&mut matrices, n)
                 };
 
                 // Pre-compute βʲ for all N points
@@ -309,10 +333,20 @@ impl<EF> DeepPoly<EF> {
                         });
                 }
 
+                if let Some(mask) = mask_matrix {
+                    // Both buffers use the committed bit-reversed row order.
+                    neg_f_reduced.par_iter_mut().enumerate().for_each(|(i, q)| {
+                        let row = mask.row_slice(i).expect("mask has full LDE height");
+                        let r =
+                            EF::from_basis_coefficients_slice(&row).expect("validated mask width");
+                        *q = r + challenge_points * *q;
+                    });
+                }
+
                 neg_f_reduced // now contains deep_evals
             });
 
-        (Self { deep_evals }, batched_evals)
+        Self { deep_evals }
     }
 }
 
@@ -326,9 +360,9 @@ impl<EF> DeepPoly<EF> {
 /// are sorted together by ascending height.
 fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
     matrices: &mut [(&M, &[EF])],
+    n: usize,
 ) -> Vec<EF> {
     matrices.sort_unstable_by_key(|(matrix, _)| matrix.height());
-    let n = matrices.last().unwrap().0.height();
 
     let mut acc = EF::zero_vec(n);
     let mut scratch: Vec<EF> = Vec::new();
@@ -348,16 +382,14 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
         );
 
         // Upsample: [a, b] → [a, a, b, b] when height doubles
-        if height > active_height {
+        if active_height != height {
             if scratch.len() < height {
                 scratch.resize(height, EF::ZERO);
             }
-            let scaling_factor = height / active_height;
             scratch[..height]
-                .par_chunks_mut(scaling_factor)
+                .par_chunks_exact_mut(height / active_height)
                 .zip(acc[..active_height].par_iter())
                 .for_each(|(chunk, &val)| chunk.fill(val));
-            // Only the active prefix is live; scratch is resized before reuse.
             core::mem::swap(&mut acc, &mut scratch);
         }
 
@@ -386,6 +418,7 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
         active_height = height;
     }
 
+    debug_assert_eq!(active_height, n);
     acc
 }
 
@@ -427,7 +460,7 @@ mod tests {
             })
             .collect();
         let mut pairs: Vec<_> = matrices.iter().zip(coeffs.iter().map(Vec::as_slice)).collect();
-        assert_eq!(accumulate_matrices(&mut pairs), expected);
+        assert_eq!(accumulate_matrices(&mut pairs, n), expected);
     }
 
     /// `reduce_with_powers` (Horner) must match explicit negative coeffs + dot product.

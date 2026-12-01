@@ -433,8 +433,8 @@ impl Channel for CachedOutputChannel<'_> {
 fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u8) {
     let domain = canonical_domain::<Felt>(log_height, config::pcs_params().log_blowup());
     // Eidos samples are below 2^63. Pick nontrivial domain points within that support.
-    let in_subgroup = (1..domain.trace_height())
-        .map(|i| domain.trace_subgroup().point_at(i as u64))
+    let in_subgroup = (1..domain.base_height())
+        .map(|i| domain.base_subgroup().point_at(i as u64))
         .find(|x| x.as_canonical_u64() < 1 << 63 && *x != Felt::ONE)
         .expect("the trace subgroup has a supported nontrivial point");
     let in_lde = (0..domain.lde_height())
@@ -443,7 +443,7 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
         .expect("the LDE coset has a supported point");
     let allowed_base = (2..100)
         .map(Felt::from_u32)
-        .find(|x| !domain.trace_subgroup().contains(*x) && !domain.lde_coset().contains(*x))
+        .find(|x| !domain.base_subgroup().contains(*x) && !domain.lde_coset().contains(*x))
         .expect("a base-field point outside both domains exists");
     let [zero, one, a, b] = [0, 1, 7, 11].map(Felt::from_u32);
     let initial_cv = [19, 20, 21, 22].map(Felt::from_u32);
@@ -674,8 +674,8 @@ fn domain_and_fri_parameters_match_rust_at_every_supported_height() {
 
         let domain = canonical_domain::<Felt>(log_height, params.log_blowup());
         let expected = [
-            ("TRACE_LENGTH_PTR", Felt::from_usize(domain.trace_height())),
-            ("TRACE_DOMAIN_GENERATOR_PTR", domain.trace_subgroup().generator()),
+            ("TRACE_LENGTH_PTR", Felt::from_usize(domain.base_height())),
+            ("TRACE_DOMAIN_GENERATOR_PTR", domain.base_subgroup().generator()),
             ("LDE_DOMAIN_SIZE_PTR", Felt::from_usize(domain.lde_height())),
             ("LOG_LDE_DOMAIN_SIZE_PTR", Felt::from_u8(domain.log_lde_height())),
             ("LDE_DOMAIN_GENERATOR_PTR", domain.lde_coset().generator()),

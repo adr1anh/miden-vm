@@ -10,6 +10,7 @@ use miden_core::{
 use miden_processor::{
     ExecutionError, ExecutionWitness, PrecompileWitness, VmWitness, trace::VmTraceBudget,
 };
+use rand::CryptoRng;
 
 use crate::PrecompileProvingError;
 
@@ -127,6 +128,36 @@ impl Prover {
         Ok(ExecutionProof::new(vm, status))
     }
 
+    /// Proves an execution with the native Eidos witness-, quotient-, and DEEP-blinding profile.
+    ///
+    /// Supply private cryptographic randomness for each proof. The execution claim and original
+    /// trace heights are public. Per-AIR LogUp summaries are public. Blinding those summaries
+    /// is separate work. This profile supports executions with no deferred precompile work.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported hash function, deferred precompile work, a witness
+    /// exceeding the configured prover memory budget, or a failed trace or proof construction.
+    pub fn prove_zk(
+        &self,
+        witness: ExecutionWitness,
+        rng: &mut impl CryptoRng,
+    ) -> Result<ExecutionProof, ProverError> {
+        if self.hash_fn != HashFunction::Eidos {
+            return Err(ProverError::UnsupportedZkHash(self.hash_fn));
+        }
+        let (vm_witness, precompile_witness) = witness.into_parts();
+        if precompile_witness.is_some() {
+            return Err(ProverError::VmWitnessHasPrecompiles);
+        }
+        let budget = miden_vm_stark::memory::blinded_budget(self.max_prover_memory_bytes);
+        let trace = vm_witness.build_trace(&budget).map_err(ProverError::TraceGeneration)?;
+        let vm = miden_vm_stark::prover::prove_zk(trace, rng).map_err(|error| {
+            ProverError::VmProofGeneration(ExecutionError::ProvingError(error.to_string()))
+        })?;
+        Ok(ExecutionProof::new(vm, PrecompileStatus::Empty))
+    }
+
     /// Proves a recorded execution witness and all authenticated precompile work.
     ///
     /// The returned execution proof has an empty or proven precompile status. The VM trace is
@@ -212,6 +243,9 @@ impl Default for Prover {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProverError {
+    /// The native blinded profile uses Eidos commitments and its Eidos setup root.
+    #[error("unsupported hash function for native ZK proving: {0:?} (expected Eidos)")]
+    UnsupportedZkHash(HashFunction),
     /// The VM witness authenticates deferred precompile work that this proving path cannot carry.
     #[error("VM witness contains deferred precompile work")]
     VmWitnessHasPrecompiles,
@@ -228,7 +262,104 @@ pub enum ProverError {
 
 #[cfg(test)]
 mod tests {
+    use miden_core::{
+        Felt,
+        advice::AdviceInputs,
+        serde::{Deserializable, Serializable},
+    };
+    use miden_processor::{DefaultHost, Processor};
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
     use super::*;
+
+    fn execute_for_zk(source: &str) -> ExecutionWitness {
+        execute_with_advice(source, AdviceInputs::default())
+    }
+
+    fn execute_with_advice(source: &str, advice: AdviceInputs) -> ExecutionWitness {
+        let program = miden_assembly::Assembler::default()
+            .assemble_program("program", source)
+            .unwrap()
+            .unwrap_program();
+        Processor::new(&program)
+            .with_advice(advice)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap()
+            .witness
+    }
+
+    #[test]
+    fn zk_vm_execution_roundtrip() {
+        let witness_with_value = |value: u32| {
+            let advice =
+                AdviceInputs::default().with_stack([Felt::from(value)].into_iter().collect());
+            execute_with_advice("begin adv_push mem_store.0 end", advice)
+        };
+        let prover = Prover::new();
+        let witness = witness_with_value(7);
+        let claim = witness.claim();
+        let proof = prover.prove_zk(witness, &mut ChaCha20Rng::from_seed([3; 32])).unwrap();
+        let decoded = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
+        let verifier =
+            miden_verifier::Verifier::new().with_min_conjectured_security_level_per_stark(96);
+        assert!(decoded.vm().proof.is_zk());
+        let verified = verifier.verify(&claim, &decoded).unwrap();
+        assert!(verified.is_complete());
+        assert!(verified.vm_security_parameters().proven_security_level().is_none());
+        // The fixed And8 table has 2^16 rows and its blinded PCS capacity is twice that height.
+        assert_eq!(verified.vm_security_parameters().instance_shape.log_max_height, 17);
+
+        let second_witness = witness_with_value(11);
+        assert_eq!(second_witness.claim(), claim);
+        let second = prover.prove_zk(second_witness, &mut ChaCha20Rng::from_seed([7; 32])).unwrap();
+        assert!(verifier.verify(&claim, &second).unwrap().is_complete());
+        assert_ne!(proof.vm().proof.bytes(), second.vm().proof.bytes());
+        let mut vm_bytes = decoded.vm().to_bytes();
+        vm_bytes[0] = 0; // Reclassify the blinded STARK as ordinary.
+        let ordinary = ExecutionProof::new(
+            VmProof::read_from_bytes(&vm_bytes).unwrap(),
+            PrecompileStatus::Empty,
+        );
+        assert!(verifier.verify(&claim, &ordinary).is_err());
+    }
+
+    #[test]
+    fn zk_rejects_unsupported_hash_and_deferred_witness() {
+        let mut rng = ChaCha20Rng::from_seed([5; 32]);
+        let unsupported = Prover::new().with_hash_fn(HashFunction::Keccak);
+        let result = unsupported.prove_zk(execute_for_zk("begin push.1 drop end"), &mut rng);
+        assert!(matches!(result, Err(ProverError::UnsupportedZkHash(HashFunction::Keccak))));
+        let result = Prover::new().prove_zk(execute_for_zk("begin log_deferred end"), &mut rng);
+        assert!(matches!(result, Err(ProverError::VmWitnessHasPrecompiles)));
+
+        let (vm, _) = execute_for_zk("begin log_deferred end").into_parts();
+        let trace = vm.build_trace(&Prover::new().trace_budget()).unwrap();
+        assert!(miden_vm_stark::prover::prove_zk(trace, &mut rng).is_err());
+    }
+
+    #[test]
+    fn zk_proving_applies_the_blinded_memory_estimate() {
+        let source = "begin push.1 drop end";
+        let (vm, _) = execute_for_zk(source).into_parts();
+        let budget = miden_vm_stark::memory::blinded_budget(u64::MAX);
+        let heights = vm.build_trace(&budget).unwrap().trace_len_summary().padded_heights();
+        assert_eq!(heights[2], 256, "the small Eidos trace must accommodate its mask at lift one");
+        let ordinary = Prover::new().trace_budget().prover_peak_bytes(&heights).unwrap();
+        let blinded = budget.prover_peak_bytes(&heights).unwrap();
+        assert!(ordinary < blinded);
+        let result = Prover::new()
+            .with_max_prover_memory_bytes(blinded - 1)
+            .prove_zk(execute_for_zk(source), &mut ChaCha20Rng::from_seed([5; 32]));
+        assert!(matches!(
+            result,
+            Err(ProverError::TraceGeneration(ExecutionError::ProverMemoryExceeded {
+                estimated_bytes,
+                budget_bytes
+            })) if estimated_bytes == blinded && budget_bytes == blinded - 1
+        ));
+    }
 
     #[test]
     fn prover_uses_canonical_default_and_allows_hash_override() {

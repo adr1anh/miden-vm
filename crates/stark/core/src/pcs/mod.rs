@@ -14,16 +14,16 @@
 //!   configurable folding arities and final polynomial degree.
 //!
 //! - **PCS API (module root)**: complete PCS implementation combining DEEP quotient and FRI via
-//!   `prover::open_with_channel` and `verifier::verify`, plus `PcsParams`.
+//!   `prover::open_with_channel` and `verifier::verify_aligned`, plus `PcsParams`.
 //!
 //! ## Alignment Padding
 //!
 //! Alignment padding is a transcript formatting convention. For trace commitments, the
-//! padded columns are treated as extra polynomials and are checked for low degree by the PCS;
-//! they need not be zero unless the caller enforces that. The PCS is deliberately agnostic
-//! about which columns are "real" vs "padding" — enforcing zero-valued padding is the
-//! caller's (or AIR's) responsibility. (FRI openings still ignore the padded tail because
-//! FRI expects a fixed single-column width.)
+//! padded source columns participate in DEEP batching and low-degree testing. The caller can
+//! enforce zero padding if its AIR requires it. A blinded batch ends with the quotient chunks and
+//! mask in one commitment. The mask encodes one extension field element per row. The verifier
+//! authenticates the entire row and uses only its basis coordinates in the DEEP equation. FRI round
+//! openings have a fixed logical width as well.
 
 pub(crate) mod deep;
 pub(crate) mod fri;

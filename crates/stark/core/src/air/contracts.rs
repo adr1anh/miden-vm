@@ -51,6 +51,17 @@ pub struct EvalInputs<'a, B, E> {
 /// - `F`: Base field
 /// - `EF`: Extension field (for aux trace challenges and aux values)
 pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
+    /// Opt in to proving an original-height relation on a physically larger trace.
+    ///
+    /// Every satisfying enlarged witness must yield a satisfying original-height block.
+    /// In particular, closing that block's final transition onto its own first row must
+    /// preserve the constraints. Selectors, periodic and setup columns, and every auxiliary
+    /// scalar used by the external assertions must restrict to the same block. Honest
+    /// encoder repetition alone does not establish this property.
+    fn supports_physical_lift(&self) -> bool {
+        false
+    }
+
     /// Data shared by row evaluations with the same inputs. Use `()` when no preparation is needed.
     type EvalData<B: Algebra<F>, E: Algebra<B>>: Default;
 
@@ -341,9 +352,8 @@ where
     ///   [`Statement::new`](crate::air::Statement::new).
     /// - `aux_inputs`: the extra inputs from the [`Statement`](crate::air::Statement).
     /// - `aux_values`, `log_trace_heights`: parallel per-AIR slices in instance order.
-    ///   `aux_values[i]` and `log_trace_heights[i]` both describe `self.airs()[i]`. The protocol
-    ///   derives proof order by stable-sorting instance indices by `(log_trace_height,
-    ///   instance_index)`.
+    ///   `aux_values[i]` and the original log trace height `log_trace_heights[i]` both describe
+    ///   `self.airs()[i]`, including in blinded proofs.
     ///
     /// Default: refuses to be called with non-empty `aux_inputs`; otherwise
     /// emits no assertions.

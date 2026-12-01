@@ -3,9 +3,8 @@
 Multi-trace STARK prover and verifier using LMCS commitments, DEEP quotient
 batching, and lifted FRI for low-degree testing.
 
-This README is protocol-level documentation (intended for maintainers and
-reviewers). Per-module API details live in `src/prover/README.md` and
-`src/verifier/README.md`.
+This README describes the protocol. For caller examples, see the
+[prover](src/prover/README.md) and [verifier](src/verifier/README.md) guides.
 
 ## Overview
 
@@ -33,11 +32,14 @@ LMCS upsampling, so the PCS and verifier operate on a single uniform view.
 
 ## Notation
 
+The notation and math sketch below use ordinary trace heights. The
+[blinded profile](#blinded-proofs) also has a repeated witness height and a PCS coefficient capacity.
+
 - `N = 2^n`: maximum trace height across all traces in a proof.
 - `n_j`: height of trace `j`.
 - `r_j = N / n_j`: lift ratio (a power of two).
 - `H`: two-adic subgroup of size `N` with generator `omega_H`.
-- `g`: multiplicative coset shift (`F::GENERATOR` by convention).
+- `g`: canonical coset shift for the maximum LDE order.
 - `D`: quotient-domain blowup, derived per AIR from its constraint degree; the batch value is the max over AIRs.
 - `gJ`: quotient-domain coset (size `N * D`).
 - `gK`: PCS/LDE coset (size `N * B`, where `B` is the FRI blowup).
@@ -57,17 +59,67 @@ wrap-around row (last -> first) unless that behavior is explicitly constrained.
 See the "Mathematical background" in `src/prover/README.md` and
 `src/verifier/README.md` for a deeper discussion and sufficient conditions.
 
+## AIR ordering
+
+**Instance order** is the order of AIRs in the statement. Traces and public inputs
+are indexed by their AIR's position. **Commitment order** is the order of trace
+matrices in a tree, shortest first, with ties broken by instance index.
+
+For ordinary witnesses, sorting by original trace height gives commitment order.
+Witness blinding can repeat each trace by a different factor. For example, repeating
+an 8-row trace four times gives it 32 rows, while a 16-row trace can stay at 16.
+The blinded LDE scales both repeated heights by the same factor, so the 16-row trace
+now comes first in the main and auxiliary commitments. Public setup still sorts its
+matrices by original height.
+
+The caller binds the AIR list into the Fiat-Shamir challenger in instance order.
+Both sides derive commitment order from that list, the original heights in the proof,
+and the protocol parameters.
+
+## Blinded proofs
+
+`ProverInstance::new_blinded` takes a private mask budget. Configure the verifier with
+`VerifierInstance::new(&config, &statement, setup_root)?.with_zk(true)`. Both sides observe the
+trusted setup root, the statement inputs, then the length and contents of the public shape.
+For a batch of `n` AIRs the ordinary shape has `n` original log heights. The ZK shape appends
+`n` log physical lifts in the same statement order. This binds the opening layout even when
+all lifts equal one. Physical repetition requires an AIR that opts into block extraction via
+`LiftedAir::supports_physical_lift`.
+
+For AIR `j`, let `n_j` be its original height and `M_j` its height after physical
+repetition. For the largest chunk count `D`, the quotient evaluator selects `D+1`
+of the `2D` native cosets. Lower-degree AIRs use their smaller FFT grids before resampling.
+Raising a witness point to `M_j / n_j` selects its original-height selector and public row. Both profiles fold
+in commitment order and select public inputs by instance index. Let `L = max_j M_j`,
+and write `Q(X) = Σ_k X^k A_k(X^L)`. Since `deg Q < (D+1)L`, each `A_k` has degree
+at most `D`. The encoder interpolates each of the `D` reconstruction cosets and one
+supplementary coset with a batched length-`L` inverse FFT. Removing the coset shifts
+gives `A_k` at `D+1` distinct nodes. Its leading coefficient is the divided difference
+at those nodes and supplies the residual in the last chunk. The other `D−1` chunks
+carry independent masks. Their barycentric combination gives `Q(z)` and the PCS
+tests coefficient capacity `2L`. The verifier
+samples `z` outside the PCS subgroup and LDE coset and uses the height-`L` subgroup
+generator for the next-row step.
+
+The final blinded commitment holds two full-height matrices, `[quotient_chunks, R]`.
+Only the chunks have OOD claims. At each PCS query the verifier authenticates both
+complete padded rows. It checks the logical mask width before padding and reconstructs
+`R(x)` from its extension-field basis limbs. FRI tests `R(x) + β_points · DEEP(x)`,
+where `β_points` is the PCS opening-point batching challenge. The batch mask budget
+`h = 2^log_h` applies to each witness mask and each independent quotient-chunk mask.
+The separate DEEP mask `R` has `2L` extension-field coefficients.
+
 ## Protocol Summary
 
-### Prover (`prove`)
+### Ordinary prover
 
-1. **Validate and bind instance shape** — Validate runtime inputs, call
-   `Statement::observe`, then observe the instance count and log trace heights
-   in instance order.
+1. **Validate and bind instance shape** — Validate runtime inputs, observe the optional setup
+   root, call `Statement::observe`, then observe the instance count and original log trace
+   heights in instance order.
 2. **Commit main traces** — LDE each trace on its lifted coset, bit-reverse
    rows, build LMCS tree. Send root.
 3. **Sample randomness** — Squeeze auxiliary randomness from the Fiat-Shamir
-   channel. Build and commit auxiliary traces.
+   channel. Build and commit auxiliary traces, then send their scalar values in commitment order.
 4. **Sample challenges** — `alpha` (constraint folding) and `beta`
    (cross-trace accumulation).
 5. **Evaluate per-AIR quotients** — For each trace in ascending height order,
@@ -82,24 +134,22 @@ See the "Mathematical background" in `src/prover/README.md` and
    coset.
 9. **Open via PCS** — Delegate to the internal `pcs` modules.
 
-### Verifier (`verify`)
+### Ordinary verifier
 
-1. **Validate and bind instance shape** — Validate proof heights against the
-   AIRs, including their fixed preprocessing heights, call `Statement::observe`, then
-   observe the instance count and log trace heights in instance order.
-2. **Receive commitments** — Main, auxiliary, and quotient roots from transcript.
-3. **Re-derive challenges** — Same `alpha`, `beta`, `z` via Fiat-Shamir.
-4. **Verify PCS openings** — At `[z, z_next]` where `z_next = z * omega_H`.
-5. **Reconstruct Q(z)** — Barycentric interpolation over the D quotient
-   chunks.
-6. **Evaluate constraints at OOD** — For each AIR at the lifted OOD point
-   `y_j = z^{r_j}`: compute selectors, evaluate periodic polynomials,
-   fold constraints with alpha, accumulate with beta.
-7. **Evaluate external assertions** — Call `Statement::eval_external`
-   once over the global view (challenges, aux values, log heights); each
-   returned EF value must equal zero.
-8. **Check identity** — `accumulated == Q(z) * Z_H(z)`.
-9. **Ensure transcript is fully consumed** — Canonicality enforcement.
+1. **Validate and bind instance shape** — Validate proof heights against the AIRs, including
+   their fixed preprocessing heights. Observe the optional setup root, statement inputs and
+   original trace shape in the same order as the prover.
+2. **Read the header** — Replay the roots, auxiliary scalars and challenge draws through the
+   OOD point `z`, then derive `z_next = z * omega_H` using the maximum trace subgroup generator.
+   Structured replay and streaming verification use the same reader.
+3. **Verify PCS openings** — Authenticate the openings at `[z, z_next]`.
+4. **Evaluate constraints at OOD** — For each AIR, evaluate selectors and periodic polynomials
+   at its lifted point `y_j = z^{r_j}`. Fold constraints with alpha and accumulate with beta.
+5. **Evaluate external assertions** — Call `Statement::eval_external` with the challenges,
+   auxiliary scalars and original heights in instance order. Check that each assertion is zero.
+6. **Check the quotient identity** — Reconstruct `Q(z)` by barycentric interpolation over the
+   `D` quotient chunks and check `accumulated == Q(z) * Z_H(z)`.
+7. **Finalize the transcript** — Check that all proof bytes have been consumed and return the digest.
 
 ## Math Sketch
 
@@ -108,7 +158,7 @@ See the "Mathematical background" in `src/prover/README.md` and
 Each trace j has height `n_j = n_max / r_j` where `r_j` is a power-of-two
 lift ratio. The committed polynomial is `p_j(X^{r_j})`, so opening the LMCS
 commitment at `z` yields `p_j(z^{r_j})`. The coset shift for trace j
-is `g^{r_j}` where g is the multiplicative generator.
+is `g^{r_j}`, where `g` is the shift of the maximum LDE coset.
 
 ### Constraint Folding
 
@@ -141,16 +191,10 @@ Vanishing division is therefore per-AIR, not a final global division pass.
 
 ### Quotient Decomposition
 
-The quotient polynomial Q of degree `N * D - 1` is decomposed into D chunks
-`q_0, ..., q_{D-1}` of degree `N - 1`:
-
-```
-Q(X) = q_0(X^D) + X * q_1(X^D) + ... + X^{D-1} * q_{D-1}(X^D)
-```
-
-The prover commits evaluations of each `q_t` over the LDE domain. The
-verifier reconstructs `Q(z)` from `q_t(z)` via barycentric
-interpolation:
+The ordinary quotient has degree below `N * D`. Chunk `q_t` is the unique
+polynomial of degree below `N` that agrees with `Q` on the coset `g · ω_J^t · H`.
+The prover commits evaluations of all chunks over the LDE domain. The verifier
+reconstructs `Q(z)` from their openings using barycentric interpolation.
 
 ```
 Q(z) = (sum_t w_t * q_t(z)) / (sum_t w_t)
@@ -189,15 +233,16 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 
 | Item | Purpose |
 |------|---------|
-| `prover::prove` | Prove one or more AIR instances |
+| `ProverInstance::prove` | Prove an ordinary batch of AIR instances |
+| `ProverInstance::new_blinded` | Prepare a blinded batch and supply private randomness to its `prove` method |
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus validated per-proof caller inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and statement observation hooks |
-| `verifier::verify` | Verify a multi-trace proof |
+| `VerifierInstance::verify` | Verify a proof for the selected profile and return its transcript digest |
 | `MultiAir::eval_external` | Cross-AIR assertion hook: returns assertion expression values to be checked for zero (default: no assertions) |
 | `Statement::air_inputs` | Public-input vectors in AIR instance order; only AIRs with no public inputs may be omitted |
 | `Statement::aux_inputs` | Auxiliary public inputs consumed only by `eval_external` (empty unless provided) |
-| `StarkProof` | Structured parse-only view of the proof; `log_trace_heights()` exposes instance-order heights and `air_order()` exposes the derived proof-order mapping |
+| `StarkProof` | Structured proof view. `log_trace_heights()` gives original heights in instance order. `air_order()[j]` identifies the AIR in main and auxiliary commitment slot `j`. |
 | `StarkConfig` | PCS params + LMCS + DFT configuration |
 | `pcs` | Structured PCS sub-proof types (DEEP / FRI) for inspection and error matching |
 
@@ -213,6 +258,8 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `src/prover/constraints/` | Constraint evaluation (SIMD) and layout discovery |
 | `src/prover/periodic.rs` | `PeriodicLde` — precomputed periodic column LDEs |
 | `src/prover/quotient.rs` | Quotient upsampling, cyclic extension, and commitment |
+| `src/prover/quotient/evaluation.rs` | Per-AIR quotient evaluation and folding for both profiles |
+| `src/blinding.rs` | Checked per-AIR sizing for the proof planner and memory estimator |
 | `src/verifier/mod.rs` | `verify` — orchestration and identity check |
 | `src/verifier/constraints.rs` | `ConstraintFolder` — OOD constraint evaluation, quotient reconstruction |
 | `src/verifier/periodic.rs` | `PeriodicPolys` — polynomial coefficients for OOD evaluation |
@@ -222,11 +269,6 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 
 ## Conventions & Assumptions
 
-- **AIR ordering** — The proof orders AIR instances deterministically by trace
-  height (stable sort on `(log_trace_height, instance_index)`), materialised
-  internally from the heights stored on `StarkProof`; the ordering type is
-  crate-private. The caller must bind the AIR list into the Fiat-Shamir
-  challenger. See the prover module-level docs.
 - **Power-of-two heights** — All trace heights are powers of two and at least 2 rows.
 - **Bit-reversed storage** — All evaluation matrices are in bit-reversed order.
 - **Quotient degree** — Derived per AIR from symbolic constraint-degree analysis
@@ -262,8 +304,9 @@ cargo test -p miden-stark --features testing
 
 ## Security
 
-Audits should start with `SECURITY.md` at the workspace root for transcript
-ordering, lifting correctness, constraint identity, and critical paths.
+The [prover](src/prover/README.md) and [verifier](src/verifier/README.md) guides detail transcript
+ordering, lifting and quotient checks. Report suspected vulnerabilities through the
+[workspace security policy](../../../SECURITY.md).
 
 ## License
 

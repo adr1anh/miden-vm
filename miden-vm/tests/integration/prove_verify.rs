@@ -653,8 +653,8 @@ mod prover_api_lifecycle {
 
         let mutated_vm_root = ExecutionProof::new(
             miden_vm::VmProof {
-                proof: one_transported.vm().proof.clone(),
                 precompile_root: two_root,
+                ..one_transported.vm().clone()
             },
             one_transported.precompile().clone(),
         )
@@ -670,7 +670,7 @@ mod prover_api_lifecycle {
         let trailing_vm_proof = ExecutionProof::new(
             miden_vm::VmProof {
                 proof: StarkProof::new(trailing_vm_bytes, one_deferred.vm().proof.hash_fn()),
-                precompile_root: one_root,
+                ..one_deferred.vm().clone()
             },
             one_deferred.precompile().clone(),
         );

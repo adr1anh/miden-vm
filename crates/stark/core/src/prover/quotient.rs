@@ -6,6 +6,9 @@
 //!   (`n_j -> N`) by cyclic repetition, and Horner-fold a new AIR's contribution in via beta.
 //! - [`commit_quotient`]: Decompose Q(gJ) into chunks and commit on gK.
 
+pub(crate) mod blinded;
+pub(crate) mod evaluation;
+
 use alloc::{format, vec, vec::Vec};
 
 use p3_dft::{Layout, TwoAdicSubgroupDft};
@@ -13,16 +16,16 @@ use p3_field::{
     BasedVectorSpace, ExtensionField, Field, TwoAdicField, par_add_scaled_slice_in_place,
     par_scale_slice_in_place,
 };
-use p3_matrix::dense::RowMajorMatrix;
+use p3_matrix::{bitrev::BitReversedMatrixView, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 use p3_util::{log2_strict_usize, reverse_bits_len};
 use tracing::trace_span;
 
 use crate::{
     StarkConfig,
-    domain::{Coset, EvaluationDomain},
+    domain::{Coset, EvaluationDomain, LiftedDomain},
     lmcs::Lmcs,
-    prover::commit::Committed,
+    prover::commit::{Committed, coefficient_lde},
 };
 
 // ============================================================================
@@ -63,8 +66,8 @@ where
 /// ```
 ///
 /// On return, `accumulator.len() == contribution.len()`. `contribution.len()` and
-/// (when non-empty) `accumulator.len()` must be powers of two, with
-/// `contribution.len() >= accumulator.len()`.
+/// (when non-empty) `accumulator.len()` must have the same coset columns per trace row.
+/// The larger height must be a power-of-two multiple of the smaller height.
 /// For a contribution on `g * H_m`, a nonempty prior accumulator must be evaluated on
 /// `g^r * H_n`, where `n` and `m` are their lengths and `r = m / n`.
 ///
@@ -80,9 +83,7 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
     contribution: Vec<EF>,
     beta: EF,
 ) {
-    debug_assert!(contribution.len().is_power_of_two());
-    debug_assert!(accumulator.is_empty() || accumulator.len().is_power_of_two());
-    debug_assert!(contribution.len() >= accumulator.len());
+    debug_assert!(accumulator.is_empty() || contribution.len().is_multiple_of(accumulator.len()));
 
     if accumulator.is_empty() {
         *accumulator = contribution;
@@ -100,12 +101,12 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
     }
 
     par_scale_slice_in_place(accumulator, beta);
-    let mask = accumulator.len() - 1;
     let mut contribution = contribution;
-    contribution
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(i, value)| *value += accumulator[i & mask]);
+    contribution.par_chunks_mut(accumulator.len()).for_each(|rows| {
+        rows.par_iter_mut()
+            .zip(accumulator.par_iter())
+            .for_each(|(new, old)| *new += *old);
+    });
     *accumulator = contribution;
 }
 
@@ -149,6 +150,40 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
+    let chunks = quotient_chunk_lde(config, q_evals, domain);
+    Committed::new(config.lmcs().build_aligned_tree(vec![chunks]))
+}
+
+/// Commit the encoded quotient chunks as matrix 0 and a fresh DEEP mask as matrix 1.
+fn commit_chunks_with_deep_mask<F, EF, SC>(
+    config: &SC,
+    chunks: BitReversedMatrixView<RowMajorMatrix<F>>,
+    pcs_domain: &LiftedDomain<F>,
+    fill_mask_coefficients: impl FnOnce(&mut [F]),
+) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let width = EF::DIMENSION;
+    // Each row is one uniform extension-field coefficient, up to the full PCS capacity.
+    let mut coefficients = F::zero_vec(pcs_domain.base_height() * width);
+    fill_mask_coefficients(&mut coefficients);
+    let mask = coefficient_lde(config.dft(), RowMajorMatrix::new(coefficients, width), pcs_domain);
+    Committed::new(config.lmcs().build_aligned_tree(vec![chunks, mask]))
+}
+
+fn quotient_chunk_lde<F, EF, SC>(
+    config: &SC,
+    q_evals: Vec<EF>,
+    domain: &EvaluationDomain<F>,
+) -> <SC::Dft as TwoAdicSubgroupDft<F>>::Evaluations
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
     let n = domain.trace_height();
     let d = domain.quotient_degree();
     let lde_height = domain.lifted().lde_height();
@@ -180,42 +215,33 @@ where
     let row_bases: Vec<F> = omega_j_inv.powers().take(n).collect();
     let log_n = log2_strict_usize(n);
 
-    let lde =
-        trace_span!(target: "miden::vm::prove", "quotient LDE", dims = %format!("{lde_height}x{base_width}")).in_scope(|| {
-            config.dft().coset_lde_batch_with_transform(
-                coeffs,
-                added_bits,
-                F::ONE,
-                |buf, layout| {
-                    // Row r holds coefficient index k — bit-reversed when the buffer is in
-                    // bit-reversed layout. Multiply column t (each spanning `EF::DIMENSION`
-                    // flattened base columns) by (ω_J⁻ᵏ)ᵗ.
-                    let width = buf.width;
-                    buf.values.par_chunks_mut(width).enumerate().for_each(|(r, row)| {
-                        let k = match layout {
-                            Layout::Natural => r,
-                            Layout::BitReversed => reverse_bits_len(r, log_n),
-                        };
-                        let row_base = row_bases[k];
-                        let mut scale = F::ONE;
-                        // `EF::DIMENSION` cannot be used as an `as_chunks_mut` const argument
-                        // while generic const expressions remain unsupported.
-                        #[allow(clippy::chunks_exact_to_as_chunks)]
-                        for chunk in row.chunks_exact_mut(EF::DIMENSION) {
-                            for val in chunk {
-                                *val *= scale;
-                            }
-                            scale *= row_base;
+    trace_span!(target: "miden::vm::prove", "quotient LDE", dims = %format!("{lde_height}x{base_width}")).in_scope(|| {
+        config
+            .dft()
+            .coset_lde_batch_with_transform(coeffs, added_bits, F::ONE, |buf, layout| {
+                // Row r holds coefficient index k — bit-reversed when the buffer is in
+                // bit-reversed layout. Multiply column t (each spanning `EF::DIMENSION`
+                // flattened base columns) by (ω_J⁻ᵏ)ᵗ.
+                let width = buf.width;
+                buf.values.par_chunks_mut(width).enumerate().for_each(|(r, row)| {
+                    let k = match layout {
+                        Layout::Natural => r,
+                        Layout::BitReversed => reverse_bits_len(r, log_n),
+                    };
+                    let row_base = row_bases[k];
+                    let mut scale = F::ONE;
+                    // `EF::DIMENSION` cannot be used as an `as_chunks_mut` const argument
+                    // while generic const expressions remain unsupported.
+                    #[allow(clippy::chunks_exact_to_as_chunks)]
+                    for chunk in row.chunks_exact_mut(EF::DIMENSION) {
+                        for val in chunk {
+                            *val *= scale;
                         }
-                    });
-                },
-            )
-        });
-
-    let tree = config.lmcs().build_aligned_tree(vec![lde]);
-
-    // The quotient is committed on the same LDE coset as the trace commits.
-    Committed::new(tree)
+                        scale *= row_base;
+                    }
+                });
+            })
+    })
 }
 
 #[cfg(test)]
@@ -226,11 +252,56 @@ mod tests {
     use p3_field::{Field, PrimeCharacteristicRing};
     use p3_matrix::dense::RowMajorMatrix;
 
-    use super::upsample_evals;
-    use crate::testing::configs::goldilocks_poseidon2::{Felt, QuadFelt};
+    use super::{
+        commit_chunks_with_deep_mask, commit_quotient, quotient_chunk_lde, upsample_evals,
+    };
+    use crate::{
+        domain::Coset,
+        lmcs::LmcsTree,
+        testing::{
+            canonical_domain,
+            configs::goldilocks_poseidon2::{Felt, QuadFelt, test_config},
+        },
+    };
 
     fn coeffs(height: usize) -> Vec<QuadFelt> {
         (0..height).map(|i| QuadFelt::from_u64((i as u64) + 1)).collect()
+    }
+
+    #[test]
+    fn quotient_tree_encodes_mask_coefficients_on_the_pcs_coset() {
+        let config = test_config();
+        let pcs_domain = canonical_domain::<Felt>(3, 2);
+        let quotient_domain = pcs_domain.evaluation_domain(1);
+        let quotient_evals = coeffs(quotient_domain.size());
+        let plain = commit_quotient(&config, quotient_evals.clone(), &quotient_domain);
+        let capacity = pcs_domain.base_height();
+        let chunks = quotient_chunk_lde(&config, quotient_evals, &quotient_domain);
+        let masked = commit_chunks_with_deep_mask::<_, QuadFelt, _>(
+            &config,
+            chunks,
+            &pcs_domain,
+            |limbs: &mut [Felt]| {
+                // R(X) = 3 + u X + (2 + 5u) X^(K−1) in the extension basis (1, u).
+                assert_eq!(limbs.len(), 2 * capacity);
+                limbs.fill(Felt::ZERO);
+                limbs[0] = Felt::from_u8(3);
+                limbs[3] = Felt::ONE;
+                limbs[2 * (capacity - 1)] = Felt::TWO;
+                limbs[2 * (capacity - 1) + 1] = Felt::from_u8(5);
+            },
+        );
+
+        assert_eq!(masked.tree().widths(), [2 * quotient_domain.quotient_degree(), 2]);
+        for (i, x) in pcs_domain.lde_coset().points().into_iter().enumerate() {
+            let rows = masked.tree().rows(i);
+            let high = x.exp_u64((capacity - 1) as u64);
+            assert_eq!(rows.row(0), plain.tree().rows(i).row(0));
+            assert_eq!(
+                rows.row(1),
+                [Felt::from_u8(3) + Felt::TWO * high, x + Felt::from_u8(5) * high]
+            );
+        }
     }
 
     /// Checks that `upsample_evals` on `dft` produces the same result as a direct

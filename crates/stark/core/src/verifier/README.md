@@ -4,20 +4,28 @@ End-to-end verification for the lifted STARK protocol using LMCS
 commitments and the lifted FRI PCS. Supports multiple traces of different
 power-of-two heights of at least 2 rows via virtual lifting.
 
-Protocol-level overview lives in `miden-stark/README.md`.
+See the [lifted STARK protocol overview](../../README.md).
 
 ## Entry Points
 
 | Item | Purpose |
 |------|---------|
-| `verify` | Verify a `Statement` |
+| `VerifierInstance::verify` | Verify the proof against the statement and return the transcript digest |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
-| `StarkProof` | Log trace heights + raw transcript data |
+| `StarkProofData::shape` | Inspect the original log heights or compute the maximum PCS coefficient capacity from the proof shape |
+| `StarkProof::from_data` | Parse a structured proof and return its transcript digest |
 
-```text
-verify(config, &statement, proof, challenger)
+For ordinary proofs, use the trusted setup root whenever the statement declares preprocessed columns.
+
+```rust,ignore
+let verifier = VerifierInstance::new(&config, &statement, setup_root)?;
+let digest = verifier.verify(&proof, challenger)?;
 ```
+
+For blinded proofs, construct the instance with
+`VerifierInstance::new(&config, &statement, setup_root)?.with_zk(true)`
+using the corresponding trusted public setup root. The proof carries the physical lift exponents.
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
 from `eval_external`) plus the statement-owned `air_inputs` and (if any)
@@ -25,8 +33,7 @@ from `eval_external`) plus the statement-owned `air_inputs` and (if any)
 Fiat-Shamir automatically via `Statement::observe` — callers must pass a
 `Statement` carrying the same data on prover and verifier sides.
 
-The proof is read from the provided transcript channel. This crate does not
-prescribe the *initial* challenger state used for Fiat-Shamir.
+The verifier creates a transcript channel from the proof data and the supplied challenger.
 
 ## Fiat-Shamir / statement binding
 
@@ -40,27 +47,32 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 
 ## Protocol flow
 
-0. Reconstruct `TraceOrder` from the proof's log trace heights and reorder caller AIRs into the proof's ascending-height ordering.
-1. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger.
-2. Receive main trace commitment.
-3. Sample aux randomness.
-4. Receive aux trace commitment.
-5. Sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
-6. Receive quotient commitment.
-7. Sample OOD point `z` (rejection-sampled outside trace domain), derive `z_next`.
-8. Verify PCS openings at `[z, z_next]` for main, aux, and quotient.
-9. Reconstruct `Q(z)` from the opened quotient chunks.
-10. For each trace instance j, set `y_j = z^{r_j}` and evaluate folded constraints at `y_j`.
-11. Accumulate across traces with `beta`.
-12. Call `statement.eval_external(...)` once with the global view (challenges, all aux values in instance order, log heights in instance order) and check each returned EF value is zero.
-13. Check quotient identity: `accumulated == Q(z) * (z^N - 1)`.
-14. Ensure transcript is fully consumed.
+1. Validate the original heights from the proof in instance order and derive the commitment order.
+   Observe the optional setup root, the statement inputs, and the length and contents of the shape.
+   The ZK shape appends one physical lift exponent per AIR to the original log heights.
+2. Read the main root and draw the auxiliary randomness. Read the auxiliary root and each AIR's
+   auxiliary scalar values in commitment order. Draw the constraint folding challenge `alpha` and
+   cross-AIR folding challenge `beta`, then read the quotient root.
+3. Sample a nonzero `z` outside the PCS trace subgroup and LDE coset, and derive `z_next` using the
+   generator of the batch's AIR trace subgroup. Structured replay and verification share the header
+   reader through this step.
+4. Stream PCS verification against the setup root (when present) and the three proof roots.
+   Authenticate the queried rows and verify the source openings at `[z, z_next]`.
+5. Evaluate each AIR's folded constraints and accumulate in commitment order with `beta`. Check the
+   external assertions using the original heights and auxiliary scalar values in instance order.
+6. Reconstruct `Q(z)` from the quotient chunks and check the quotient identity. Finalize the
+   transcript and return the digest.
+
+For inspection, `StarkProof::from_data` uses the same verifier instance and initial
+challenger state. After the shared header it parses the PCS proof, including the LMCS
+witnesses, and checks transcript exhaustion. Use `verify` to authenticate openings and
+check the AIR constraints.
 
 ## Mathematical background
 
-This section assumes familiarity with STARK verifiers and explains how
-*lifting* lets us verify mixed-height traces using a single uniform
-opening point and a single quotient identity. All sizes are powers of two.
+The equations below describe ordinary proofs. The blinded profile uses separate
+witness and public domains and authenticates a trailing mask in the quotient
+commitment. See [Blinded proofs](../../README.md#blinded-proofs).
 
 ### Domains and cosets
 
@@ -69,7 +81,7 @@ Let:
 - $N = 2^n$ be the **maximum** trace height across all traces.
 - $D = 2^d$ be the **constraint degree** (quotient-domain blowup).
 - $B = 2^b$ be the **PCS/FRI blowup**, with $D \le B$.
-- $g$ be the fixed multiplicative shift (`F::GENERATOR`).
+- $g$ be the canonical coset shift for the maximum LDE order.
 
 Define subgroups:
 

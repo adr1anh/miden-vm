@@ -34,6 +34,7 @@ enum Selector {
     First,
     Last,
     Transition,
+    SquaredTransition,
 }
 
 #[derive(Clone, Copy)]
@@ -135,6 +136,10 @@ impl LiftedAir<F, EF> for TestAir {
             Selector::First => builder.when_first_row().assert_zero(expression),
             Selector::Last => builder.when_last_row().assert_zero(expression),
             Selector::Transition => builder.when_transition().assert_zero(expression),
+            Selector::SquaredTransition => {
+                let selector = builder.is_transition();
+                builder.assert_zero(expression * selector.square());
+            },
         }
 
         if self.aux > 0 {
@@ -150,6 +155,18 @@ impl LiftedAir<F, EF> for TestAir {
             builder.assert_zero_ext(expression);
         }
     }
+}
+
+#[test]
+fn masked_degree_accounts_for_the_transition_selector() {
+    use crate::compiler::CapturedAir;
+
+    let capture = |selector| CapturedAir::new(&TestAir { selector, ..TestAir::simple() }).unwrap();
+    let linear = capture(Selector::Transition);
+    let square = capture(Selector::SquaredTransition);
+    assert_eq!(linear.degrees(), square.degrees());
+    linear.validate_blinded_degree_envelope().unwrap();
+    assert!(square.validate_blinded_degree_envelope().is_err());
 }
 
 impl BaseAir<F> for MockAir {

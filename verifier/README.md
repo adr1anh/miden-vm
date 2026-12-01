@@ -14,6 +14,11 @@ verifier evaluates the portable witness and checks its root. The outcome exposes
 authenticated root and VM security parameters. For a complete proof, the verifier also checks the
 aggregate precompile STARK when present and returns its security parameters.
 
+`Verifier::verify` authenticates the VM proof mode along with its AIR heights and any physical
+lifts. After successful verification, `proof.vm().proof.is_zk()` identifies native Eidos blinding.
+The VM and precompile verifiers derive their security parameters from each verified proof's shape
+and configuration.
+
 Use `Verifier::new().verify_precompile(&proof, expected_root)` to validate a `PrecompileProof`
 without first attaching it to an execution proof. It checks the expected-root membership and full
 ordered aggregate statement, verifies the precompile STARK, and returns its authenticated security
@@ -36,14 +41,16 @@ This per-STARK minimum is not an end-to-end security guarantee. For example, a p
 complete proof need extra margin.
 
 By default, no minimum is enforced. Successful results always retain the actual authenticated
-parameters, so callers can estimate the corresponding security levels themselves. Use
-`parameters.conjectured_security_level()` or `parameters.proven_security_level()` for a whole-bit
-level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
-selects the stronger complete bound, including DEEP batching and lookup soundness. Proven bounds
-retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
-can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
-conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
-exposes that procedure's root. The built-in native minimum policy uses conjectured security.
+parameters. `parameters.conjectured_security_level()` returns a whole-bit estimate for either VM
+mode and for precompile proofs. For ordinary VM and precompile proofs,
+`parameters.proven_security_report()` returns both unique- and list-decoding bounds and
+`parameters.proven_security_level()` returns the stronger complete bound. Both return `None`
+for masked DEEP pending its proximity and list-decoding analysis. Proven bounds retain the hash
+and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
+of ordinary Eidos proofs can pass the verified descriptor to
+`stark::security::compute_proven_security_level` and compare its conservative whole-bit bound
+with their own threshold. `miden_core_lib::proven_security_estimator_root()` exposes that
+procedure's root. The built-in native minimum policy uses conjectured security.
 Deferred verification exposes the authenticated obligation through
 `outstanding_precompile_root()`; complete verification returns no outstanding root. See the
 [deferred-proof semantics](../docs/src/design/deferred/semantics.md) for the full proof policy.

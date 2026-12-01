@@ -60,7 +60,10 @@ use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 use proof::OpenedValues;
 
-use crate::transcript::{TranscriptError, VerifierChannel};
+use crate::{
+    pcs::verifier::AlignedCommitment,
+    transcript::{TranscriptError, VerifierChannel},
+};
 
 /// DEEP quotient parameters.
 ///
@@ -78,7 +81,7 @@ pub(crate) struct DeepParams {
 /// column values concatenated. This function splits by widths and reshapes into
 /// per-group, per-matrix `RowMajorMatrix<EF>` with `num_eval_points` rows each.
 fn read_eval_matrices<F, EF, Ch>(
-    group_widths: &[&[usize]],
+    commitments: &[AlignedCommitment<'_, Ch::Commitment>],
     num_eval_points: usize,
     channel: &mut Ch,
 ) -> Result<OpenedValues<EF>, TranscriptError>
@@ -87,7 +90,10 @@ where
     EF: ExtensionField<F>,
     Ch: VerifierChannel<F = F>,
 {
-    let all_widths: Vec<usize> = group_widths.iter().flat_map(|gw| gw.iter().copied()).collect();
+    let all_widths: Vec<usize> = commitments
+        .iter()
+        .flat_map(|g| g.aligned_source_widths().iter().copied())
+        .collect();
     let total_width: usize = all_widths.iter().sum();
 
     let mut values: Vec<Vec<EF>> =
@@ -106,9 +112,9 @@ where
         .into_iter()
         .zip(&all_widths)
         .map(|(vals, &w)| RowMajorMatrix::new(vals, w));
-    let evals = group_widths
+    let evals = commitments
         .iter()
-        .map(|gw| mat_iter.by_ref().take(gw.len()).collect())
+        .map(|group| mat_iter.by_ref().take(group.source_widths.len()).collect())
         .collect();
 
     Ok(evals)

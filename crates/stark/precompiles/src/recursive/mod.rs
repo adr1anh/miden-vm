@@ -121,6 +121,9 @@ pub enum PvmRecursiveVerifierInputsError {
     /// The MASM verifier implements the native Eidos transcript only.
     #[error("the PVM MASM verifier supports Eidos proofs only")]
     UnsupportedHashFunction,
+    /// The PVM MASM verifier implements the ordinary STARK opening layout.
+    #[error("the PVM MASM verifier does not support ZK proofs")]
+    UnsupportedZk,
     /// The serialized proof exceeds the adapter's allocation limit.
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
     ProofTooLarge { size: usize, max: usize },
@@ -153,6 +156,9 @@ fn build_verifier_advice(
     proof: &SerializedStarkProof,
     claim: DeferredClaim,
 ) -> Result<AdviceInputs, PvmRecursiveVerifierInputsError> {
+    if proof.is_zk() {
+        return Err(PvmRecursiveVerifierInputsError::UnsupportedZk);
+    }
     if proof.hash_fn() != HashFunction::Eidos {
         return Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction);
     }
@@ -258,14 +264,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recursive_inputs_reject_non_eidos_proofs_before_parsing() {
-        let proof = PrecompileProof {
-            proof: SerializedStarkProof::new(Vec::new(), HashFunction::Blake3_256),
-            roots: vec![Word::default()],
+    fn recursive_inputs_reject_unsupported_modes_and_hashes_before_parsing() {
+        let inputs = |proof| {
+            PvmRecursiveVerifierInputs::for_request(
+                Word::default(),
+                &PrecompileProof { proof, roots: vec![Word::default()] },
+            )
         };
         assert!(matches!(
-            PvmRecursiveVerifierInputs::for_request(Word::default(), &proof),
+            inputs(SerializedStarkProof::new(Vec::new(), HashFunction::Blake3_256)),
             Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction),
+        ));
+        assert!(matches!(
+            inputs(SerializedStarkProof::new_zk(Vec::new(), HashFunction::Eidos)),
+            Err(PvmRecursiveVerifierInputsError::UnsupportedZk),
         ));
     }
 
