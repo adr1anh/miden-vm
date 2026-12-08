@@ -6,7 +6,7 @@ use miden_stark::air::{Air, AirDescriptor, ConstraintCounts, ConstraintDegrees};
 
 use crate::{
     AceError, EXT_DEGREE, InputCounts, InputKey, InputLayout, MAX_ORDER_AIRS,
-    compiler::{AceCircuit, AceConfig, LayoutKind},
+    compiler::{AceCircuit, LayoutKind},
 };
 
 fn invalid(message: impl Into<String>) -> AceError {
@@ -17,7 +17,7 @@ fn invalid(message: impl Into<String>) -> AceError {
 #[derive(Debug)]
 pub struct CapturedAir {
     capture: CheckedAir,
-    /// Raw AIR widths and the quotient allocation derived from the raw degree multiple.
+    /// Raw AIR widths and the quotient capacity covering every supported trace height.
     pub(crate) counts: InputCounts,
 }
 
@@ -41,8 +41,7 @@ impl CapturedAir {
             num_randomness: spec.num_challenges,
             num_quotient_chunks: descriptor
                 .analysis()
-                .raw_degrees()
-                .quotient_chunks()
+                .max_quotient_chunks()
                 .ok_or_else(|| invalid("no representable quotient capacity for this AIR"))?,
         };
         Ok(Self { capture, counts })
@@ -111,11 +110,7 @@ pub struct RelationGeometry {
 }
 
 impl RelationGeometry {
-    fn derive(
-        airs: &[&CapturedAir],
-        alignment: usize,
-        chunks: Option<usize>,
-    ) -> Result<Self, AceError> {
+    fn derive(airs: &[&CapturedAir], alignment: usize) -> Result<Self, AceError> {
         let first = airs
             .first()
             .ok_or_else(|| invalid("multi-AIR composition requires a nonempty AIR set"))?;
@@ -187,10 +182,6 @@ impl RelationGeometry {
             result.max_constraint_degree = result.max_constraint_degree.max(degrees.max());
             result.num_quotient_chunks = result.num_quotient_chunks.max(counts.num_quotient_chunks);
             result.shared_period = result.shared_period.max(period);
-        }
-        result.num_quotient_chunks = chunks.unwrap_or(result.num_quotient_chunks);
-        if result.num_quotient_chunks == 0 {
-            return Err(invalid("num_quotient_chunks must be > 0"));
         }
         let coords = result
             .num_quotient_chunks
@@ -344,16 +335,8 @@ impl<'a> CompiledRelation<'a> {
         airs: &[&'a CapturedAir],
         trace_alignment: usize,
     ) -> Result<Self, AceError> {
-        Self::with_quotient_chunks(airs, trace_alignment, None)
-    }
-
-    pub(crate) fn with_quotient_chunks(
-        airs: &[&'a CapturedAir],
-        trace_alignment: usize,
-        chunks: Option<usize>,
-    ) -> Result<Self, AceError> {
         Ok(Self {
-            geometry: RelationGeometry::derive(airs, trace_alignment, chunks)?,
+            geometry: RelationGeometry::derive(airs, trace_alignment)?,
             airs: airs.to_vec(),
         })
     }
@@ -368,12 +351,6 @@ impl<'a> CompiledRelation<'a> {
     }
 
     pub fn build_circuit(&self, layout: LayoutKind) -> Result<AceCircuit<QuadFelt>, AceError> {
-        crate::compiler::pipeline::build_circuit_for_relation(
-            self,
-            AceConfig {
-                num_quotient_chunks: self.geometry.num_quotient_chunks,
-                layout,
-            },
-        )
+        crate::compiler::pipeline::build_circuit_for_relation(self, layout)
     }
 }

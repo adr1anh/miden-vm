@@ -169,7 +169,23 @@ where
         MA::Air: AirWitness<F>,
         <MA::Air as AirKernel<F>>::Prepared<EF::ExtensionPacking>: Sync,
     {
-        prove(self, challenger)
+        prove(self, challenger, false)
+    }
+
+    /// Benchmark the same proof by evaluating every AIR on the shared quotient domain.
+    ///
+    /// This only widens per-AIR evaluation to the already checked maximum. The constraints,
+    /// mathematical degree bounds, commitment width and verifier remain unchanged.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn prove_with_uniform_quotient(
+        self,
+        challenger: SC::Challenger,
+    ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+    where
+        MA::Air: AirWitness<F>,
+        <MA::Air as AirKernel<F>>::Prepared<EF::ExtensionPacking>: Sync,
+    {
+        prove(self, challenger, true)
     }
 
     /// Borrow the STARK configuration.
@@ -238,6 +254,7 @@ where
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
     mut challenger: SC::Challenger,
+    uniform_quotient: bool,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
     F: TwoAdicField,
@@ -258,7 +275,7 @@ where
     let mut layouts = Vec::with_capacity(airs.len());
     let ExecutionPlan {
         air_to_preprocessed_trace,
-        log_quotient_degrees,
+        mut log_quotient_degrees,
         max_log_quotient_degree: log_quotient_degree,
         max_lde_domain,
         domains: instance_domains,
@@ -266,6 +283,9 @@ where
     } = ExecutionPlan::new_with_layouts(airs, &trace_order, log_blowup, |layout| {
         layouts.push(layout);
     })?;
+    if uniform_quotient {
+        log_quotient_degrees.fill(log_quotient_degree);
+    }
     let air_refs: Vec<&MA::Air> = airs.iter().collect();
     let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
 

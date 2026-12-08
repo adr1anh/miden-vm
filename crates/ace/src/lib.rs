@@ -16,11 +16,10 @@
 //!
 //! Quick start:
 //! ```ignore
-//! use miden_ace::compiler::{AceConfig, LayoutKind, build_ace_circuit_for_air};
+//! use miden_ace::compiler::{LayoutKind, build_ace_circuit_for_air};
 //! use miden_air_definitions::vm::MidenAir;
 //!
-//! let config = AceConfig { num_quotient_chunks: 8, layout: LayoutKind::Masm };
-//! let circuit = build_ace_circuit_for_air(&MidenAir::CORE, config)?;
+//! let circuit = build_ace_circuit_for_air(&MidenAir::Core, LayoutKind::Masm)?;
 //! ```
 //!
 //! Module map (data flow):

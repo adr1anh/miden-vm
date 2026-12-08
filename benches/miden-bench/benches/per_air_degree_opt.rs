@@ -1,9 +1,8 @@
 //! Illustrates the per-AIR quotient-degree optimization.
 //!
 //! Core uses eight quotient chunks. Chip normally uses four and upsamples to eight.
-//! The baseline adds one redundant degree-nine constraint to Chip so its analyzed
-//! quotient also needs eight chunks. Both runs prove the same recurrence on the
-//! same traces. The baseline evaluates one extra assertion per point.
+//! The baseline evaluates both on the eight-chunk domain from the start.
+//! Both runs use identical equations and traces and must produce the same digest.
 //!
 //! Run:
 //! ```bash
@@ -19,7 +18,9 @@ use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
     GenericStarkConfig, ProverInstance,
     air::{Air, AirSpec, AirWitness, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs},
+    config::EidosConfig,
     log_quotient_degree,
+    proof::StarkDigest,
     testing::{MultiAir, PcsParams, ProverStatement, Statement},
 };
 use p3_field::{ExtensionField, PrimeCharacteristicRing};
@@ -41,7 +42,6 @@ const CONSTRAINTS_PER_COLUMN: usize = 20;
 
 struct BenchAir {
     power: u64,
-    widen_quotient: bool,
 }
 
 impl Air<Felt> for BenchAir {
@@ -68,12 +68,6 @@ impl Air<Felt> for BenchAir {
             for (local, next) in frame.main.current.iter().zip(frame.main.next) {
                 sink.when(frame.transition()).assert_eq(next.clone(), local.exp_u64(self.power));
             }
-        }
-        if self.widen_quotient {
-            // The original recurrence already vanishes, so weighting it preserves the trace.
-            let x = &frame.main.current[0];
-            let residual = frame.main.next[0].clone() - x.exp_u64(self.power);
-            sink.when(frame.transition()).assert_zero(residual * x.exp_u64(4));
         }
         sink.assert_eq_ext(frame.aux.current[0].clone(), inputs.challenge(0));
     }
@@ -146,17 +140,23 @@ fn bench_pcs_params() -> PcsParams {
     .expect("valid PCS params")
 }
 
-fn run_prove(label: &str, widen_chip: bool, core_height: usize, chip_height: usize) {
+fn run_prove(
+    label: &str,
+    uniform: bool,
+    core_height: usize,
+    chip_height: usize,
+) -> StarkDigest<Felt, QuadFelt, EidosConfig> {
     let config =
         GenericStarkConfig::new(bench_pcs_params(), test_lmcs(), Dft::default(), test_challenger());
 
-    let core_air = BenchAir { power: 9, widen_quotient: false };
-    let chip_air = BenchAir { power: 5, widen_quotient: widen_chip };
+    let core_air = BenchAir { power: 9 };
+    let chip_air = BenchAir { power: 5 };
     let core_trace = generate_trace(core_air.power, core_height);
     let chip_trace = generate_trace(chip_air.power, chip_height);
     let core_log_qd = log_quotient_degree(&core_air);
     let chip_log_qd = log_quotient_degree(&chip_air);
-    assert_eq!((core_log_qd, chip_log_qd), (3, if widen_chip { 3 } else { 2 }));
+    assert_eq!((core_log_qd, chip_log_qd), (3, 2));
+    let chip_eval_log = if uniform { core_log_qd } else { chip_log_qd };
 
     let statement =
         Statement::new(BenchMultiAir { airs: vec![core_air, chip_air] }, Vec::new(), Vec::new())
@@ -165,18 +165,23 @@ fn run_prove(label: &str, widen_chip: bool, core_height: usize, chip_height: usi
 
     eprintln!("\n{}", "=".repeat(70));
     eprintln!(
-        "=== {label}: core(h={core_height}, log_qd={core_log_qd})  chip(h={chip_height}, log_qd={chip_log_qd}) ==="
+        "=== {label}: core(h={core_height}, log_eval_width={core_log_qd})  chip(h={chip_height}, log_eval_width={chip_eval_log}) ==="
     );
     eprintln!("{}\n", "=".repeat(70));
 
     let start = Instant::now();
-    let _output = ProverInstance::new(&config, prover_statement, None)
-        .expect("no preprocessed columns")
-        .prove(test_challenger())
-        .expect("prove succeeds");
+    let prover =
+        ProverInstance::new(&config, prover_statement, None).expect("no preprocessed columns");
+    let (output, _) = if uniform {
+        prover.prove_with_uniform_quotient(test_challenger())
+    } else {
+        prover.prove(test_challenger())
+    }
+    .expect("prove succeeds");
     let elapsed = start.elapsed();
 
     eprintln!(">>> Total prove time: {elapsed:.3?}\n");
+    output.digest
 }
 
 fn main() {
@@ -195,6 +200,7 @@ fn main() {
     let core_height = 1 << 14;
     let chip_height = 1 << 16;
 
-    run_prove("baseline (no upsample)", true, core_height, chip_height);
-    run_prove("optimized (upsample fires)", false, core_height, chip_height);
+    let baseline = run_prove("baseline (no upsample)", true, core_height, chip_height);
+    let optimized = run_prove("optimized (upsample fires)", false, core_height, chip_height);
+    assert_eq!(baseline, optimized);
 }

@@ -1,6 +1,6 @@
 use miden_ace::{
     AceError,
-    compiler::{AceCircuit, AceConfig},
+    compiler::{AceCircuit, LayoutKind},
 };
 use miden_core::field::QuadFelt;
 
@@ -15,25 +15,22 @@ const LMCS_ALIGNMENT: usize = 8;
 /// Cross-AIR LogUp closure is checked outside this circuit; see
 /// [`crate::vm::statement::eval_external`].
 pub fn build_canonical_multi_air_ace_circuit(
-    config: AceConfig,
+    kind: LayoutKind,
 ) -> Result<AceCircuit<QuadFelt>, AceError> {
-    miden_ace::compiler::build_canonical_multi_air_ace_circuit(&AIRS, config, LMCS_ALIGNMENT)
+    miden_ace::compiler::build_canonical_multi_air_ace_circuit(&AIRS, kind, LMCS_ALIGNMENT)
 }
 
 #[cfg(test)]
 mod tests {
-    use miden_ace::{InputKey, compiler::LayoutKind};
+    use miden_ace::InputKey;
 
     use super::*;
     use crate::vm::MIDEN_AIR_COUNT;
 
     #[test]
     fn canonical_multi_air_circuit_exposes_one_fold_coefficient_per_air() {
-        let config = AceConfig {
-            num_quotient_chunks: 8,
-            layout: LayoutKind::Masm,
-        };
-        let circuit = build_canonical_multi_air_ace_circuit(config).expect("canonical circuit");
+        let circuit =
+            build_canonical_multi_air_ace_circuit(LayoutKind::Masm).expect("canonical circuit");
         let layout = circuit.layout();
 
         for air_index in 0..MIDEN_AIR_COUNT {

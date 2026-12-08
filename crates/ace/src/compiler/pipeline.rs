@@ -31,15 +31,6 @@ pub enum LayoutKind {
     Masm,
 }
 
-/// Configuration for building an ACE DAG and its input layout.
-#[derive(Debug, Clone, Copy)]
-pub struct AceConfig {
-    /// Number of quotient chunks used by the AIR.
-    pub num_quotient_chunks: usize,
-    /// Layout policy.
-    pub layout: LayoutKind,
-}
-
 /// Output of the ACE codegen pipeline.
 #[derive(Debug)]
 pub struct AceArtifacts<EF> {
@@ -53,19 +44,20 @@ pub struct AceArtifacts<EF> {
 ///
 /// This builds the constraint-evaluation DAG, validates layout invariants, and
 /// emits the off-VM circuit representation. The circuit performs the constraint
-/// evaluation check at the out-of-domain point z.
+/// evaluation check at the out-of-domain point z. The captured AIR determines the number
+/// of quotient chunks across all supported trace heights.
 ///
 /// The constraints are captured from `air.eval`: callers producing production
 /// artifacts must pass an AIR whose `eval` routes to the hand-written
 /// definitions (e.g. `miden_air_definitions::vm::MidenAir`).
 pub fn build_ace_circuit_for_air<A>(
     air: &A,
-    config: AceConfig,
+    kind: LayoutKind,
 ) -> Result<AceCircuit<QuadFelt>, AceError>
 where
     A: Air<Felt>,
 {
-    let artifacts = build_ace_dag_for_air(air, config)?;
+    let artifacts = build_ace_dag_for_air(air, kind)?;
     emit_circuit(&artifacts.dag, artifacts.layout)
 }
 
@@ -74,31 +66,31 @@ where
 /// See [`build_ace_circuit_for_air`] for the capture invariant on `air`.
 pub fn build_ace_dag_for_air<A>(
     air: &A,
-    config: AceConfig,
+    kind: LayoutKind,
 ) -> Result<AceArtifacts<QuadFelt>, AceError>
 where
     A: Air<Felt>,
 {
     let air = CapturedAir::new(air)?;
     let shared_period = air.descriptor().spec().max_periodic_length().max(1);
-    build_ace_dag_from_capture(&air, config, shared_period)
+    Ok(build_ace_dag_from_capture(
+        &air,
+        kind,
+        air.counts.num_quotient_chunks,
+        shared_period,
+    ))
 }
 
 fn build_ace_dag_from_capture(
     air: &CapturedAir,
-    config: AceConfig,
+    kind: LayoutKind,
+    num_quotient_chunks: usize,
     shared_period: usize,
-) -> Result<AceArtifacts<QuadFelt>, AceError> {
-    if config.num_quotient_chunks == 0 {
-        return Err(AceError::InvalidInputLayout {
-            message: "num_quotient_chunks must be > 0".into(),
-        });
-    }
-    let counts = InputCounts {
-        num_quotient_chunks: config.num_quotient_chunks,
-        ..air.counts
-    };
-    let layout = match config.layout {
+) -> AceArtifacts<QuadFelt> {
+    // Every member of a relation recomposes the same quotient, even when its own
+    // constraints need fewer chunks than the relation maximum.
+    let counts = InputCounts { num_quotient_chunks, ..air.counts };
+    let layout = match kind {
         LayoutKind::Native => InputLayout::new(counts),
         LayoutKind::Masm => InputLayout::new_masm(counts),
     };
@@ -113,7 +105,7 @@ fn build_ace_dag_from_capture(
         periodic_data.as_ref(),
         shared_period,
     );
-    Ok(AceArtifacts { layout, dag })
+    AceArtifacts { layout, dag }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -185,10 +177,10 @@ fn reemit_air_root(
 /// from [`InputKey::MultiAirFoldCoeff`]. The caller must scatter proof-ordered trace segments to
 /// those offsets and stage `beta^(N - 1 - k)` for the AIR at proof position `k`, where `N =
 /// airs.len()`. Trace widths are padded to `trace_width_alignment` base-field elements before
-/// concatenation.
+/// concatenation. The shared quotient uses the largest chunk count required by any AIR.
 pub fn build_canonical_multi_air_ace_circuit<A>(
     airs: &[A],
-    config: AceConfig,
+    kind: LayoutKind,
     trace_width_alignment: usize,
 ) -> Result<AceCircuit<QuadFelt>, AceError>
 where
@@ -196,24 +188,26 @@ where
 {
     let captured = airs.iter().map(CapturedAir::new).collect::<Result<Vec<_>, _>>()?;
     let captured = captured.iter().collect::<Vec<_>>();
-    let relation = CompiledRelation::with_quotient_chunks(
-        &captured,
-        trace_width_alignment,
-        Some(config.num_quotient_chunks),
-    )?;
-    build_circuit_for_relation(&relation, config)
+    CompiledRelation::from_captured(&captured, trace_width_alignment)?.build_circuit(kind)
 }
 
 pub(crate) fn build_circuit_for_relation(
     relation: &CompiledRelation<'_>,
-    config: AceConfig,
+    kind: LayoutKind,
 ) -> Result<AceCircuit<QuadFelt>, AceError> {
     let num_airs = relation.airs.len();
     let artifacts = relation
         .airs
         .iter()
-        .map(|air| build_ace_dag_from_capture(air, config, relation.geometry.shared_period))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|air| {
+            build_ace_dag_from_capture(
+                air,
+                kind,
+                relation.geometry.num_quotient_chunks,
+                relation.geometry.shared_period,
+            )
+        })
+        .collect::<Vec<_>>();
     let offsets: Vec<_> = relation
         .geometry
         .airs
@@ -230,7 +224,7 @@ pub(crate) fn build_circuit_for_relation(
         relation.geometry.input_counts(),
         num_airs,
         relation.geometry.quotient_width,
-        matches!(config.layout, LayoutKind::Masm),
+        matches!(kind, LayoutKind::Masm),
     );
     layout.validate();
 

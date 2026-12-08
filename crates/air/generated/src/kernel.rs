@@ -3,7 +3,6 @@
 /// Memory budgeting reads only static widths and the registry’s quotient capacity.
 pub(crate) struct Metadata {
     pub widths: (usize, usize, usize),
-    pub degrees: miden_stark::air::ConstraintDegrees,
     pub descriptor: miden_utils_sync::LazyLock<miden_stark::air::AirDescriptor<miden_core::Felt>>,
 }
 
@@ -55,10 +54,6 @@ macro_rules! define_dispatch {
 
             fn descriptor(&self) -> Cow<'_, miden_stark::air::AirDescriptor<Felt>> {
                 Cow::Borrowed(&descriptors::get(self.0).descriptor)
-            }
-
-            fn constraint_degree(&self) -> ConstraintDegrees {
-                descriptors::get(self.0).degrees
             }
         }
     };
