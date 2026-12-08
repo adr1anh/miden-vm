@@ -184,9 +184,7 @@ where
         self.statement
     }
 
-    /// Commitment to the preprocessed tree, for the verifier's
-    /// [`VerifierInstance::new`](crate::VerifierInstance::new); `None` when there
-    /// is none.
+    /// Commitment observed by the protocol when this statement uses fixed tables.
     pub fn preprocessed_commitment(&self) -> Option<<SC::Lmcs as Lmcs>::Commitment> {
         self.preprocessed.map(Preprocessed::commitment)
     }

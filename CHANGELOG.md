@@ -6,6 +6,7 @@
 
 #### Changes
 
+- [BREAKING] `VerifierInstance::new` accepts an optional `SetupIdentity`. Use `setup.identity().clone()` for a built setup or `SetupIdentity::new(root, &statement, &config)` for an existing trusted commitment. The verifier checks the ordered AIR fingerprints, PCS blowup and LMCS alignment before using the root.
 - [BREAKING] Unified auxiliary witness construction in `ProverAir::build_aux_trace`. Pass `AuxTraceInputs` with the borrowed fixed table and read the resulting `AuxTrace` columns and exports.
 - [BREAKING] Moved preparation, row evaluation and degree analysis to `AirKernel`. Implement `LiftedAir` for layout metadata and pass lookup rows separately through `LookupFrame`. Preparation now takes `UniformInputs` and returns `AirKernel::Prepared`.
 - [BREAKING] Moved auxiliary trace construction from `LiftedAir` to `ProverAir`. AIRs used only for constraint evaluation or verification no longer need to implement witness construction.

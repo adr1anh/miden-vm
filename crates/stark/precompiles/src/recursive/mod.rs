@@ -183,8 +183,8 @@ fn build_verifier_advice(
         Vec::new(),
     )
     .map_err(|_| PvmRecursiveVerifierInputsError::InvalidProofShape("invalid PVM statement"))?;
-    let verifier_instance =
-        VerifierInstance::new(&config, &statement, Some(commitments::EIDOS.into()))?;
+    let setup = miden_stark::SetupIdentity::new(commitments::EIDOS.into(), &statement, &config);
+    let verifier_instance = VerifierInstance::new(&config, &statement, Some(setup))?;
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof_data, challenger)?;
