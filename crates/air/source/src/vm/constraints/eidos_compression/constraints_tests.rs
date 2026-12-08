@@ -6,7 +6,7 @@ use miden_core::{
 };
 use miden_stark::{
     air::{AirBuilder, ConstraintDegrees, ExtensionBuilder, PermutationAirBuilder, RowWindow},
-    lookup::{ConstraintLookupBuilder, LookupAir},
+    lookup::eval_lookup_builder,
 };
 
 use super::{
@@ -189,9 +189,7 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
     builder.aux.values[FOOTER_OUTPUT_COLUMN] = QuadFelt::ONE;
 
     let air = MidenAir::EidosCompression;
-    let mut lookup_builder = ConstraintLookupBuilder::new(&mut builder, &air);
-    LookupAir::eval(&air, &mut lookup_builder);
-    lookup_builder.finish();
+    eval_lookup_builder(&mut builder, &air);
 
     // Column zero emits its anchor and recurrence; every later column emits one constraint.
     assert_eq!(builder.extension_evaluations.len(), NUM_LOGUP_COLS + 1);

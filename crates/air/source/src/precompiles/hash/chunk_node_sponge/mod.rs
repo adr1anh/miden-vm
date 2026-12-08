@@ -12,7 +12,7 @@ use miden_core::{
 use miden_stark::{
     air,
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
+    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
 };
 use miden_utils_sync::LazyLock;
 
@@ -103,9 +103,7 @@ impl AirKernel<Felt, QuadFelt> for ChunkNodeSpongeAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -134,8 +132,8 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        chunk_node::eval_lookups(builder);
-        sponge::eval_lookups(builder, SPONGE_COL_OFFSET);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        chunk_node::eval_lookups(frame, builder);
+        sponge::eval_lookups(frame, builder, SPONGE_COL_OFFSET);
     }
 }

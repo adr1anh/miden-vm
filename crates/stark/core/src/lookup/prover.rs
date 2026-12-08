@@ -52,7 +52,7 @@ where
     /// # Panics
     ///
     /// Panics in debug builds if the fraction-buffer width differs from `air.column_shape().len()`.
-    pub(crate) fn new<A>(
+    pub fn new<A>(
         challenges: &'a Challenges<EF>,
         air: &A,
         fractions: &'a mut LookupFractions<F, EF>,
