@@ -355,6 +355,10 @@ mod tests {
     }
 
     impl LiftedAir<Felt, QuadFelt> for TestAir {
+        fn log_preprocessed_height(&self) -> Option<u8> {
+            (self.preprocessed_width > 0).then_some(3)
+        }
+
         type EvalData<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
 
         fn num_randomness(&self) -> usize {
