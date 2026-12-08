@@ -52,7 +52,7 @@ use super::{
     Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
     LookupMessage,
 };
-use crate::air::{Frame, Inputs, AssertionSink, Rows};
+use crate::air::{AssertionSink, Frame, Inputs, Rows};
 
 /// Inputs used only when closing the accumulator column.
 struct AccumulatorInputs<E, EE> {
@@ -525,15 +525,14 @@ pub fn eval_lookup<'rows, 'sink, A, B>(
     builder.finish();
 }
 
-
 /// Run the same expression-valued lookup declaration during symbolic builder capture.
 pub fn eval_lookup_builder<B, A>(builder: &mut B, air: &A)
 where
     B: crate::air::LiftedAirBuilder,
     A: crate::air::BaseAir<B::F>,
-    for<'r,'s,'b> A: LookupAir<ConstraintLookupBuilder<'r,'s,crate::air::BuilderSink<'b,B>>>,
+    for<'r, 's, 'b> A: LookupAir<ConstraintLookupBuilder<'r, 's, crate::air::BuilderSink<'b, B>>>,
 {
-    crate::air::with_builder_frame(air.preprocessed_width(),builder,|frame,inputs,sink| {
-        eval_lookup(air,frame,inputs,sink);
+    crate::air::with_builder_frame(air.preprocessed_width(), builder, |frame, inputs, sink| {
+        eval_lookup(air, frame, inputs, sink);
     });
 }

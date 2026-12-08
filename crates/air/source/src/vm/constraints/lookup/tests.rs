@@ -71,7 +71,8 @@ fn assert_hook_called_once<A>(
     next: &[Felt],
     periodic: &[Felt],
 ) where
-    for<'a> A: lookup::LookupAir<HookProbe<'a>> + lookup::LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>>,
+    for<'a> A: lookup::LookupAir<HookProbe<'a>>
+        + lookup::LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>>,
 {
     let frame = lookup::LookupFrame {
         main: Rows { current, next },

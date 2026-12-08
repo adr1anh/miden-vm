@@ -22,10 +22,7 @@ use miden_stark::{
     lookup::{self, ProverLookupBuilder},
 };
 
-use super::{
-    buses::LookupOpFlags, chiplet_air::ChipletLookupBuilder,
-    main_air::MainLookupBuilder,
-};
+use super::{buses::LookupOpFlags, chiplet_air::ChipletLookupBuilder, main_air::MainLookupBuilder};
 use crate::vm::{CoreCols, Felt};
 
 impl<B: air::AssertionSink<F = Felt>> MainLookupBuilder

@@ -14,8 +14,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupFrame, LookupGroup, LookupMessage, build_logup_aux_trace,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        LookupMessage, build_logup_aux_trace, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -28,7 +28,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::{BytePairLutMsg, Range16Msg},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{pack_le},
+    utils::pack_le,
 };
 
 pub const NUM_MAIN_COLS: usize = 39;
@@ -161,7 +161,7 @@ impl AirKernel<Felt, QuadFelt> for Sha256CompressionAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 

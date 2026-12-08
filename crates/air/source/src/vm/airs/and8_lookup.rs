@@ -3,7 +3,7 @@
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupBuilder, LookupFrame},
+    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame, eval_lookup_builder},
 };
 
 use super::{MidenAir, MidenAirBuilder};
@@ -52,7 +52,7 @@ impl And8LookupAir {
     }
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        ConstraintLookupBuilder::eval(builder, &MidenAir::And8Lookup);
+        eval_lookup_builder(builder, &MidenAir::And8Lookup);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

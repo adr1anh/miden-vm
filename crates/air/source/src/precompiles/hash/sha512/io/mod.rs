@@ -22,8 +22,8 @@ use miden_precompiles::Sha512Precompile;
 use miden_stark::{
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupFrame, LookupGroup, build_logup_aux_trace,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        build_logup_aux_trace, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -39,7 +39,7 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::{halves_le},
+    utils::halves_le,
 };
 
 pub const NUM_MAIN_COLS: usize = 37;
@@ -135,7 +135,7 @@ impl AirKernel<Felt, QuadFelt> for Sha512IoAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 

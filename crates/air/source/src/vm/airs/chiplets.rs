@@ -7,7 +7,7 @@ use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupFrame},
+    lookup::{BoundaryBuilder, Challenges, LookupFrame, eval_lookup_builder},
 };
 
 use super::{MidenAir, MidenAirBuilder, boundary::ReduceBoundaryBuilder};
@@ -91,7 +91,7 @@ impl ChipletsAir {
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
         crate::equations::evaluate(&self, builder);
-        ConstraintLookupBuilder::eval(builder, &MidenAir::Chiplets);
+        eval_lookup_builder(builder, &MidenAir::Chiplets);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

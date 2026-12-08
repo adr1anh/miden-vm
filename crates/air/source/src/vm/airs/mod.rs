@@ -13,9 +13,7 @@ use miden_stark::{
 use p3_field::Algebra;
 
 use crate::vm::{
-    constraints::lookup::{
-        chiplet_air::ChipletLookupBuilder, main_air::MainLookupBuilder,
-    },
+    constraints::lookup::{chiplet_air::ChipletLookupBuilder, main_air::MainLookupBuilder},
     inputs::{AUX_KERNEL_DIGESTS, NUM_PUBLIC_VALUES},
     trace,
 };

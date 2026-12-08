@@ -136,11 +136,17 @@ where
     if spec.num_challenges < 2 {
         return Err(ValidationError::Challenges { declared: spec.num_challenges });
     }
-    validate_rows(air,spec.main_width,spec.preprocessed_width(),spec.periodic_columns.len())
+    validate_rows(air, spec.main_width, spec.preprocessed_width(), spec.periodic_columns.len())
 }
 
-fn validate_rows<A>(air:&A,main_width:usize,fixed_width:usize,periods:usize) -> Result<(),ValidationError>
-where for<'r> A: lookup::LookupAir<NativeValidationBuilder<'r>>,
+fn validate_rows<A>(
+    air: &A,
+    main_width: usize,
+    fixed_width: usize,
+    periods: usize,
+) -> Result<(), ValidationError>
+where
+    for<'r> A: lookup::LookupAir<NativeValidationBuilder<'r>>,
 {
     use crate::air::native::{BaseInput, RowOffset};
     let offsets = [RowOffset::Current, RowOffset::Next];
@@ -194,13 +200,16 @@ pub struct ValidateLayout {
 pub type ValidationBuilder<'a> = NativeValidationBuilder<'a>;
 
 /// Validate a lookup subset whose test fixture only provides row dimensions.
-pub fn validate<A>(air:&A,layout:ValidateLayout) -> Result<(),ValidationError>
-where for<'r> A: lookup::LookupAir<ValidationBuilder<'r>>,
+pub fn validate<A>(air: &A, layout: ValidateLayout) -> Result<(), ValidationError>
+where
+    for<'r> A: lookup::LookupAir<ValidationBuilder<'r>>,
 {
     if layout.num_permutation_challenges < 2 {
-        return Err(ValidationError::Challenges { declared: layout.num_permutation_challenges });
+        return Err(ValidationError::Challenges {
+            declared: layout.num_permutation_challenges,
+        });
     }
-    validate_rows(air,layout.trace_width,layout.preprocessed_width,layout.num_periodic_columns)
+    validate_rows(air, layout.trace_width, layout.preprocessed_width, layout.num_periodic_columns)
 }
 // EXTENSION TRAIT
 // ================================================================================================

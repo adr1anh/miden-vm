@@ -4,7 +4,6 @@
 //! constraints and LogUp interactions delegate to the same offset-aware
 //! evaluators used by the standalone component AIRs.
 
-use p3_field::Dup;
 use miden_core::{
     Felt,
     field::{PrimeCharacteristicRing, QuadFelt},
@@ -12,9 +11,9 @@ use miden_core::{
 use miden_stark::{
     air,
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupFrame},
+    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
 };
-use p3_field::Algebra;
+use p3_field::{Algebra, Dup};
 
 use crate::precompiles::{
     ec::{self, groups},
@@ -71,7 +70,7 @@ impl AirKernel<Felt, QuadFelt> for EcPointStoreGroupsAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 

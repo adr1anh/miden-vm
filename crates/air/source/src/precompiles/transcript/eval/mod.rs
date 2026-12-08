@@ -71,8 +71,8 @@ use miden_stark::{
         LiftedAirBuilder, ProverAir,
     },
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupFrame, LookupGroup,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        eval_lookup_builder,
     },
 };
 use p3_field::{Algebra, Dup};
@@ -706,7 +706,7 @@ impl AirKernel<Felt, QuadFelt> for TranscriptEvalAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 

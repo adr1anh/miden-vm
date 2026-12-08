@@ -30,7 +30,6 @@ pub mod eidos;
 
 use alloc::vec::Vec;
 
-use p3_field::Dup;
 use miden_core::{
     Felt,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
@@ -39,10 +38,11 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupFrame, LookupGroup, LookupMessage, build_logup_aux_trace,
+        Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, build_logup_aux_trace, eval_lookup_builder,
     },
 };
+use p3_field::Dup;
 
 use self::eidos::{Relation as EidosRelation, Rotation as EidosRotation};
 use crate::precompiles::{
@@ -299,7 +299,7 @@ impl AirKernel<Felt, QuadFelt> for BytePairLutAir {
     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 

@@ -74,7 +74,12 @@ impl<'a, EF, S: AssertionSink> RowBuilder<'a, EF, S> {
         inputs: UniformInputs<'a, S::Expr, S::ExtExpr>,
         sink: &'a mut S,
     ) -> Self {
-        Self { frame, inputs, sink, extension: PhantomData }
+        Self {
+            frame,
+            inputs,
+            sink,
+            extension: PhantomData,
+        }
     }
 }
 

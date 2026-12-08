@@ -257,14 +257,14 @@ where
         let curr = &flat[r * width..(r + 1) * width];
         let nxt_idx = (r + 1) % num_rows;
         let next = &flat[nxt_idx * width..(nxt_idx + 1) * width];
-        let window = Rows { current:curr, next };
+        let window = Rows { current: curr, next };
         let preprocessed_window = if preprocessed_width == 0 {
-            Rows {current:empty_row, next:empty_row}
+            Rows { current: empty_row, next: empty_row }
         } else {
             let curr = &preprocessed_flat[r * preprocessed_width..(r + 1) * preprocessed_width];
             let next = &preprocessed_flat
                 [nxt_idx * preprocessed_width..(nxt_idx + 1) * preprocessed_width];
-            Rows { current:curr, next }
+            Rows { current: curr, next }
         };
         for (i, col) in periodic_columns.iter().enumerate() {
             periodic_row[i] = col[r % col.len()];
@@ -290,8 +290,6 @@ where
     type Expr = F;
 
     type ExprEF = EF;
-
-
 
     type Column<'c>
         = ProverColumn<'c, F, EF>
@@ -692,8 +690,8 @@ mod tests {
         let mut fractions = LookupFractions::<Felt, QuadFelt>::from_shape(shape, NUM_ROWS);
 
         for _row in 0..NUM_ROWS {
-            let window = Rows {current:&empty_row, next:&empty_row};
-            let preprocessed = Rows {current:&empty_row, next:&empty_row};
+            let window = Rows { current: &empty_row, next: &empty_row };
+            let preprocessed = Rows { current: &empty_row, next: &empty_row };
             let frame = LookupFrame {
                 main: window,
                 preprocessed,

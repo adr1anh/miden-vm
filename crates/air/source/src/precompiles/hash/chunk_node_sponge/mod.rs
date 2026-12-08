@@ -9,7 +9,7 @@ use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     air,
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupFrame},
+    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
 };
 use miden_utils_sync::LazyLock;
 use p3_field::Algebra;
@@ -101,7 +101,7 @@ impl AirKernel<Felt, QuadFelt> for ChunkNodeSpongeAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 

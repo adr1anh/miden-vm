@@ -29,10 +29,10 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, AuxTrace, AuxTraceInputs, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, build_logup_aux_trace,
+        Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupGroup, LookupMessage,
+        build_logup_aux_trace, eval_lookup_builder,
     },
 };
 
@@ -151,7 +151,7 @@ impl AirKernel<Felt, QuadFelt> for EidosCompressionAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -243,7 +243,7 @@ impl AirKernel<Felt, QuadFelt> for EidosCompressionInterfaceAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -506,7 +506,7 @@ mod tests {
             AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, ExtensionBuilder,
             PermutationAirBuilder, ProverAir, RowWindow,
         },
-        lookup::{Challenges, ConstraintLookupBuilder, LookupMessage},
+        lookup::{Challenges, LookupMessage, eval_lookup_builder},
     };
 
     use super::{
@@ -676,7 +676,7 @@ mod tests {
         let mut builder = builder(1, PVM_AUX_COLS);
         builder.aux.values[..PVM_AUX_COLS].fill(QuadFelt::ONE);
         let air = EidosCompressionInterfaceAir;
-        ConstraintLookupBuilder::eval(&mut builder, &air);
+        eval_lookup_builder(&mut builder, &air);
         assert_eq!(
             builder.extension_evaluations,
             [QuadFelt::ZERO, QuadFelt::ZERO, QuadFelt::ONE, QuadFelt::ONE]

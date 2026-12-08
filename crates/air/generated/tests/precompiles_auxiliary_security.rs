@@ -24,12 +24,15 @@ type Symbolic = SymbolicAirBuilder<Felt, QuadFelt>;
 
 fn degree<A>(air: &A) -> Result<usize, &'static str>
 where
-    A: AirKernel<Felt, QuadFelt> + for<'a> LookupAir<ConstraintLookupBuilder<'a, Symbolic>>,
+    A: AirKernel<Felt, QuadFelt>
+        + for<'a, 'b, 'c> LookupAir<
+            ConstraintLookupBuilder<'a, 'b, miden_stark::air::BuilderSink<'c, Symbolic>>,
+        >,
 {
     let mut builder = GraphBuilder::new();
     let full = capture_into(air, &mut builder);
     let lookup = capture_into_with(air, &mut builder, |b| {
-        ConstraintLookupBuilder::eval(b, air);
+        miden_stark::lookup::eval_lookup_builder(b, air);
     });
     auxiliary::beta_degree_bound(
         &builder.freeze(),
