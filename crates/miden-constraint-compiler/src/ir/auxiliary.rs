@@ -32,8 +32,8 @@ type Result<T> = std::result::Result<T, &'static str>;
 /// at most (H-1)*d + d = H*d, including the last row's wrap to row zero.
 pub fn beta_degree_bound(
     graph: &Graph,
-    full: &[NodeId],
-    lookup: &[NodeId],
+    full: impl IntoIterator<Item = NodeId>,
+    lookup: impl IntoIterator<Item = NodeId>,
     aux_width: usize,
     periodic: &[Vec<Felt>],
 ) -> Result<usize> {
@@ -90,13 +90,13 @@ pub fn beta_degree_bound(
 // Remove each adapter assertion once and identify the contiguous prefix of lookup columns.
 fn separate_lookup_constraints(
     graph: &Graph,
-    full: &[NodeId],
-    lookup: &[NodeId],
+    full: impl IntoIterator<Item = NodeId>,
+    lookup: impl IntoIterator<Item = NodeId>,
     aux_width: usize,
 ) -> Result<(Vec<NodeId>, usize)> {
-    let mut remaining = full.to_vec();
+    let mut remaining: Vec<_> = full.into_iter().collect();
     let mut lookup_columns = HashSet::new();
-    for &root in lookup {
+    for root in lookup {
         let position = remaining
             .iter()
             .position(|candidate| *candidate == root)
