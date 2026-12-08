@@ -9,8 +9,8 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::air::{
-    AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, EvalInputs, LiftedAir,
-    LiftedAirBuilder, MultiAir, ReductionError,
+    AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
+    LiftedAirBuilder, MultiAir, ReductionError, UniformInputs,
 };
 
 include!(concat!(env!("OUT_DIR"), "/pvm_degrees.rs"));
@@ -75,14 +75,8 @@ impl BaseAir<Felt> for ChipletAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for ChipletAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = Vec<E>;
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.0.log_preprocessed_height()
-    }
-
-    fn constraint_degree(&self) -> ConstraintDegrees {
-        generated_degrees(*self)
     }
 
     fn max_periodic_length(&self) -> usize {
@@ -98,7 +92,12 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
     fn num_aux_values(&self) -> usize {
         self.0.num_aux_values()
     }
-    fn prepare<B: Algebra<Felt>, E: Algebra<B>>(&self, inputs: EvalInputs<'_, B, E>) -> Vec<E> {
+}
+
+impl AirKernel<Felt, QuadFelt> for ChipletAir {
+    type Prepared<E> = Vec<E>;
+
+    fn prepare<B: Algebra<Felt>, E: Algebra<B>>(&self, inputs: UniformInputs<'_, B, E>) -> Vec<E> {
         let challenges = inputs.challenges;
         match self.0 {
             definitions::ChipletAir::ChunkNodeSponge => {
@@ -143,7 +142,7 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
     fn eval<AB: LiftedAirBuilder<F = Felt>>(
         &self,
         builder: &mut AB,
-        terms: &Self::EvalData<AB::Expr, AB::ExprEF>,
+        terms: &Self::Prepared<AB::ExprEF>,
     ) {
         match self.0 {
             definitions::ChipletAir::ChunkNodeSponge => {
@@ -167,6 +166,10 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
             definitions::ChipletAir::Sha512 => generated::eval_sha512(builder, terms),
             definitions::ChipletAir::Sha256 => generated::eval_sha256(builder, terms),
         }
+    }
+
+    fn constraint_degree(&self) -> ConstraintDegrees {
+        generated_degrees(*self)
     }
 }
 

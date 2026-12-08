@@ -40,12 +40,17 @@ use miden_core::{
 };
 use miden_precompiles::Keccak256Precompile;
 use miden_stark::{
-    air::{AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air,
+    air::{
+        AirKernel, AirWitness, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+        LiftedAirBuilder,
+    },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup,
     },
 };
+use p3_field::Dup;
 
 use crate::precompiles::{
     hash::{chunk::ChunkChainMsg, keccak::sponge::KeccakSpongeMsg, memory64::Memory64Msg},
@@ -57,7 +62,7 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::{current_main, next_main},
+    utils::current_main,
 };
 
 // MAIN COLUMN LAYOUT
@@ -216,7 +221,7 @@ pub(crate) fn eval_chunk_count<AB>(
     n_chunks_inv: AB::Expr,
     remainder: AB::Expr,
 ) where
-    AB: LiftedAirBuilder<F = Felt>,
+    AB: air::AssertionSink<F = Felt>,
 {
     let is_empty =
         (n_chunks.clone() - AB::Expr::ONE) * Felt::from_u8(32) + remainder.clone() + AB::Expr::ONE
@@ -228,41 +233,32 @@ pub(crate) fn eval_chunk_count<AB>(
     builder.assert_zero(act * (n_chunks * n_chunks_inv - AB::Expr::ONE));
 }
 
-impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for KeccakNodeAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        let local = frame.main.current;
+        let next = frame.main.next;
 
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
+        let act: AB::Expr = local[COL_ACT].dup();
+        let act_next: AB::Expr = next[COL_ACT].dup();
+        let out_mult: AB::Expr = local[COL_OUT_MULT].dup();
 
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
+        let sponge_seq_id_head: AB::Expr = local[COL_SPONGE_SEQ_ID_HEAD].dup();
+        let sponge_seq_id_head_next: AB::Expr = next[COL_SPONGE_SEQ_ID_HEAD].dup();
+        let n_sponge_perms: AB::Expr = local[COL_N_SPONGE_PERMS].dup();
 
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-
-        let act: AB::Expr = local[COL_ACT].into();
-        let act_next: AB::Expr = next[COL_ACT].into();
-        let out_mult: AB::Expr = local[COL_OUT_MULT].into();
-
-        let sponge_seq_id_head: AB::Expr = local[COL_SPONGE_SEQ_ID_HEAD].into();
-        let sponge_seq_id_head_next: AB::Expr = next[COL_SPONGE_SEQ_ID_HEAD].into();
-        let n_sponge_perms: AB::Expr = local[COL_N_SPONGE_PERMS].into();
-
-        let chunk_seq_id_head: AB::Expr = local[COL_CHUNK_SEQ_ID_HEAD].into();
-        let chunk_seq_id_head_next: AB::Expr = next[COL_CHUNK_SEQ_ID_HEAD].into();
-        let n_chunks: AB::Expr = local[COL_N_CHUNKS].into();
+        let chunk_seq_id_head: AB::Expr = local[COL_CHUNK_SEQ_ID_HEAD].dup();
+        let chunk_seq_id_head_next: AB::Expr = next[COL_CHUNK_SEQ_ID_HEAD].dup();
+        let n_chunks: AB::Expr = local[COL_N_CHUNKS].dup();
 
         // `absorption_id_chunks` is read only by the LookupAir below
         // (no local cross-row constraint — see the comment in the
         // namespace-continuity section).
-        let _ = next[COL_ABSORPTION_ID_CHUNKS];
+        let _ = next[COL_ABSORPTION_ID_CHUNKS].dup();
 
         // Boundary -----------------------------------------------
         // Pin `sponge_seq_id_head` and `chunk_seq_id_head` at row 0 to
@@ -270,22 +266,22 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
         // and chunk chiplet's row-0 anchors. Ungated by `act` — an
         // all-inactive trace's prover sets them to 0 anyway, and the
         // gating cost (one mult) is not worth it.
-        builder.when_first_row().assert_zero(sponge_seq_id_head.clone());
-        builder.when_first_row().assert_zero(chunk_seq_id_head.clone());
+        builder.when(frame.first_row()).assert_zero(sponge_seq_id_head.clone());
+        builder.when(frame.first_row()).assert_zero(chunk_seq_id_head.clone());
 
         // Activity -----------------------------------------------
         // Binary, sticky-downward (matches chunk / sponge convention).
-        builder.assert_bool(local[COL_ACT]);
+        builder.assert_bool(local[COL_ACT].dup());
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero((AB::Expr::ONE - act.clone()) * act_next.clone());
         eval_chunk_count(
             builder,
-            local[COL_ACT].into(),
-            local[COL_LEN_BYTES].into(),
-            local[COL_N_CHUNKS].into(),
-            local[COL_N_CHUNKS_INV].into(),
-            local[COL_LAST_CHUNK_REM].into(),
+            local[COL_ACT].dup(),
+            local[COL_LEN_BYTES].dup(),
+            local[COL_N_CHUNKS].dup(),
+            local[COL_N_CHUNKS_INV].dup(),
+            local[COL_LAST_CHUNK_REM].dup(),
         );
 
         // out_mult on inactive rows --------------------------------
@@ -295,7 +291,7 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
 
         // Continuity (gated on `act_next`) -----------------------
         // sponge namespace: 32 sponge rows per perm.
-        builder.when_transition().assert_zero(
+        builder.when(frame.transition()).assert_zero(
             act_next.clone()
                 * (sponge_seq_id_head_next
                     - sponge_seq_id_head
@@ -303,7 +299,7 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
         );
         // chunk namespace.
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(act_next * (chunk_seq_id_head_next - chunk_seq_id_head - n_chunks));
         // No Eidos chunks-absorption namespace continuity. Other Eidos
         // callers (transcript-node hashing, the digest-chunks / keccak
@@ -316,6 +312,30 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
         // for the matching shared-namespace argument.
 
         // Phase 2: LogUp argument via the LogUp adapter.
+    }
+}
+
+impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
+    fn num_randomness(&self) -> usize {
+        NUM_RANDOMNESS
+    }
+
+    fn aux_width(&self) -> usize {
+        NUM_AUX_COLS
+    }
+
+    fn num_aux_values(&self) -> usize {
+        NUM_LOGUP_VALUES
+    }
+}
+
+impl AirKernel<Felt, QuadFelt> for KeccakNodeAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
+
+    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
