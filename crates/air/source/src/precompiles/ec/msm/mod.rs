@@ -40,7 +40,7 @@ use miden_stark::{
     },
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        LookupColumn, LookupFrame, LookupGroup, LookupMessage,
     },
 };
 use p3_field::Dup;
@@ -568,9 +568,7 @@ impl LiftedAir<Felt, QuadFelt> for EcMsmAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -599,8 +597,8 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
 
         let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].into();
         let neg_is_claimed: LB::Expr = LB::Expr::ZERO - local[COL_IS_CLAIMED].into();

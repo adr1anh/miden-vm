@@ -90,7 +90,7 @@ mod debug_impls {
 
     use super::{And8LookupBuilder, ChipletLookupBuilder, MainLookupBuilder};
 
-    impl<'ab, 'r> MainLookupBuilder for ValidationBuilder<'ab, 'r> {}
-    impl<'ab, 'r> ChipletLookupBuilder for ValidationBuilder<'ab, 'r> {}
-    impl<'ab, 'r> And8LookupBuilder for ValidationBuilder<'ab, 'r> {}
+    impl<'r> MainLookupBuilder for ValidationBuilder<'r> {}
+    impl<'r> ChipletLookupBuilder for ValidationBuilder<'r> {}
+    impl<'r> And8LookupBuilder for ValidationBuilder<'r> {}
 }

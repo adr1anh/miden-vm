@@ -20,7 +20,7 @@ use core::borrow::Borrow;
 
 use miden_stark::{
     air::WindowAccess,
-    lookup::{LookupAir, LookupBuilder},
+    lookup::{LookupAir, LookupBuilder, LookupFrame},
 };
 
 use super::{
@@ -144,13 +144,10 @@ where
         BusId::COUNT
     }
 
-    fn eval(&self, builder: &mut LB) {
-        // Hold the `MainWindow` as an owned value so its borrow on the underlying builder is
-        // released by the time we grab the `&mut builder` for the per-column emitters.
-        //
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
         // Borrow the leading `NUM_CORE_COLS` of the row as a `CoreCols`; the Core half of
         // the trace.
-        let main = builder.main();
+        let main = frame.main;
         let local_slice = main.current_slice();
         let next_slice = main.next_slice();
         let local: &CoreCols<_> = local_slice[..NUM_CORE_COLS].borrow();

@@ -56,7 +56,7 @@ pub fn halves_le<E: Algebra<Felt>, V: Dup + Into<E>>(items: &[V], base: u64) -> 
 ///
 /// Generic over any [`WindowAccess`]-bearing window so it works against
 /// `AirBuilder::main()` (returns a constraint-side window),
-/// `LookupBuilder::main()` (returns the lookup-builder's mirror), or
+/// `LookupFrame::main` (the immutable lookup window), or
 /// any other source that exposes the same trait. Pass `start = 0` for
 /// the full row.
 ///

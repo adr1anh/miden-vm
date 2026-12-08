@@ -86,7 +86,7 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
     LB: ChipletLookupBuilder,
 {
     let local = ctx.local;
-    let periodic: &PeriodicCols<LB::PeriodicVar> = builder.periodic_values().borrow();
+    let periodic: &PeriodicCols<LB::PeriodicVar> = ctx.periodic.borrow();
     let aead_phase: [LB::Expr; 8] = periodic.aead_stream.phases.map(Into::into);
 
     // ---- ACE wiring captures (Group 1) ----

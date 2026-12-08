@@ -43,7 +43,7 @@
 //! and stores them in a [`Challenges<AB::ExprEF>`], which
 //! precomputes both the β-power table (β⁰..β^(W-1)) and the bus-prefix
 //! table (`bus_prefix[i] = α + (i + 1) · β^W`) sized from the
-//! [`LookupAir`] passed to [`ConstraintLookupBuilder::new`]. The cached
+//! [`LookupAir`] passed to [`ConstraintLookupBuilder::eval`]. The cached
 //! challenges flow through the per-column / per-group handles by shared
 //! reference, so each interaction sees the same precomputed tables
 //! without reconstructing them.
@@ -59,10 +59,10 @@ use core::marker::PhantomData;
 use miden_crypto::field::PrimeCharacteristicRing;
 
 use super::{
-    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
     LookupMessage,
 };
-use crate::air::{ExtensionBuilder, LiftedAirBuilder, WindowAccess};
+use crate::air::{ExtensionBuilder, LiftedAirBuilder, RowWindow, WindowAccess};
 
 // CONSTRAINT LOOKUP BUILDER
 // ================================================================================================
@@ -85,7 +85,26 @@ impl<'ab, AB> ConstraintLookupBuilder<'ab, AB>
 where
     AB: LiftedAirBuilder,
 {
-    pub fn new<A>(ab: &'ab mut AB, air: &A) -> Self
+    /// Emit all lookup constraints for the given row and validate the declared column count.
+    pub fn eval<A>(ab: &'ab mut AB, air: &A)
+    where
+        A: LookupAir<Self>,
+    {
+        // The assertion sink retains a mutable borrow of the underlying AIR builder. Detach
+        // the inputs that borrow it so a declaration can read them while emitting columns.
+        let main = ab.main();
+        let periodic = ab.periodic_values().to_vec();
+        let frame = LookupFrame {
+            main: RowWindow::from_two_rows(main.current_slice(), main.next_slice()),
+            preprocessed: ab.preprocessed().clone(),
+            periodic: &periodic,
+        };
+        let mut builder = Self::new(ab, air);
+        air.eval(&frame, &mut builder);
+        builder.finish();
+    }
+
+    fn new<A>(ab: &'ab mut AB, air: &A) -> Self
     where
         A: LookupAir<Self>,
     {
@@ -107,7 +126,7 @@ where
     }
 
     /// Finish one symbolic lookup evaluation and validate its declared column shape.
-    pub fn finish(self) {
+    fn finish(self) {
         assert_eq!(
             self.column_idx, self.num_columns,
             "LookupAir::eval emitted {} columns, but column_shape declares {}",
@@ -130,7 +149,6 @@ where
 
     type PeriodicVar = AB::PeriodicVar;
 
-    type MainWindow = AB::MainWindow;
     type PreprocessedWindow = AB::PreprocessedWindow;
 
     type Column<'a>
@@ -138,18 +156,6 @@ where
     where
         Self: 'a,
         AB: 'a;
-
-    fn main(&self) -> Self::MainWindow {
-        self.ab.main()
-    }
-
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        self.ab.preprocessed()
-    }
-
-    fn periodic_values(&self) -> &[Self::PeriodicVar] {
-        self.ab.periodic_values()
-    }
 
     fn next_column<'a, R>(
         &'a mut self,

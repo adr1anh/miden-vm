@@ -31,7 +31,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        LookupFrame, LookupGroup,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -426,9 +426,7 @@ impl LiftedAir<Felt, QuadFelt> for UintStoreMulAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -457,12 +455,12 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
         // STORE's own window.
-        let local_s: [LB::Var; STORE_NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next_s: [LB::Var; STORE_NUM_MAIN_COLS] = next_main(builder.main(), 0);
+        let local_s: [LB::Var; STORE_NUM_MAIN_COLS] = current_main(frame.main, 0);
+        let next_s: [LB::Var; STORE_NUM_MAIN_COLS] = next_main(frame.main, 0);
         let (v_lo_sel, v_hi_sel, comp_sel, bound_sel): (LB::Expr, LB::Expr, LB::Expr, LB::Expr) = {
-            let p = builder.periodic_values();
+            let p = frame.periodic;
             let b = PCOL_STORE_ROLE_BASE;
             (
                 p[b + PCOL_V_LO].into(),
@@ -501,9 +499,9 @@ where
         let rc_deg = Deg { v: 1, u: 1 };
 
         // MUL's own window.
-        let local_m: [LB::Var; MUL_NUM_MAIN_COLS] = current_main(builder.main(), MUL_COL_OFFSET);
+        let local_m: [LB::Var; MUL_NUM_MAIN_COLS] = current_main(frame.main, MUL_COL_OFFSET);
         let sel: [LB::Expr; MUL_PERIOD] = {
-            let p = builder.periodic_values();
+            let p = frame.periodic;
             array::from_fn(|i| p[i].into())
         };
         let a_ptr: LB::Expr = local_m[M_COL_A_PTR].into();

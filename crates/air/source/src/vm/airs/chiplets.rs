@@ -7,7 +7,7 @@ use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
     air::{ReductionError, WindowAccess},
-    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder},
+    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupFrame},
 };
 
 use super::{MidenAir, MidenAirBuilder, boundary::ReduceBoundaryBuilder};
@@ -91,9 +91,7 @@ impl ChipletsAir {
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
         crate::equations::evaluate(&self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::Chiplets);
-        self.lookup_eval(&mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, &MidenAir::Chiplets);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {
@@ -108,12 +106,21 @@ impl ChipletsAir {
         BusId::COUNT
     }
 
-    pub(super) fn lookup_eval<LB: ChipletLookupBuilder>(self, builder: &mut LB) {
-        let main = builder.main();
+    pub(super) fn lookup_eval<LB: ChipletLookupBuilder>(
+        self,
+        frame: &LookupFrame<'_, LB>,
+        builder: &mut LB,
+    ) {
+        let main = frame.main;
         let local: &ChipletCols<_> = main.current_slice().borrow();
         let next: &ChipletCols<_> = main.next_slice().borrow();
 
-        constraints::lookup::chiplet_air::emit_chiplet_lookup_columns(builder, local, next);
+        constraints::lookup::chiplet_air::emit_chiplet_lookup_columns(
+            builder,
+            local,
+            next,
+            frame.periodic,
+        );
     }
 
     pub(super) fn lookup_eval_boundary<B: BoundaryBuilder>(self, boundary: &mut B) {

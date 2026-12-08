@@ -1,11 +1,8 @@
 //! Byte-pair table LogUp lookup AIR.
 
-use core::borrow::Borrow;
-
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::{
-    air::WindowAccess,
-    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage},
+use miden_stark::lookup::{
+    Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
 };
 
 use super::messages::{BytePairLookupMsg, EidosRotationMsg, RangeMsg};
@@ -93,12 +90,13 @@ fn emit_byte_table_pair<LB, M0, M1>(
 }
 
 /// Emit the table side of the byte-pair lookup.
-pub(crate) fn emit_and8_lookup_columns<LB>(builder: &mut LB, local: &And8LookupCols<LB::Var>)
-where
+pub(crate) fn emit_and8_lookup_columns<LB>(
+    builder: &mut LB,
+    local: &And8LookupCols<LB::Var>,
+    fixed: &And8LookupPreprocessedCols<LB::Var>,
+) where
     LB: And8LookupBuilder,
 {
-    let preprocessed = builder.preprocessed();
-    let fixed: &And8LookupPreprocessedCols<LB::Var> = preprocessed.current_slice().borrow();
     let a: LB::Expr = fixed.a.into();
     let b: LB::Expr = fixed.b.into();
     let x: LB::Expr = fixed.xor.into();

@@ -39,7 +39,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage, build_logup_aux_trace,
+        LookupColumn, LookupFrame, LookupGroup, LookupMessage, build_logup_aux_trace,
     },
 };
 
@@ -295,9 +295,7 @@ impl LiftedAir<Felt, QuadFelt> for BytePairLutAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -332,10 +330,10 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
         let preprocessed: [LB::Var; NUM_PREPROCESSED_COLS] =
-            current_main(builder.preprocessed().clone(), 0);
-        let main: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+            current_main(frame.preprocessed.clone(), 0);
+        let main: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
 
         let a_value: LB::Expr = preprocessed[PRE_A].into();
         let b_value: LB::Expr = preprocessed[PRE_B].into();

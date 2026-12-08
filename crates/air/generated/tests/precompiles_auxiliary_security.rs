@@ -29,9 +29,7 @@ where
     let mut builder = GraphBuilder::new();
     let full = capture_into(air, &mut builder);
     let lookup = capture_into_with(air, &mut builder, |b| {
-        let mut lb = ConstraintLookupBuilder::new(b, air);
-        LookupAir::eval(air, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(b, air);
     });
     auxiliary::beta_degree_bound(
         &builder.freeze(),

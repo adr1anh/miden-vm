@@ -21,7 +21,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        LookupFrame, LookupGroup,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -219,9 +219,7 @@ impl LiftedAir<Felt, QuadFelt> for KeccakSpongeAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -552,18 +550,21 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        eval_lookups(builder, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        eval_lookups(frame, builder, 0);
     }
 }
 
 /// Evaluate this component's LogUp columns in a main-trace column band.
-pub(crate) fn eval_lookups<LB>(builder: &mut LB, main_col_offset: usize)
-where
+pub(crate) fn eval_lookups<LB>(
+    frame: &LookupFrame<'_, LB>,
+    builder: &mut LB,
+    main_col_offset: usize,
+) where
     LB: LookupBuilder<F = Felt>,
 {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), main_col_offset);
-    let periodic = builder.periodic_values();
+    let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, main_col_offset);
+    let periodic = frame.periodic;
     let p_first: LB::Expr = periodic[PCOL_FIRST].into();
     let p_rate_block: LB::Expr = periodic[PCOL_RATE_BLOCK].into();
     let p_capacity: LB::Expr = periodic[PCOL_CAPACITY].into();

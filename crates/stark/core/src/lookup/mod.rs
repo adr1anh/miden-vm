@@ -17,7 +17,9 @@ pub use aux_builder::{
     LookupFractions, accumulate, accumulate_slow, build_logup_aux_trace,
     build_logup_aux_trace_with_width,
 };
-pub use builder::{BoundaryBuilder, Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup};
+pub use builder::{
+    BoundaryBuilder, Deg, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+};
 pub use challenges::Challenges;
 pub use constraint::ConstraintLookupBuilder;
 pub use message::LookupMessage;
@@ -89,7 +91,7 @@ pub trait LookupAir<LB: LookupBuilder> {
     ///
     /// Constraint and prover adapters consume these same declarations. Arithmetic constraints
     /// belong to the enclosing [`LiftedAir`](crate::air::LiftedAir) evaluation.
-    fn eval(&self, builder: &mut LB);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB);
 
     /// Emit once-per-proof boundary interactions that don't come from any main-trace row.
     ///

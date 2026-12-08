@@ -25,11 +25,11 @@ use miden_crypto::{
 use rand::RngExt;
 
 use super::super::{
-    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
     LookupMessage,
 };
 use crate::air::{
-    AirBuilder, PermutationAirBuilder,
+    AirBuilder, PermutationAirBuilder, RowWindow, WindowAccess,
     symbolic::{
         BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpr,
         SymbolicExpression, SymbolicExpressionExt, SymbolicVariable, SymbolicVariableExt,
@@ -160,7 +160,7 @@ impl ValidateLayout {
 /// Short-circuits on the first problem. See [`ValidationError`] for the variants.
 pub fn validate<A>(air: &A, layout: ValidateLayout) -> Result<(), ValidationError>
 where
-    for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
+    for<'r> A: LookupAir<ValidationBuilder<'r>>,
 {
     let mut rng = rand::rng();
     // Sample a single random row valuation shared by the symbolic and concrete
@@ -178,7 +178,7 @@ where
     let alpha = QuadFelt::new(rng.random());
     let beta = QuadFelt::new(rng.random());
 
-    let mut sym = SymbolicAirBuilder::<Felt, QuadFelt>::new(layout.to_symbolic());
+    let sym = SymbolicAirBuilder::<Felt, QuadFelt>::new(layout.to_symbolic());
     let row_valuation = RowValuation {
         current: &current,
         next: &next,
@@ -188,8 +188,14 @@ where
         alpha,
         beta,
     };
-    let mut builder = ValidationBuilder::new(&mut sym, air, row_valuation);
-    air.eval(&mut builder);
+    let main = sym.main();
+    let frame = LookupFrame {
+        main: RowWindow::from_two_rows(main.current_slice(), main.next_slice()),
+        preprocessed: sym.preprocessed().clone(),
+        periodic: sym.periodic_values(),
+    };
+    let mut builder = ValidationBuilder::new(&sym, air, row_valuation);
+    air.eval(&frame, &mut builder);
     match builder.take_error() {
         Some(err) => Err(err),
         None => Ok(()),
@@ -208,7 +214,7 @@ pub trait ValidateLookupAir {
 
 impl<A> ValidateLookupAir for A
 where
-    for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
+    for<'r> A: LookupAir<ValidationBuilder<'r>>,
 {
     fn validate(&self, layout: ValidateLayout) -> Result<(), ValidationError> {
         validate(self, layout)
@@ -305,8 +311,7 @@ impl<'r> RowValuation<'r> {
 /// and simple-group scope in a single pass over [`LookupAir::eval`]. The first
 /// error observed is preserved in an internal slot; any later problem is ignored
 /// so [`validate`] can short-circuit cleanly once `eval` returns.
-pub struct ValidationBuilder<'ab, 'r> {
-    ab: &'ab mut Inner,
+pub struct ValidationBuilder<'r> {
     sym_challenges: Challenges<ExprEF>,
     row_valuation: RowValuation<'r>,
     column_idx: usize,
@@ -314,8 +319,8 @@ pub struct ValidationBuilder<'ab, 'r> {
     error: Option<ValidationError>,
 }
 
-impl<'ab, 'r> ValidationBuilder<'ab, 'r> {
-    fn new<A>(ab: &'ab mut Inner, air: &A, row_valuation: RowValuation<'r>) -> Self
+impl<'r> ValidationBuilder<'r> {
+    fn new<A>(ab: &Inner, air: &A, row_valuation: RowValuation<'r>) -> Self
     where
         A: LookupAir<Self>,
     {
@@ -326,7 +331,6 @@ impl<'ab, 'r> ValidationBuilder<'ab, 'r> {
         let sym_challenges =
             Challenges::<ExprEF>::new(alpha, beta, air.max_message_width(), air.num_bus_ids());
         Self {
-            ab,
             sym_challenges,
             row_valuation,
             column_idx: 0,
@@ -346,7 +350,7 @@ impl<'ab, 'r> ValidationBuilder<'ab, 'r> {
     }
 }
 
-impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
+impl<'r> LookupBuilder for ValidationBuilder<'r> {
     type F = Felt;
     type Expr = Expr;
     type Var = SymbolicVariable<Felt>;
@@ -357,25 +361,12 @@ impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
 
     type PeriodicVar = SymbolicVariable<Felt>;
 
-    type MainWindow = <Inner as AirBuilder>::MainWindow;
     type PreprocessedWindow = <Inner as AirBuilder>::PreprocessedWindow;
 
     type Column<'c>
         = ValidationColumn<'c, 'r>
     where
         Self: 'c;
-
-    fn main(&self) -> Self::MainWindow {
-        self.ab.main()
-    }
-
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        self.ab.preprocessed()
-    }
-
-    fn periodic_values(&self) -> &[Self::PeriodicVar] {
-        self.ab.periodic_values()
-    }
 
     fn next_column<'c, R>(&'c mut self, f: impl FnOnce(&mut Self::Column<'c>) -> R, deg: Deg) -> R {
         let column_idx = self.column_idx;

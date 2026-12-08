@@ -7,7 +7,7 @@ use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupAir},
+    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupAir, LookupFrame},
 };
 
 use super::{MidenAir, MidenAirBuilder, boundary::ReduceBoundaryBuilder};
@@ -95,9 +95,7 @@ impl CoreAir {
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
         crate::equations::evaluate(&self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::Core);
-        self.lookup_eval(&mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, &MidenAir::Core);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {
@@ -112,8 +110,12 @@ impl CoreAir {
         BusId::COUNT
     }
 
-    pub(super) fn lookup_eval<LB: MainLookupBuilder>(self, builder: &mut LB) {
-        MainLookupAir.eval(builder);
+    pub(super) fn lookup_eval<LB: MainLookupBuilder>(
+        self,
+        frame: &LookupFrame<'_, LB>,
+        builder: &mut LB,
+    ) {
+        MainLookupAir.eval(frame, builder);
     }
 
     pub(super) fn lookup_eval_boundary<B: BoundaryBuilder>(self, boundary: &mut B) {

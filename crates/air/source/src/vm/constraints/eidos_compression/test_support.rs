@@ -4,7 +4,10 @@ use alloc::{vec, vec::Vec};
 use core::borrow::Borrow;
 
 use miden_core::Felt;
-use miden_stark::{air::WindowAccess, lookup::LookupAir};
+use miden_stark::{
+    air::WindowAccess,
+    lookup::{LookupAir, LookupFrame},
+};
 
 use super::{
     layout::*,
@@ -92,12 +95,12 @@ where
         crate::vm::logup::BusId::COUNT
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let main = builder.main();
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let main = frame.main;
         let local: &EidosCompressionCols<_> = main.current_slice().borrow();
         let next: &EidosCompressionCols<_> = main.next_slice().borrow();
         let periodic_values: Vec<LB::Expr> =
-            builder.periodic_values().iter().map(|value| (*value).into()).collect();
+            frame.periodic.iter().map(|value| (*value).into()).collect();
         let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
 
         emit_lookup_columns(builder, local, next, &selectors);

@@ -18,8 +18,8 @@ use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::prover::{
     logup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, NUM_LOGUP_VALUES, NUM_RANDOMNESS,
-        build_logup_aux_trace,
+        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupFrame, NUM_LOGUP_VALUES,
+        NUM_RANDOMNESS, build_logup_aux_trace,
     },
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     utils::{current_main, next_main},
@@ -78,9 +78,7 @@ impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
         builder.when_transition().assert_zero_ext(acc_next - acc * beta - x_expr);
 
         // Phase 2: LogUp over one empty column, so the normalized sum is zero.
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -124,7 +122,7 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, _frame: &LookupFrame<'_, LB>, builder: &mut LB) {
         // Auxiliary column 1 follows the declared LogUp prefix and is excluded from its sum.
         builder.next_column(|_col| {}, Deg { v: 1, u: 1 });
     }

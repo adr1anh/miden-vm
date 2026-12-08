@@ -13,7 +13,7 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use super::{
     Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFractions,
-    LookupGroup, LookupMessage,
+    LookupFrame, LookupGroup, LookupMessage,
 };
 use crate::air::RowWindow;
 
@@ -28,9 +28,6 @@ where
     F: Field,
     EF: ExtensionField<F>,
 {
-    main: RowWindow<'a, F>,
-    preprocessed: RowWindow<'a, F>,
-    periodic_values: &'a [F],
     challenges: &'a Challenges<EF>,
     /// Flat fractions and per-column counts shared across the collected rows.
     fractions: &'a mut LookupFractions<F, EF>,
@@ -45,8 +42,6 @@ where
 {
     /// Create a prover-path adapter for one row pair.
     ///
-    /// - `main`: two-row window over the current and next base-field rows.
-    /// - `periodic_values`: periodic columns at the current row.
     /// - `challenges`: precomputed LogUp challenges (shared across every row; the caller builds
     ///   this once outside the row loop and passes a shared reference here).
     /// - `air`: the lookup shape (used only to validate the fraction-buffer width; the builder
@@ -58,9 +53,6 @@ where
     ///
     /// Panics in debug builds if the fraction-buffer width differs from `air.column_shape().len()`.
     pub fn new<A>(
-        main: RowWindow<'a, F>,
-        preprocessed: RowWindow<'a, F>,
-        periodic_values: &'a [F],
         challenges: &'a Challenges<EF>,
         air: &A,
         fractions: &'a mut LookupFractions<F, EF>,
@@ -71,9 +63,6 @@ where
         let num_columns = air.column_shape().len();
         debug_assert_eq!(fractions.num_columns(), num_columns, "fraction-buffer width mismatch");
         Self {
-            main,
-            preprocessed,
-            periodic_values,
             challenges,
             fractions,
             column_idx: 0,
@@ -280,15 +269,13 @@ where
         for (i, col) in periodic_columns.iter().enumerate() {
             periodic_row[i] = col[r % col.len()];
         }
-        let mut lb = ProverLookupBuilder::new(
-            window,
-            preprocessed_window,
-            &periodic_row,
-            challenges,
-            air,
-            &mut chunk,
-        );
-        air.eval(&mut lb);
+        let frame = LookupFrame {
+            main: window,
+            preprocessed: preprocessed_window,
+            periodic: &periodic_row,
+        };
+        let mut lb = ProverLookupBuilder::new(challenges, air, &mut chunk);
+        air.eval(&frame, &mut lb);
         lb.finish();
     }
     chunk
@@ -309,25 +296,12 @@ where
 
     type PeriodicVar = F;
 
-    type MainWindow = RowWindow<'a, F>;
     type PreprocessedWindow = RowWindow<'a, F>;
 
     type Column<'c>
         = ProverColumn<'c, F, EF>
     where
         Self: 'c;
-
-    fn main(&self) -> Self::MainWindow {
-        self.main
-    }
-
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        &self.preprocessed
-    }
-
-    fn periodic_values(&self) -> &[Self::PeriodicVar] {
-        self.periodic_values
-    }
 
     fn next_column<'c, R>(
         &'c mut self,
@@ -603,7 +577,7 @@ mod tests {
     use super::*;
     use crate::{
         air::{RowWindow, WindowAccess},
-        lookup::{Deg, LookupAir, accumulate_slow, message::LookupMessage},
+        lookup::{Deg, LookupAir, LookupFrame, accumulate_slow, message::LookupMessage},
     };
 
     type QuadFelt = BinomialExtensionField<Felt, 2>;
@@ -643,7 +617,7 @@ mod tests {
         fn num_bus_ids(&self) -> usize {
             1
         }
-        fn eval(&self, builder: &mut LB) {
+        fn eval(&self, _frame: &LookupFrame<'_, LB>, builder: &mut LB) {
             builder.next_column(
                 |col| {
                     col.group(
@@ -725,15 +699,13 @@ mod tests {
         for _row in 0..NUM_ROWS {
             let window = RowWindow::from_two_rows(&empty_row, &empty_row);
             let preprocessed = RowWindow::from_two_rows(&empty_row, &empty_row);
-            let mut lb = ProverLookupBuilder::new(
-                window,
+            let frame = LookupFrame {
+                main: window,
                 preprocessed,
-                &periodic_values,
-                &challenges,
-                &air,
-                &mut fractions,
-            );
-            air.eval(&mut lb);
+                periodic: &periodic_values,
+            };
+            let mut lb = ProverLookupBuilder::new(&challenges, &air, &mut fractions);
+            air.eval(&frame, &mut lb);
         }
 
         // Two columns, counts buffer has num_rows * num_cols entries.
@@ -804,9 +776,9 @@ mod tests {
             1
         }
 
-        fn eval(&self, builder: &mut LB) {
-            let row_tag = builder.main().current_slice()[0];
-            let active = builder.main().current_slice()[1];
+        fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+            let row_tag = frame.main.current_slice()[0];
+            let active = frame.main.current_slice()[1];
             builder.next_column(
                 |col| {
                     col.group(
@@ -829,7 +801,7 @@ mod tests {
 
     struct WindowAir;
 
-    impl LookupAir<ProverLookupBuilder<'_, Felt, QuadFelt>> for WindowAir {
+    impl<'a> LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>> for WindowAir {
         fn num_columns(&self) -> usize {
             1
         }
@@ -846,11 +818,13 @@ mod tests {
             1
         }
 
-        fn eval(&self, builder: &mut ProverLookupBuilder<'_, Felt, QuadFelt>) {
-            let main = builder.main();
-            let value = main.current_slice()[0]
-                + main.next_slice()[0].double()
-                + builder.periodic_values()[0];
+        fn eval(
+            &self,
+            frame: &LookupFrame<'_, ProverLookupBuilder<'a, Felt, QuadFelt>>,
+            builder: &mut ProverLookupBuilder<'a, Felt, QuadFelt>,
+        ) {
+            let main = frame.main;
+            let value = main.current_slice()[0] + main.next_slice()[0].double() + frame.periodic[0];
             builder.next_column(
                 |col| {
                     col.group(

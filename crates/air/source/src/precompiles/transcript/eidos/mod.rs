@@ -33,8 +33,8 @@ use miden_stark::{
         AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir, WindowAccess,
     },
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
-        LookupMessage, build_logup_aux_trace,
+        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, build_logup_aux_trace,
     },
 };
 
@@ -150,9 +150,7 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -192,20 +190,21 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
         {
-            let main = builder.main();
+            let main = frame.main;
             let local: &EidosCompressionCols<_> =
                 main.current_slice()[..NUM_EIDOS_COMPRESSION_COLS].borrow();
             let next: &EidosCompressionCols<_> =
                 main.next_slice()[..NUM_EIDOS_COMPRESSION_COLS].borrow();
             let periodic_values: Vec<LB::Expr> =
-                builder.periodic_values().iter().map(|value| (*value).into()).collect();
+                frame.periodic.iter().map(|value| (*value).into()).collect();
             let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
             emit_lookup_columns(builder, local, next, &selectors);
         }
         <EidosCompressionInterfaceAir as LookupAir<LB>>::eval(
             &EidosCompressionInterfaceAir,
+            frame,
             builder,
         );
     }
@@ -256,9 +255,7 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -362,11 +359,11 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+        let next: [LB::Var; NUM_MAIN_COLS] = next_main(frame.main, 0);
         let periodic_values: Vec<LB::Expr> =
-            builder.periodic_values().iter().map(|value| (*value).into()).collect();
+            frame.periodic.iter().map(|value| (*value).into()).collect();
         let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
         let footer3 = selectors.is_footer_row(FOOTER_ROWS - 1);
 
@@ -523,7 +520,7 @@ mod tests {
             AirBuilder, AuxTrace, AuxTraceInputs, ExtensionBuilder, LiftedAir,
             PermutationAirBuilder, ProverAir, RowWindow,
         },
-        lookup::{Challenges, ConstraintLookupBuilder, LookupAir, LookupMessage},
+        lookup::{Challenges, ConstraintLookupBuilder, LookupMessage},
     };
 
     use super::{
@@ -693,9 +690,7 @@ mod tests {
         let mut builder = builder(1, PVM_AUX_COLS);
         builder.aux.values[..PVM_AUX_COLS].fill(QuadFelt::ONE);
         let air = EidosCompressionInterfaceAir;
-        let mut lookup_builder = ConstraintLookupBuilder::new(&mut builder, &air);
-        LookupAir::eval(&air, &mut lookup_builder);
-        lookup_builder.finish();
+        ConstraintLookupBuilder::eval(&mut builder, &air);
         assert_eq!(
             builder.extension_evaluations,
             [QuadFelt::ZERO, QuadFelt::ZERO, QuadFelt::ONE, QuadFelt::ONE]
