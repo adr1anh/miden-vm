@@ -11,7 +11,7 @@ use miden_core::{
 };
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
-    PreprocessedValidationError, StarkConfig, VerifierInstance,
+    PreprocessedValidationError, SetupIdentity, StarkConfig, VerifierInstance,
     air::Statement,
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs,
@@ -66,7 +66,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
-                config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
+                config::SETUP.blake3(),
             )
         },
         HashFunction::Eidos => {
@@ -78,7 +78,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
-                config::EIDOS_PREPROCESSED_COMMITMENT.into(),
+                config::SETUP.eidos(),
             )
         },
         HashFunction::Keccak => {
@@ -90,7 +90,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
-                config::KECCAK_PREPROCESSED_COMMITMENT.into(),
+                config::SETUP.keccak(),
             )
         },
     }
@@ -108,7 +108,7 @@ fn verify_stark_proof<SC>(
     public_values: &[Felt],
     aux_inputs: &[Felt],
     proof_bytes: &[u8],
-    preprocessed_commitment: PreprocessedCommitment<SC>,
+    setup: SetupIdentity<PreprocessedCommitment<SC>>,
 ) -> Result<ProofSecurityParameters, VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
@@ -141,8 +141,7 @@ where
     )
     .map_err(|error| VerificationError::Verifier(VerifierError::from(error)))?;
 
-    VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
-        .verify(&proof, challenger)?;
+    VerifierInstance::new(config, &statement, Some(setup))?.verify(&proof, challenger)?;
 
     let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
     Ok(security::proof_security_parameters(

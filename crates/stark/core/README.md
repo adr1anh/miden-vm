@@ -31,6 +31,50 @@ The system supports **multiple traces of different power-of-two heights of at
 least 2 rows**. Shorter traces are virtually lifted to the maximum height via
 LMCS upsampling, so the PCS and verifier operate on a single uniform view.
 
+## AIR metadata and fixed setup
+
+An authored relation implements [`Air::spec` and `Air::eval`](src/air/contracts.rs).
+Every `Air` runs directly through a blanket `AirKernel` implementation. Generated kernels implement
+`AirKernel` and can cache expressions across rows. [`EvaluationSession::bind`](src/air/session.rs)
+borrows the kernel, public values, challenges and exports together. Bind a new session
+when any of those inputs change.
+
+The prover and verifier need the same assertion order and enough quotient chunks at
+each trace height. [`AirSpec`](src/air/spec.rs) describes the row widths, periodic
+columns and fixed-table dimensions without constructing a witness. The compiler
+captures the VM and precompile equations once and emits an
+[`AirDescriptor`](src/air/descriptor.rs) alongside each generated evaluator.
+The [execution plan](src/plan.rs) checks the degree bound at the supplied height
+before the transcript begins.
+
+[`Preprocessed::build`](src/preprocessed.rs) calls `AirWitness::preprocessed_trace`
+once per AIR and returns `None` when there are no fixed columns. The prover passes the cached matrices
+to `AirWitness::build_aux_trace` through `AuxTraceInputs`. Call
+`ProverInstance::check_constraints()` to borrow those same matrices for both
+checking passes before consuming the instance with `prove`. Both construction paths
+assume trusted AIR implementations and panic on broken construction invariants.
+
+The VM and precompile verifiers load trusted setup pins from
+[VM configuration](../../air/generated/src/vm/config.rs) and
+[precompile protocol](../../air/generated/src/precompiles/protocol.rs). Each pin pairs a
+commitment with the ordered AIR fingerprints, PCS blowup and LMCS alignment recorded
+when accepting that setup. This keeps the expected metadata independent of the AIRs
+and configuration being checked.
+
+```rust,ignore
+let setup = miden_air::vm::config::SETUP.eidos();
+let verifier = VerifierInstance::new(&config, &statement, Some(setup))?;
+```
+
+When sharing a built setup, pass `Some(setup.identity().clone())`. A verifier that
+already trusts a root for its current statement can use `SetupIdentity::new`, which
+records that association without checking it against an earlier setup.
+
+Only the commitment enters the transcript. The fingerprints identify the equations
+and declared shapes, so they cannot detect changed entries in an otherwise identical
+fixed matrix. Rebuild each setup and compare its full identity with the accepted pin
+when reviewing changes to a relation.
+
 ## Notation
 
 - `N = 2^n`: maximum trace height across all traces in a proof.

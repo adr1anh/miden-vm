@@ -5,6 +5,7 @@ use alloc::{vec, vec::Vec};
 use miden_air::precompiles::{
     ChipletAir, ChipletMultiAir,
     policy::{precompile_grinding, precompile_pcs_params},
+    protocol::SETUP,
 };
 use miden_core::{
     Felt,
@@ -14,7 +15,7 @@ use miden_core::{
 };
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
-    PreprocessedValidationError, StarkConfig, VerifierError, VerifierInstance,
+    PreprocessedValidationError, SetupIdentity, StarkConfig, VerifierError, VerifierInstance,
     air::Statement,
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs as LmcsTrait,
@@ -25,7 +26,6 @@ use serde::de::DeserializeOwned;
 use serde_wincode::SerdeCompat;
 
 use crate::setup::{
-    commitments,
     config::{PRECOMPILE_RELATION_DIGEST, eidos_config},
     security,
 };
@@ -55,7 +55,7 @@ pub fn verify_deferred(
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                commitments::BLAKE3.into(),
+                SETUP.blake3(),
                 proof.bytes(),
                 public_root,
             )
@@ -65,7 +65,7 @@ pub fn verify_deferred(
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                commitments::KECCAK.into(),
+                SETUP.keccak(),
                 proof.bytes(),
                 public_root,
             )
@@ -75,7 +75,7 @@ pub fn verify_deferred(
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                commitments::EIDOS.into(),
+                SETUP.eidos(),
                 proof.bytes(),
                 public_root,
             )
@@ -89,7 +89,7 @@ type PreprocessedCommitment<SC> =
 fn verify_stark_with_config<SC>(
     config: &SC,
     hash_fn: HashFunction,
-    preprocessed_commitment: PreprocessedCommitment<SC>,
+    setup: SetupIdentity<PreprocessedCommitment<SC>>,
     proof_bytes: &[u8],
     public_root: DeferredRoot,
 ) -> Result<ProofSecurityParameters, VerifyError>
@@ -113,8 +113,7 @@ where
 
     let challenger = protocol_challenger(config);
 
-    VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
-        .verify(&proof, challenger)?;
+    VerifierInstance::new(config, &statement, Some(setup))?.verify(&proof, challenger)?;
 
     let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
     Ok(security::proof_security_parameters(
