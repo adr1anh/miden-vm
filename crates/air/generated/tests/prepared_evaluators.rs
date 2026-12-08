@@ -6,10 +6,9 @@ use miden_constraint_compiler::{
 };
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::air::{
-    BaseAir, LiftedAir, LiftedAirBuilder, PermutationAirBuilder, WindowAccess,
+    AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, PermutationAirBuilder, WindowAccess,
     symbolic::{SymbolicExpression, SymbolicExpressionExt},
 };
-use p3_field::Algebra;
 
 mod preparation_fixture {
     include!("fixtures/prepared_evaluators.rs");
@@ -25,8 +24,6 @@ impl BaseAir<Felt> for PreparationFixture {
 }
 
 impl LiftedAir<Felt, QuadFelt> for PreparationFixture {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn aux_width(&self) -> usize {
         1
     }
@@ -36,6 +33,13 @@ impl LiftedAir<Felt, QuadFelt> for PreparationFixture {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for PreparationFixture {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main().current_slice()[0];
         if self.0 {

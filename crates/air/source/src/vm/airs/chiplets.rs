@@ -5,6 +5,7 @@ use core::borrow::Borrow;
 
 use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
+    air,
     air::{ReductionError, WindowAccess},
     lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder},
 };
@@ -24,6 +25,21 @@ use crate::vm::{
 /// chiplet-side LogUp buses.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct ChipletsAir;
+
+impl crate::equations::Equations for ChipletsAir {
+    fn eval_constraints<B: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, B>,
+        _inputs: air::Inputs<'_, B>,
+        sink: &mut B,
+    ) {
+        let local: &ChipletCols<B::Expr> = frame.main.current.borrow();
+        let next: &ChipletCols<B::Expr> = frame.main.next.borrow();
+        let selectors =
+            constraints::chiplets::selectors::build_chiplet_selectors(frame, sink, local, next);
+        constraints::enforce_chiplets(frame, sink, local, next, &selectors);
+    }
+}
 
 impl ChipletsAir {
     pub(super) fn width(self) -> usize {
@@ -74,15 +90,7 @@ impl ChipletsAir {
     }
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        let main = builder.main();
-        let local: &ChipletCols<AB::Var> = (*main.current_slice()).borrow();
-        let next: &ChipletCols<AB::Var> = (*main.next_slice()).borrow();
-
-        let selectors =
-            constraints::chiplets::selectors::build_chiplet_selectors(builder, local, next);
-
-        constraints::enforce_chiplets(builder, local, next, &selectors);
-
+        crate::equations::evaluate(&self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::Chiplets);
         self.lookup_eval(&mut lb);
         lb.finish();
