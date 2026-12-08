@@ -388,7 +388,6 @@ where
                                 compression_id: compression_id.clone(),
                                 block,
                             },
-                            single_deg,
                         );
                     },
                     single_deg,
@@ -411,7 +410,6 @@ where
                                 compression_id: compression_id.clone(),
                                 initial_cv: initial_cv.clone(),
                             },
-                            boundary_deg,
                         );
                         group.insert(
                             "chain-output",
@@ -422,7 +420,6 @@ where
                                 compression_id: compression_id.clone(),
                                 digest: digest.clone(),
                             },
-                            boundary_deg,
                         );
                     },
                     boundary_deg,
@@ -447,19 +444,14 @@ where
                                 chain_head_id: next[COL_CHAIN_HEAD_ID].dup(),
                                 cv: initial_cv,
                             },
-                            link_deg,
                         );
-                        group.insert(
-                            "provide-digest",
-                            footer3,
-                            has_successor,
-                            || ContinuationCvMsg {
+                        group.insert("provide-digest", footer3, has_successor, || {
+                            ContinuationCvMsg {
                                 compression_cycle_id: compression_id + LB::Expr::ONE,
                                 chain_head_id,
                                 cv: digest,
-                            },
-                            link_deg,
-                        );
+                            }
+                        });
                     },
                     link_deg,
                 )

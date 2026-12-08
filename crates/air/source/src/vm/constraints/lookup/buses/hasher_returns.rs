@@ -43,12 +43,9 @@ pub(in crate::vm::constraints::lookup) fn emit_hasher_returns<LB>(
             col.group(
                 "hasher_returns",
                 |g| {
-                    g.add(
-                        "hash_return",
-                        hash_return,
-                        || HasherMsg::return_hash(addr.clone(), hash_result.clone()),
-                        Deg { v: 3, u: 4 },
-                    );
+                    g.add("hash_return", hash_return, || {
+                        HasherMsg::return_hash(addr.clone(), hash_result.clone())
+                    });
                     merkle::emit_return::<LB, _>(g, ctx);
                 },
                 Deg { v: 3, u: 4 },

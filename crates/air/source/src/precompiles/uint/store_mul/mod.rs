@@ -493,13 +493,10 @@ where
         let direct: [LB::Expr; 8] =
             array::from_fn(|k| if k < 4 { local_s[k].dup() } else { local_s[4 + k].dup() });
 
-        let provide_deg = Deg { v: 2, u: 1 };
-        let consume_deg = Deg { v: 1, u: 1 };
         let store_pair_deg = Deg { v: 2, u: 2 };
         let pair_deg = Deg { v: 3, u: 2 };
         let raw: [LB::Expr; 16] =
             array::from_fn(|j| if j < 8 { local_s[j].dup() } else { next_s[j - 8].dup() });
-        let rc_deg = Deg { v: 1, u: 1 };
 
         // MUL's own window.
         let local_m: &[LB::Expr; MUL_NUM_MAIN_COLS] = frame.main.current
@@ -519,8 +516,6 @@ where
         let c_ptr_local: LB::Expr = local_m[TERM_CELL_C_PTR].dup();
         let kappa_c_local: LB::Expr = local_m[TERM_CELL_KAPPA_C].dup();
         let neg_mult: LB::Expr = LB::Expr::ZERO - local_m[TERM_CELL_MULT].dup();
-        let mul_consume_deg = Deg { v: 2, u: 1 };
-        let mul_rc_deg = Deg { v: 2, u: 1 };
         let raw_m_lo: [LB::Expr; 8] = array::from_fn(|i| local_m[i].dup());
         let raw_m_hi: [LB::Expr; 8] = array::from_fn(|i| local_m[8 + i].dup());
         let val_lo: [LB::Expr; 4] = array::from_fn(|k| local_m[k].dup());
@@ -560,30 +555,17 @@ where
                 col.group(
                     "store-and-kappa",
                     |g| {
-                        g.insert(
-                            "provide",
-                            v_lo_sel.clone(),
-                            neg_val_mult,
-                            || UintValMsg {
-                                ptr: store_ptr.clone(),
-                                bound_ptr: store_bound_ptr.clone(),
-                                limbs: recomb,
-                            },
-                            selected_deg,
-                        );
-                        g.add(
-                            "range16-limb",
-                            comp_sel.clone(),
-                            || Range16Msg { w: local_s[8].dup() },
-                            Deg { v: 1, u: 2 },
-                        );
-                        g.insert(
-                            "range16-kappa-a",
-                            sel[ROW_C].clone(),
-                            mul_act.clone(),
-                            || Range16Msg { w: mul_kappa_a.clone() },
-                            selected_deg,
-                        );
+                        g.insert("provide", v_lo_sel.clone(), neg_val_mult, || UintValMsg {
+                            ptr: store_ptr.clone(),
+                            bound_ptr: store_bound_ptr.clone(),
+                            limbs: recomb,
+                        });
+                        g.add("range16-limb", comp_sel.clone(), || Range16Msg {
+                            w: local_s[8].dup(),
+                        });
+                        g.insert("range16-kappa-a", sel[ROW_C].clone(), mul_act.clone(), || {
+                            Range16Msg { w: mul_kappa_a.clone() }
+                        });
                     },
                     selected_deg,
                 )
@@ -612,43 +594,28 @@ where
                                     bound_ptr: mul_bound_ptr.clone(),
                                     limbs: mul_raw_limbs.clone(),
                                 },
-                                selected_deg,
                             );
                         }
-                        g.insert(
-                            "range16-cell",
-                            cell_gate(0),
-                            mul_act.clone(),
-                            || Range16Msg { w: local_m[0].dup() },
-                            selected_deg,
-                        );
-                        g.insert(
-                            "consume-uintval",
-                            sel[ROW_R].clone(),
-                            mul_act.clone(),
-                            || UintValMsg {
+                        g.insert("range16-cell", cell_gate(0), mul_act.clone(), || Range16Msg {
+                            w: local_m[0].dup(),
+                        });
+                        g.insert("consume-uintval", sel[ROW_R].clone(), mul_act.clone(), || {
+                            UintValMsg {
                                 ptr: r_ptr.clone(),
                                 bound_ptr: mul_bound_ptr.clone(),
                                 limbs: val_full.clone(),
-                            },
-                            selected_deg,
-                        );
-                        g.insert(
-                            "provide-uintmul",
-                            sel[ROW_C].clone(),
-                            neg_mult,
-                            || UintMulMsg {
-                                kappa_a: mul_kappa_a,
-                                kappa_c: kappa_c_local.clone(),
-                                a_ptr,
-                                b_ptr,
-                                c_ptr: c_ptr_local.clone(),
-                                r_ptr,
-                                bound_ptr: mul_bound_ptr.clone(),
-                                is_sub: local_m[TERM_CELL_IS_SUB].dup(),
-                            },
-                            selected_deg,
-                        );
+                            }
+                        });
+                        g.insert("provide-uintmul", sel[ROW_C].clone(), neg_mult, || UintMulMsg {
+                            kappa_a: mul_kappa_a,
+                            kappa_c: kappa_c_local.clone(),
+                            a_ptr,
+                            b_ptr,
+                            c_ptr: c_ptr_local.clone(),
+                            r_ptr,
+                            bound_ptr: mul_bound_ptr.clone(),
+                            is_sub: local_m[TERM_CELL_IS_SUB].dup(),
+                        });
                     },
                     selected_deg,
                 )
@@ -667,15 +634,9 @@ where
                     ptr: store_bound_ptr.clone(),
                     bound_ptr: store_bound_ptr.clone(),
                     limbs: direct,
-                },
-                consume_deg
+                }
             ),
-            (
-                "range16-gap",
-                bound_sel,
-                Range16Msg { w: local_s[TERM_CELL_GAP].dup() },
-                consume_deg
-            ),
+            ("range16-gap", bound_sel, Range16Msg { w: local_s[TERM_CELL_GAP].dup() }),
         );
         // Store cells 0..8 are live on three row kinds; cells 9..15 are live only on COMP.
         // Cell 8 belongs to the selected group and cell 15 pairs with the raw-limbs provide.
@@ -693,15 +654,15 @@ where
                 builder,
                 "store-range16",
                 store_pair_deg,
-                ("range16-limb", gate.clone(), Range16Msg { w: local_s[cells[0]].dup() }, rc_deg),
-                ("range16-limb", gate, Range16Msg { w: local_s[cells[1]].dup() }, rc_deg),
+                ("range16-limb", gate.clone(), Range16Msg { w: local_s[cells[0]].dup() }),
+                ("range16-limb", gate, Range16Msg { w: local_s[cells[1]].dup() }),
             );
         }
         frac_col!(
             builder,
             "store-tail",
             pair_deg,
-            ("range16-limb", comp_sel, Range16Msg { w: local_s[15].dup() }, rc_deg),
+            ("range16-limb", comp_sel, Range16Msg { w: local_s[15].dup() }),
             (
                 "provide-raw",
                 neg_limbs_val_mult * v_lo_sel,
@@ -709,8 +670,7 @@ where
                     ptr: store_ptr,
                     bound_ptr: store_bound_ptr,
                     limbs: raw
-                },
-                provide_deg
+                }
             ),
         );
         // Mul cell 0 is selected above. The other eighteen cells form nine ordinary pairs.
@@ -722,14 +682,12 @@ where
                 (
                     "range16-cell",
                     cell_gate(first) * mul_act.clone(),
-                    Range16Msg { w: local_m[first].dup() },
-                    mul_rc_deg
+                    Range16Msg { w: local_m[first].dup() }
                 ),
                 (
                     "range16-cell",
                     cell_gate(first + 1) * mul_act.clone(),
-                    Range16Msg { w: local_m[first + 1].dup() },
-                    mul_rc_deg
+                    Range16Msg { w: local_m[first + 1].dup() }
                 ),
             );
         }
@@ -740,8 +698,7 @@ where
             (
                 "range16-kappa-c",
                 sel[ROW_C].clone() * mul_act.clone(),
-                Range16Msg { w: kappa_c_local },
-                mul_rc_deg
+                Range16Msg { w: kappa_c_local }
             ),
             (
                 "consume-uintval",
@@ -750,8 +707,7 @@ where
                     ptr: c_ptr_local,
                     bound_ptr: mul_bound_ptr,
                     limbs: val_full
-                },
-                mul_consume_deg
+                }
             ),
         );
     }

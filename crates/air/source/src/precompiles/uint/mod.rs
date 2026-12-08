@@ -487,10 +487,8 @@ where
             array::from_fn(|j| if j < 8 { local[j].dup() } else { next[j - 8].dup() });
 
         let provide_deg = Deg { v: 2, u: 1 };
-        let consume_deg = Deg { v: 1, u: 1 };
         // Each ordinary column holds at most two linear-multiplicity fractions.
         let pair_deg = Deg { v: 2, u: 2 };
-        let rc_deg = Deg { v: 1, u: 1 };
 
         // col 0: the merged UintVal provide (running sum, single
         // degree-2 fraction) — fires at `v` lo, reading `v` hi via next.
@@ -499,23 +497,17 @@ where
                 col.group(
                     "uintval",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide",
-                                    neg_mult * v_lo_sel.clone(),
-                                    UintValMsg {
-                                        ptr: ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: recomb,
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "provide",
+                                neg_mult * v_lo_sel.clone(),
+                                UintValMsg {
+                                    ptr: ptr.clone(),
+                                    bound_ptr: bound_ptr.clone(),
+                                    limbs: recomb,
+                                },
+                            );
+                        });
                     },
                     provide_deg,
                 );
@@ -529,29 +521,22 @@ where
                 col.group(
                     "uintval",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "consume",
-                                    bound_sel.clone(),
-                                    UintValMsg {
-                                        ptr: bound_ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: direct,
-                                    },
-                                    consume_deg,
-                                );
-                                b.insert(
-                                    "range16-gap",
-                                    bound_sel.clone(),
-                                    Range16Msg { w: local[TERM_CELL_GAP].dup() },
-                                    consume_deg,
-                                );
-                            },
-                            pair_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "consume",
+                                bound_sel.clone(),
+                                UintValMsg {
+                                    ptr: bound_ptr.clone(),
+                                    bound_ptr: bound_ptr.clone(),
+                                    limbs: direct,
+                                },
+                            );
+                            b.insert(
+                                "range16-gap",
+                                bound_sel.clone(),
+                                Range16Msg { w: local[TERM_CELL_GAP].dup() },
+                            );
+                        });
                     },
                     pair_deg,
                 );
@@ -581,21 +566,15 @@ where
                     col.group(
                         "range16",
                         |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, cell) in group {
-                                        b.insert(
-                                            "range16-limb",
-                                            mult,
-                                            Range16Msg { w: local[cell].dup() },
-                                            rc_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
-                            );
+                            g.batch("f", LB::Expr::ONE, |b| {
+                                for (mult, cell) in group {
+                                    b.insert(
+                                        "range16-limb",
+                                        mult,
+                                        Range16Msg { w: local[cell].dup() },
+                                    );
+                                }
+                            });
                         },
                         pair_deg,
                     );
@@ -610,19 +589,13 @@ where
                 col.group(
                     "uintlimbs",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide-raw",
-                                    neg_limbs_mult * v_lo_sel,
-                                    UintLimbsMsg { ptr, bound_ptr, limbs: raw },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "provide-raw",
+                                neg_limbs_mult * v_lo_sel,
+                                UintLimbsMsg { ptr, bound_ptr, limbs: raw },
+                            );
+                        });
                     },
                     provide_deg,
                 );

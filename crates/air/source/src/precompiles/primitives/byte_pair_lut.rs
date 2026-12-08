@@ -364,8 +364,7 @@ where
             (
                 "canonical-xor",
                 neg_relation[EidosRelation::CanonicalXor.index()].clone(),
-                BytePairLutMsg::from_xor(a_value.clone(), b_value.clone(), x.clone()),
-                interaction_deg
+                BytePairLutMsg::from_xor(a_value.clone(), b_value.clone(), x.clone())
             ),
         );
         frac_col!(
@@ -380,8 +379,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot12Pos1.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
             (
                 "rot7-pos0",
@@ -391,8 +389,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot7Pos0.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
         );
         frac_col!(
@@ -407,8 +404,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot7Pos2.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
             (
                 "rot12-pos3",
@@ -418,8 +414,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot12Pos3.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
         );
         frac_col!(
@@ -434,10 +429,9 @@ where
                     a_value,
                     b_value,
                     relation_values[EidosRelation::Rot7Pos3.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
-            ("range16", neg_range16, Range16Msg { w }, interaction_deg),
+            ("range16", neg_range16, Range16Msg { w }),
         );
     }
 }

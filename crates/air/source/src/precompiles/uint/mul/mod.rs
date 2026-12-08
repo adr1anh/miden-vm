@@ -617,8 +617,6 @@ where
         let neg_mult: LB::Expr = LB::Expr::ZERO - local[TERM_CELL_MULT].dup();
 
         let provide_deg = Deg { v: 2, u: 1 };
-        let consume_deg = Deg { v: 2, u: 1 };
-        let rc_deg = Deg { v: 2, u: 1 };
         // Flattened columns hold ≤ 2 degree-2 fractions → constraint degree ≤ 3.
         let pair_deg = Deg { v: 3, u: 2 };
 
@@ -638,28 +636,22 @@ where
                 col.group(
                     "uintmul",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide-uintmul",
-                                    neg_mult.clone() * sel[ROW_C].clone(),
-                                    UintMulMsg {
-                                        kappa_a: kappa_a.clone(),
-                                        kappa_c: kappa_c_local.clone(),
-                                        a_ptr: a_ptr.clone(),
-                                        b_ptr: b_ptr.clone(),
-                                        c_ptr: c_ptr_local.clone(),
-                                        r_ptr: r_ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        is_sub: local[TERM_CELL_IS_SUB].dup(),
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "provide-uintmul",
+                                neg_mult.clone() * sel[ROW_C].clone(),
+                                UintMulMsg {
+                                    kappa_a: kappa_a.clone(),
+                                    kappa_c: kappa_c_local.clone(),
+                                    a_ptr: a_ptr.clone(),
+                                    b_ptr: b_ptr.clone(),
+                                    c_ptr: c_ptr_local.clone(),
+                                    r_ptr: r_ptr.clone(),
+                                    bound_ptr: bound_ptr.clone(),
+                                    is_sub: local[TERM_CELL_IS_SUB].dup(),
+                                },
+                            );
+                        });
                     },
                     provide_deg,
                 );
@@ -702,25 +694,15 @@ where
                     col.group(
                         "uintlimbs",
                         |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, ptr, limbs) in group {
-                                        b.insert(
-                                            "consume-uintlimbs",
-                                            mult,
-                                            UintLimbsMsg {
-                                                ptr,
-                                                bound_ptr: bound_ptr.clone(),
-                                                limbs,
-                                            },
-                                            consume_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
-                            );
+                            g.batch("f", LB::Expr::ONE, |b| {
+                                for (mult, ptr, limbs) in group {
+                                    b.insert(
+                                        "consume-uintlimbs",
+                                        mult,
+                                        UintLimbsMsg { ptr, bound_ptr: bound_ptr.clone(), limbs },
+                                    );
+                                }
+                            });
                         },
                         pair_deg,
                     );
@@ -769,21 +751,15 @@ where
                     col.group(
                         "range16-cells",
                         |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, cell) in group {
-                                        b.insert(
-                                            "range16-cell",
-                                            mult,
-                                            Range16Msg { w: local[cell].dup() },
-                                            rc_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
-                            );
+                            g.batch("f", LB::Expr::ONE, |b| {
+                                for (mult, cell) in group {
+                                    b.insert(
+                                        "range16-cell",
+                                        mult,
+                                        Range16Msg { w: local[cell].dup() },
+                                    );
+                                }
+                            });
                         },
                         pair_deg,
                     );
@@ -798,25 +774,18 @@ where
                 col.group(
                     "range16-kappa",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "range16-kappa-a",
-                                    sel[ROW_C].clone() * act.clone(),
-                                    Range16Msg { w: kappa_a.clone() },
-                                    rc_deg,
-                                );
-                                b.insert(
-                                    "range16-kappa-c",
-                                    sel[ROW_C].clone() * act.clone(),
-                                    Range16Msg { w: kappa_c_local.clone() },
-                                    rc_deg,
-                                );
-                            },
-                            pair_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "range16-kappa-a",
+                                sel[ROW_C].clone() * act.clone(),
+                                Range16Msg { w: kappa_a.clone() },
+                            );
+                            b.insert(
+                                "range16-kappa-c",
+                                sel[ROW_C].clone() * act.clone(),
+                                Range16Msg { w: kappa_c_local.clone() },
+                            );
+                        });
                     },
                     pair_deg,
                 );
@@ -838,25 +807,19 @@ where
                 col.group(
                     "uintval",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                for (row, ptr) in val_consumes {
-                                    b.insert(
-                                        "consume-uintval",
-                                        sel[row].clone() * act.clone(),
-                                        UintValMsg {
-                                            ptr,
-                                            bound_ptr: bound_ptr.clone(),
-                                            limbs: val_full.clone(),
-                                        },
-                                        consume_deg,
-                                    );
-                                }
-                            },
-                            pair_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            for (row, ptr) in val_consumes {
+                                b.insert(
+                                    "consume-uintval",
+                                    sel[row].clone() * act.clone(),
+                                    UintValMsg {
+                                        ptr,
+                                        bound_ptr: bound_ptr.clone(),
+                                        limbs: val_full.clone(),
+                                    },
+                                );
+                            }
+                        });
                     },
                     pair_deg,
                 );

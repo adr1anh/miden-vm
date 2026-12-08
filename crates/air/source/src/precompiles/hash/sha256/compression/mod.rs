@@ -404,70 +404,39 @@ pub(super) fn eval_lookup_group<G>(
     G::Expr: Algebra<Felt>,
 {
     let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].dup() };
-    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind], degree| {
-        group.batch(
-            "compression",
-            flag,
-            |batch| {
-                for &kind in kinds {
-                    eval_lookup_batch(batch, kind, local, periodic);
-                }
-            },
-            degree,
-        );
+    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind]| {
+        group.batch("compression", flag, |batch| {
+            for &kind in kinds {
+                eval_lookup_batch(batch, kind, local, periodic);
+            }
+        });
     };
     match index {
-        0 => emit(
-            group,
-            act,
-            &[LookupKind::Destination, LookupKind::MetadataProvider],
-            lookup_column_degree(index),
-        ),
+        0 => emit(group, act, &[LookupKind::Destination, LookupKind::MetadataProvider]),
         1 => {
             let reads = opcode(program::T_IS_XOR)
                 + opcode(program::T_IS_AND)
                 + opcode(program::T_IS_ANDNOT)
                 + opcode(program::T_IS_ADD)
                 + opcode(program::T_IS_ROL);
-            emit(group, act.dup() * reads, &[LookupKind::Sources], Deg { v: 4, u: 4 });
-            emit(
-                group,
-                act.dup() * opcode(program::T_IS_INPUT),
-                &[LookupKind::Input],
-                Deg { v: 2, u: 3 },
-            );
-            emit(
-                group,
-                act * metadata_gate(local, periodic),
-                &[LookupKind::MetadataConsumer],
-                Deg { v: 3, u: 4 },
-            );
+            emit(group, act.dup() * reads, &[LookupKind::Sources]);
+            emit(group, act.dup() * opcode(program::T_IS_INPUT), &[LookupKind::Input]);
+            emit(group, act * metadata_gate(local, periodic), &[LookupKind::MetadataConsumer]);
         },
         2 | 3 => {
             let pair = index - 2;
             let logic = opcode(program::T_IS_XOR)
                 + opcode(program::T_IS_AND)
                 + opcode(program::T_IS_ANDNOT);
-            emit(
-                group,
-                act.dup() * logic,
-                &[LookupKind::LogicPair(pair)],
-                lookup_column_degree(index),
-            );
+            emit(group, act.dup() * logic, &[LookupKind::LogicPair(pair)]);
             if pair == 0 {
                 emit(
                     group,
                     act.dup() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
                     &[LookupKind::ValuePair],
-                    lookup_column_degree(index),
                 );
             }
-            emit(
-                group,
-                act * opcode(program::T_IS_ROL),
-                &[LookupKind::RangePair(pair)],
-                lookup_column_degree(index),
-            );
+            emit(group, act * opcode(program::T_IS_ROL), &[LookupKind::RangePair(pair)]);
         },
         _ => unreachable!(),
     }
@@ -486,12 +455,6 @@ pub(super) fn eval_lookup_batch<B>(
     let v = |index: usize| -> B::Expr { local[index].dup() };
     let p = |index: usize| -> B::Expr { periodic[index].dup() };
     let act = B::Expr::ONE;
-    let entry_degree = match kind {
-        LookupKind::Destination => Deg { v: 3, u: 2 },
-        LookupKind::MetadataProvider => Deg { v: 2, u: 1 },
-        LookupKind::Sources => Deg { v: 1, u: 1 },
-        _ => Deg { v: 0, u: 1 },
-    };
 
     match kind {
         LookupKind::Destination => {
@@ -544,7 +507,6 @@ pub(super) fn eval_lookup_batch<B>(
                 "dst",
                 -act * dst_mult,
                 Sha256WordMsg { block_id: bid, addr: slot, value: out },
-                entry_degree,
             );
         },
         LookupKind::Sources => {
@@ -564,7 +526,6 @@ pub(super) fn eval_lookup_batch<B>(
                     addr: v(COL_SRC_A),
                     value: a,
                 },
-                entry_degree,
             );
             batch.insert(
                 "src_b",
@@ -574,19 +535,13 @@ pub(super) fn eval_lookup_batch<B>(
                     addr: v(COL_SRC_B),
                     value: b,
                 },
-                entry_degree,
             );
         },
         LookupKind::Input => {
             let bid = v(COL_BLOCK_ID);
             let r: B::Expr = pack_le(&local[COL_R_BEGIN..COL_R_BEGIN + 2], 1 << 16);
             let ext_addr = B::Expr::from(Felt::from(INPUT_ADDR_BASE)) + v(COL_SRC_A);
-            batch.insert(
-                "input",
-                act,
-                Sha256WordMsg { block_id: bid, addr: ext_addr, value: r },
-                entry_degree,
-            );
+            batch.insert("input", act, Sha256WordMsg { block_id: bid, addr: ext_addr, value: r });
         },
         LookupKind::LogicPair(index) => {
             for i in [2 * index, 2 * index + 1] {
@@ -598,7 +553,6 @@ pub(super) fn eval_lookup_batch<B>(
                         v(COL_B_BEGIN + i),
                         v(COL_R_BEGIN + i),
                     ),
-                    entry_degree,
                 );
             }
         },
@@ -609,7 +563,7 @@ pub(super) fn eval_lookup_batch<B>(
                 _ => unreachable!(),
             };
             for i in [2 * pair, 2 * pair + 1] {
-                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) }, entry_degree);
+                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) });
             }
         },
         LookupKind::MetadataProvider => {
@@ -631,7 +585,6 @@ pub(super) fn eval_lookup_batch<B>(
                     e_mult: p(program::COL_META_E_MULT),
                     k: p(program::COL_META_K),
                 },
-                entry_degree,
             );
         },
         LookupKind::MetadataConsumer => {
@@ -648,7 +601,6 @@ pub(super) fn eval_lookup_batch<B>(
                     e_mult: v(COL_META_E_MULT),
                     k: v(COL_META_K),
                 },
-                entry_degree,
             );
         },
     }

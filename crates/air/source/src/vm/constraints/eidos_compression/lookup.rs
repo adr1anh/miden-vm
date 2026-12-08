@@ -130,7 +130,6 @@ pub(crate) fn emit_lookup_columns<LB>(
                                         local.columns[footer_interface_tail_col(idx)].dup()
                                     }),
                                 },
-                                FOOTER_INPUT_DEG,
                             );
                         },
                         FOOTER_OUTPUT_COLUMN => {
@@ -140,29 +139,22 @@ pub(crate) fn emit_lookup_columns<LB>(
                             // including when a denominator is zero.
                             let mode = local.columns[F_MODE_COL].dup();
                             let multiplicity = -selectors.is_footer() * mode;
-                            group.batch(
-                                "aead_output_pairs",
-                                LB::Expr::ONE,
-                                |batch| {
-                                    batch.insert(
-                                        "aead_low_output_pair",
-                                        multiplicity.clone(),
-                                        aead_output_pair_msg_for_current_footer::<LB>(
-                                            local, selectors, 0,
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                    batch.insert(
-                                        "aead_high_output_pair",
-                                        multiplicity,
-                                        aead_output_pair_msg_for_current_footer::<LB>(
-                                            local, selectors, 8,
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                },
-                                FOOTER_OUTPUT_BATCH2_DEG,
-                            );
+                            group.batch("aead_output_pairs", LB::Expr::ONE, |batch| {
+                                batch.insert(
+                                    "aead_low_output_pair",
+                                    multiplicity.clone(),
+                                    aead_output_pair_msg_for_current_footer::<LB>(
+                                        local, selectors, 0,
+                                    ),
+                                );
+                                batch.insert(
+                                    "aead_high_output_pair",
+                                    multiplicity,
+                                    aead_output_pair_msg_for_current_footer::<LB>(
+                                        local, selectors, 8,
+                                    ),
+                                );
+                            });
                         },
                         _ => unreachable!("32-row EidosCompression lookup aux column out of range"),
                     },

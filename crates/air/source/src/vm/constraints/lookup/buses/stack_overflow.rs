@@ -56,42 +56,27 @@ pub(in crate::vm::constraints::lookup) fn emit_stack_overflow<LB>(
                 "overflow_interactions",
                 |g| {
                     // Right shift: add `(clk, s15, b1)` to the overflow table.
-                    g.add(
-                        "right_shift",
-                        op_flags.right_shift(),
-                        || StackOverflowMsg {
-                            clk: clk.dup(),
-                            val: s15.dup(),
-                            prev: b1.dup(),
-                        },
-                        Deg { v: 6, u: 7 },
-                    );
+                    g.add("right_shift", op_flags.right_shift(), || StackOverflowMsg {
+                        clk: clk.dup(),
+                        val: s15.dup(),
+                        prev: b1.dup(),
+                    });
 
                     // Left shift with non-empty overflow: remove `(b1, s15', b1')`.
-                    g.remove(
-                        "left_shift",
-                        f_left_shift_overflow,
-                        || StackOverflowMsg {
-                            clk: b1.dup(),
-                            val: s15_next.dup(),
-                            prev: b1_next.dup(),
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
+                    g.remove("left_shift", f_left_shift_overflow, || StackOverflowMsg {
+                        clk: b1.dup(),
+                        val: s15_next.dup(),
+                        prev: b1_next.dup(),
+                    });
 
                     // DYNCALL with non-empty overflow: pop `(b1, s15', h5)`. The new overflow
                     // pointer lives in `hasher_state[5]` after a DYNCALL, since
                     // `b1'` is reset by the call.
-                    g.remove(
-                        "dyncall",
-                        f_dyncall_overflow,
-                        || StackOverflowMsg {
-                            clk: b1.dup(),
-                            val: s15_next.dup(),
-                            prev: h5.dup(),
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
+                    g.remove("dyncall", f_dyncall_overflow, || StackOverflowMsg {
+                        clk: b1.dup(),
+                        val: s15_next.dup(),
+                        prev: h5.dup(),
+                    });
 
                     merkle::emit_core_index_limbs::<LB, _>(g, ctx);
                 },

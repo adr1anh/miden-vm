@@ -332,8 +332,6 @@ where
         let back_a: LB::Expr = periodic[PCOL_BACK_A].clone();
         let back_b: LB::Expr = periodic[PCOL_BACK_B].clone();
         let dst_mult: LB::Expr = periodic[PCOL_DST_MULT].clone();
-        let linear_interaction_deg = Deg { v: 2, u: 1 };
-        let dst_deg = Deg { v: 2, u: 2 };
         let memory_deg = Deg { v: 5, u: 4 };
         let quad_deg = Deg { v: 5, u: 4 };
 
@@ -390,12 +388,7 @@ where
                 builder,
                 "memory64",
                 memory_deg,
-                (
-                    "dst",
-                    neg_dst_mult,
-                    Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi },
-                    dst_deg
-                ),
+                ("dst", neg_dst_mult, Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi }),
                 (
                     "src_a",
                     is_active.clone(),
@@ -403,8 +396,7 @@ where
                         addr: ip.clone() - back_a.clone(),
                         lo: a_lo,
                         hi: a_hi
-                    },
-                    linear_interaction_deg
+                    }
                 ),
                 (
                     "src_b",
@@ -413,8 +405,7 @@ where
                         addr: ip - back_b.clone(),
                         lo: b_lo,
                         hi: b_hi
-                    },
-                    linear_interaction_deg
+                    }
                 ),
             );
             // Band columns 1 and 2: eight BytePairLut byte requires, four per column.
@@ -436,8 +427,7 @@ where
                             a_bytes[i0].dup(),
                             b_bytes[i0].dup(),
                             x_bytes[i0].dup(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                     (
                         "byte-req",
@@ -446,8 +436,7 @@ where
                             a_bytes[i1].dup(),
                             b_bytes[i1].dup(),
                             x_bytes[i1].dup(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                     (
                         "byte-req",
@@ -456,8 +445,7 @@ where
                             a_bytes[i2].dup(),
                             b_bytes[i2].dup(),
                             x_bytes[i2].dup(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                     (
                         "byte-req",
@@ -466,8 +454,7 @@ where
                             a_bytes[i3].dup(),
                             b_bytes[i3].dup(),
                             x_bytes[i3].dup(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                 );
             }
@@ -479,31 +466,25 @@ where
                     column.group(
                         "byte-pair-lut",
                         |group| {
-                            group.batch(
-                                "rotation-masks",
-                                LB::Expr::ONE,
-                                |batch| {
-                                    for half in 0..2 {
-                                        let byte = (0..4)
-                                            .map(|i| {
-                                                periodic[program::COL_ROT_BYTE_BEGIN + i].clone()
-                                                    * x_bytes[4 * half + i].dup()
-                                            })
-                                            .sum::<LB::Expr>();
-                                        batch.insert(
-                                            "masked-byte",
-                                            rol_act.clone(),
-                                            BytePairLutMsg::from_xor(
-                                                byte,
-                                                periodic[program::COL_ROT_MASK].clone(),
-                                                mask_xors[half].dup(),
-                                            ),
-                                            Deg { v: 2, u: 2 },
-                                        );
-                                    }
-                                },
-                                degree,
-                            );
+                            group.batch("rotation-masks", LB::Expr::ONE, |batch| {
+                                for half in 0..2 {
+                                    let byte = (0..4)
+                                        .map(|i| {
+                                            periodic[program::COL_ROT_BYTE_BEGIN + i].clone()
+                                                * x_bytes[4 * half + i].dup()
+                                        })
+                                        .sum::<LB::Expr>();
+                                    batch.insert(
+                                        "masked-byte",
+                                        rol_act.clone(),
+                                        BytePairLutMsg::from_xor(
+                                            byte,
+                                            periodic[program::COL_ROT_MASK].clone(),
+                                            mask_xors[half].dup(),
+                                        ),
+                                    );
+                                }
+                            });
                         },
                         degree,
                     );

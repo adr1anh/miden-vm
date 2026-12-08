@@ -82,30 +82,20 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                     // share the payload but live in batches below). SPAN encodes opcode 0
                     // at the β¹² slot.
                     let mut control_remove = |name, flag, opcode: u8| {
-                        g.remove(
-                            name,
-                            flag,
-                            || {
-                                let parent = addr_next.dup();
-                                let h = h.clone();
-                                HasherMsg::control_block(parent, &h, opcode)
-                            },
-                            Deg { v: 5, u: 6 },
-                        );
+                        g.remove(name, flag, || {
+                            let parent = addr_next.dup();
+                            let h = h.clone();
+                            HasherMsg::control_block(parent, &h, opcode)
+                        });
                     };
                     control_remove("join", op_flags.join(), opcodes::JOIN);
                     control_remove("split", op_flags.split(), opcodes::SPLIT);
                     control_remove("loop", op_flags.loop_op(), opcodes::LOOP);
-                    g.remove(
-                        "span",
-                        op_flags.span(),
-                        || {
-                            let parent = addr_next.dup();
-                            let h = h.clone();
-                            HasherMsg::basic_block_init(parent, &h, group_count.dup())
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("span", op_flags.span(), || {
+                        let parent = addr_next.dup();
+                        let h = h.clone();
+                        HasherMsg::basic_block_init(parent, &h, group_count.dup())
+                    });
 
                     // CALL: control-block remove + FMP write under a fresh header (ctx_next /
                     // FMP_ADDR / clk).
@@ -118,7 +108,6 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                             b.remove(
                                 "call_ctrl_block",
                                 HasherMsg::control_block(parent, &h, opcodes::CALL),
-                                Deg { v: 4, u: 5 },
                             );
                             b.remove(
                                 "call_fmp_write",
@@ -128,10 +117,8 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                                     clk.dup(),
                                     LB::Expr::from(FMP_INIT_VALUE),
                                 ),
-                                Deg { v: 4, u: 5 },
                             );
-                        },
-                        Deg { v: 5, u: 6 }, // (V, U) = (1 + 4, 2 + 4)
+                        }, // (V, U) = (1 + 4, 2 + 4)
                     );
 
                     // SYSCALL: control-block remove + kernel-ROM call with the h[0..4] digest.
@@ -145,45 +132,29 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                             b.remove(
                                 "syscall_ctrl_block",
                                 HasherMsg::control_block(parent, &h, opcodes::SYSCALL),
-                                Deg { v: 4, u: 5 },
                             );
-                            b.remove(
-                                "syscall_kernel_rom",
-                                KernelRomMsg::call(digest),
-                                Deg { v: 4, u: 5 },
-                            );
-                        },
-                        Deg { v: 5, u: 6 }, // (V, U) = (1 + 4, 2 + 4)
+                            b.remove("syscall_kernel_rom", KernelRomMsg::call(digest));
+                        }, // (V, U) = (1 + 4, 2 + 4)
                     );
 
                     // --- RESPAN ---
                     // `addr_next` points at the continuation input row, so RESPAN does not apply
                     // an address offset here.
-                    g.remove(
-                        "respan",
-                        op_flags.respan(),
-                        || {
-                            let parent = addr_next.dup();
-                            let h = h.clone();
-                            HasherMsg::absorption(parent, h)
-                        },
-                        Deg { v: 4, u: 5 },
-                    );
+                    g.remove("respan", op_flags.respan(), || {
+                        let parent = addr_next.dup();
+                        let h = h.clone();
+                        HasherMsg::absorption(parent, h)
+                    });
 
                     // --- END ---
                     {
                         let last_off = last_off.clone();
-                        g.remove(
-                            "end",
-                            op_flags.end(),
-                            || {
-                                let addr: LB::Expr = addr.dup();
-                                let parent = addr + last_off;
-                                let h = array::from_fn(|i| h[i].dup());
-                                HasherMsg::return_hash(parent, h)
-                            },
-                            Deg { v: 4, u: 5 },
-                        );
+                        g.remove("end", op_flags.end(), || {
+                            let addr: LB::Expr = addr.dup();
+                            let parent = addr + last_off;
+                            let h = array::from_fn(|i| h[i].dup());
+                            HasherMsg::return_hash(parent, h)
+                        });
                     }
 
                     // --- DYN ---
@@ -200,16 +171,13 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                                 b.remove(
                                     "dyn_ctrl_block",
                                     HasherMsg::control_block(parent, &zeros8, opcodes::DYN),
-                                    Deg { v: 5, u: 6 },
                                 );
                                 let word = array::from_fn(|i| h[i].dup());
                                 b.remove(
                                     "dyn_mem_read",
                                     MemoryMsg::read_word(mem_ctx, mem_addr, mem_clk, word),
-                                    Deg { v: 5, u: 6 },
                                 );
-                            },
-                            Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
+                            }, // (V, U) = (1 + 5, 2 + 5)
                         );
                     }
 
@@ -227,13 +195,11 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                                 b.remove(
                                     "dyncall_ctrl_block",
                                     HasherMsg::control_block(parent, &zeros8, opcodes::DYNCALL),
-                                    Deg { v: 5, u: 6 },
                                 );
                                 let word = array::from_fn(|i| h[i].dup());
                                 b.remove(
                                     "dyncall_mem_read",
                                     MemoryMsg::read_word(mem_ctx, mem_addr, mem_clk.clone(), word),
-                                    Deg { v: 5, u: 6 },
                                 );
                                 b.remove(
                                     "dyncall_fmp_write",
@@ -243,10 +209,8 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                                         mem_clk,
                                         LB::Expr::from(FMP_INIT_VALUE),
                                     ),
-                                    Deg { v: 5, u: 6 },
                                 );
-                            },
-                            Deg { v: 7, u: 8 }, // (V, U) = (2 + 5, 3 + 5)
+                            }, // (V, U) = (2 + 5, 3 + 5)
                         );
                     }
 
@@ -263,16 +227,13 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                                 b.remove(
                                     "compress_init",
                                     HasherMsg::linear_hash_init(helper0.clone(), stk_state),
-                                    Deg { v: 5, u: 6 },
                                 );
                                 let return_addr = helper0 + last_off;
                                 b.remove(
                                     "compress_return",
                                     HasherMsg::return_hash(return_addr, cv_next),
-                                    Deg { v: 5, u: 6 },
                                 );
-                            },
-                            Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
+                            }, // (V, U) = (1 + 5, 2 + 5)
                         );
                     }
 
@@ -283,43 +244,27 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                     // and clk.
                     {
                         let (c, a, k) = (mem_ctx.clone(), mem_addr.clone(), mem_clk.clone());
-                        g.remove(
-                            "mload",
-                            op_flags.mload(),
-                            || MemoryMsg::read_element(c, a, k, stk_next_0.dup()),
-                            Deg { v: 7, u: 8 },
-                        );
+                        g.remove("mload", op_flags.mload(), || {
+                            MemoryMsg::read_element(c, a, k, stk_next_0.dup())
+                        });
                     }
                     {
                         let (c, a, k) = (mem_ctx.clone(), mem_addr.clone(), mem_clk.clone());
-                        g.remove(
-                            "mstore",
-                            op_flags.mstore(),
-                            || MemoryMsg::write_element(c, a, k, s1.dup()),
-                            Deg { v: 7, u: 8 },
-                        );
+                        g.remove("mstore", op_flags.mstore(), || {
+                            MemoryMsg::write_element(c, a, k, s1.dup())
+                        });
                     }
                     {
                         let (c, a, k) = (mem_ctx.clone(), mem_addr.clone(), mem_clk.clone());
-                        g.remove(
-                            "mloadw",
-                            op_flags.mloadw(),
-                            || {
-                                let word = array::from_fn(|i| stk_next.get(i));
-                                MemoryMsg::read_word(c, a, k, word)
-                            },
-                            Deg { v: 7, u: 8 },
-                        );
+                        g.remove("mloadw", op_flags.mloadw(), || {
+                            let word = array::from_fn(|i| stk_next.get(i));
+                            MemoryMsg::read_word(c, a, k, word)
+                        });
                     }
-                    g.remove(
-                        "mstorew",
-                        op_flags.mstorew(),
-                        || {
-                            let word = [s1.dup(), stk.get(2), stk.get(3), stk.get(4)];
-                            MemoryMsg::write_word(mem_ctx, mem_addr, mem_clk, word)
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
+                    g.remove("mstorew", op_flags.mstorew(), || {
+                        let word = [s1.dup(), stk.get(2), stk.get(3), stk.get(4)];
+                        MemoryMsg::write_word(mem_ctx, mem_addr, mem_clk, word)
+                    });
 
                     // --- MSTREAM / PIPE ---
                     // Two-word memory ops. Address `stack[12]` holds the word-addressable target;
@@ -340,15 +285,12 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                             b.remove(
                                 "mstream_word0",
                                 MemoryMsg::read_word(sys_ctx.dup(), addr0, clk.dup(), word0),
-                                Deg { v: 5, u: 6 },
                             );
                             b.remove(
                                 "mstream_word1",
                                 MemoryMsg::read_word(sys_ctx.dup(), addr1, clk.dup(), word1),
-                                Deg { v: 5, u: 6 },
                             );
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
+                        }, // (V, U) = (1 + 5, 2 + 5)
                     );
                     g.batch(
                         "pipe",
@@ -361,15 +303,12 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                             b.remove(
                                 "pipe_word0",
                                 MemoryMsg::write_word(sys_ctx.dup(), addr0, clk.dup(), word0),
-                                Deg { v: 5, u: 6 },
                             );
                             b.remove(
                                 "pipe_word1",
                                 MemoryMsg::write_word(sys_ctx.dup(), addr1, clk.dup(), word1),
-                                Deg { v: 5, u: 6 },
                             );
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
+                        }, // (V, U) = (1 + 5, 2 + 5)
                     );
 
                     aead_stream::emit_core_requests::<LB, _>(g, main_ctx);
@@ -378,20 +317,15 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                     // Both ops read the evaluation point alpha from the aligned word
                     // `[alpha0, alpha1, 0, 0]` at `stack[13]`.
                     let alpha_ptr = stk.get(13);
-                    g.remove(
-                        "horner",
-                        op_flags.hornerbase() + op_flags.hornerext(),
-                        || {
-                            let word: [LB::Expr; 4] = [
-                                user_helpers[0].dup(),
-                                user_helpers[1].dup(),
-                                LB::Expr::ZERO,
-                                LB::Expr::ZERO,
-                            ];
-                            MemoryMsg::read_word(sys_ctx.dup(), alpha_ptr.dup(), clk.dup(), word)
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("horner", op_flags.hornerbase() + op_flags.hornerext(), || {
+                        let word: [LB::Expr; 4] = [
+                            user_helpers[0].dup(),
+                            user_helpers[1].dup(),
+                            LB::Expr::ZERO,
+                            LB::Expr::ZERO,
+                        ];
+                        MemoryMsg::read_word(sys_ctx.dup(), alpha_ptr.dup(), clk.dup(), word)
+                    });
 
                     // --- U32DIV remainder-bound range check ---
                     // U32DIV uses h4/h5 for the low/high limbs of divisor - remainder - 1.
@@ -406,55 +340,37 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                             b.remove(
                                 "u32div_remainder_diff_lo",
                                 RangeMsg { value: user_helpers[4].dup() },
-                                Deg { v: 6, u: 7 },
                             );
                             b.remove(
                                 "u32div_remainder_diff_hi",
                                 RangeMsg { value: user_helpers[5].dup() },
-                                Deg { v: 6, u: 7 },
                             );
-                        },
-                        Deg { v: 7, u: 8 }, // (V, U) = (1 + 6, 2 + 6)
+                        }, // (V, U) = (1 + 6, 2 + 6)
                     );
 
                     // --- U32AND / U32XOR ---
-                    g.remove(
-                        "u32and",
-                        op_flags.u32and(),
-                        || {
-                            let a = s0.dup();
-                            let b = s1.dup();
-                            let c = stk_next_0.dup();
-                            BitwiseMsg::and(a, b, c)
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
-                    g.remove(
-                        "u32xor",
-                        op_flags.u32xor(),
-                        || {
-                            let a = s0.dup();
-                            let b = s1.dup();
-                            let c = stk_next_0.dup();
-                            BitwiseMsg::xor(a, b, c)
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
+                    g.remove("u32and", op_flags.u32and(), || {
+                        let a = s0.dup();
+                        let b = s1.dup();
+                        let c = stk_next_0.dup();
+                        BitwiseMsg::and(a, b, c)
+                    });
+                    g.remove("u32xor", op_flags.u32xor(), || {
+                        let a = s0.dup();
+                        let b = s1.dup();
+                        let c = stk_next_0.dup();
+                        BitwiseMsg::xor(a, b, c)
+                    });
 
                     // --- EVALCIRCUIT ---
-                    g.remove(
-                        "evalcircuit",
-                        op_flags.evalcircuit(),
-                        || {
-                            let clk = clk.dup();
-                            let ctx = sys_ctx.dup();
-                            let ptr = s0.dup();
-                            let num_read = s1.dup();
-                            let num_eval = stk.get(2);
-                            AceInitMsg { clk, ctx, ptr, num_read, num_eval }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("evalcircuit", op_flags.evalcircuit(), || {
+                        let clk = clk.dup();
+                        let ctx = sys_ctx.dup();
+                        let ptr = s0.dup();
+                        let num_read = s1.dup();
+                        let num_eval = stk.get(2);
+                        AceInitMsg { clk, ctx, ptr, num_read, num_eval }
+                    });
 
                     // --- LOGDEFERRED ---
                     //
@@ -480,16 +396,13 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                             b.remove(
                                 "logdeferred_init",
                                 HasherMsg::linear_hash_init(log_addr.clone(), logpre_in),
-                                Deg { v: 5, u: 6 },
                             );
                             let return_addr = log_addr + last_off;
                             b.remove(
                                 "logdeferred_return",
                                 HasherMsg::return_hash(return_addr, state_new),
-                                Deg { v: 5, u: 6 },
                             );
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
+                        }, // (V, U) = (1 + 5, 2 + 5)
                     );
                 },
                 Deg { v: 7, u: 8 },

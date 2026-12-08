@@ -644,12 +644,8 @@ pub(crate) fn eval_lookups<LB>(
     let mult_lane16_provide: LB::Expr =
         LB::Expr::ZERO - LB::Expr::from(Felt::from(2u8)) * act.clone() * pad_block.clone();
 
-    let new_state_deg = Deg { v: 2, u: 1 };
-    let selected_interaction_deg = Deg { v: 3, u: 1 };
-    let squeeze_interaction_deg = Deg { v: 2, u: 1 };
-    let chunk_interaction_deg = Deg { v: 4, u: 1 };
-    // Direct product batching preserves each original fraction. Group and column hints encode the
-    // per-entry multiplicity and denominator degrees listed below.
+    // Direct product batching preserves each original fraction. Degrees below describe the combined
+    // fractions.
     let triple_deg = Deg { v: 5, u: 3 };
     let mixed_deg = Deg { v: 5, u: 2 };
 
@@ -665,8 +661,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_state_lane_new.clone(),
                 lo: state_new_lo.clone(),
                 hi: state_new_hi.clone(),
-            },
-            new_state_deg
+            }
         ),
         (
             "prev-perm",
@@ -675,8 +670,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_state_lane_prev.clone(),
                 lo: state_prev_lo.clone(),
                 hi: state_prev_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "squeeze",
@@ -685,8 +679,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_squeeze,
                 lo: state_out_lo,
                 hi: state_out_hi,
-            },
-            squeeze_interaction_deg
+            }
         ),
     );
     // Memory64 round constants and lane-16 0x80 consume/provide.
@@ -701,8 +694,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_rc.clone(),
                 lo: rc_lo.clone(),
                 hi: rc_hi.clone()
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "lane16-consume",
@@ -711,8 +703,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_lane16.clone(),
                 lo: state_prev_lo.clone(),
                 hi: state_prev_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "lane16-provide",
@@ -721,8 +712,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_lane16.clone(),
                 lo: state_new_lo.clone(),
                 hi: state_new_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
     );
 
@@ -735,29 +725,22 @@ pub(crate) fn eval_lookups<LB>(
                 column.group(
                     "byte-pair-lut",
                     |group| {
-                        group.batch(
-                            "bytes",
-                            LB::Expr::ONE,
-                            |batch| {
-                                for (i, byte) in chunk_bytes.iter().enumerate().skip(begin).take(4)
-                                {
-                                    let operand = byte.dup()
-                                        + p_pad_0x80.clone()
-                                            * LB::Expr::from(Felt::from(PAD_CONST_BYTES[i]));
-                                    batch.insert(
-                                        "xor-state",
-                                        xor_mult.clone(),
-                                        BytePairLutMsg::from_xor(
-                                            state_prev_bytes[i].dup(),
-                                            operand,
-                                            state_new_bytes[i].dup(),
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                }
-                            },
-                            degree,
-                        );
+                        group.batch("bytes", LB::Expr::ONE, |batch| {
+                            for (i, byte) in chunk_bytes.iter().enumerate().skip(begin).take(4) {
+                                let operand = byte.dup()
+                                    + p_pad_0x80.clone()
+                                        * LB::Expr::from(Felt::from(PAD_CONST_BYTES[i]));
+                                batch.insert(
+                                    "xor-state",
+                                    xor_mult.clone(),
+                                    BytePairLutMsg::from_xor(
+                                        state_prev_bytes[i].dup(),
+                                        operand,
+                                        state_new_bytes[i].dup(),
+                                    ),
+                                );
+                            }
+                        });
                     },
                     degree,
                 );
@@ -781,8 +764,7 @@ pub(crate) fn eval_lookups<LB>(
                 sponge_seq_id: sponge_seq_id.clone(),
                 chunk_ptr: chunk_ptr.clone(),
                 len_bytes: bytes_left.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "chunk-consume",
@@ -793,8 +775,7 @@ pub(crate) fn eval_lookups<LB>(
                 addr: addr_chunk.clone(),
                 lo: chunk_lo.clone(),
                 hi: chunk_hi.clone()
-            },
-            chunk_interaction_deg
+            }
         ),
     );
 }

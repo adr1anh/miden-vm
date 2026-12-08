@@ -108,101 +108,76 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
                 "chiplet_responses",
                 |g| {
                     // Hash start: full 12-Felt compression state, node_index = 0.
-                    g.add(
-                        "hash_start",
-                        f_hash_start,
-                        || HasherMsg {
-                            kind: BusId::HasherLinearHashInit,
-                            addr: row_addr.clone(),
-                            node_index: LB::Expr::ZERO,
-                            payload: HasherPayload::State(full_state()),
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("hash_start", f_hash_start, || HasherMsg {
+                        kind: BusId::HasherLinearHashInit,
+                        addr: row_addr.clone(),
+                        node_index: LB::Expr::ZERO,
+                        payload: HasherPayload::State(full_state()),
+                    });
 
                     // Hash continuation: next 8-Felt block, node_index = 0.
-                    g.add(
-                        "hash_continue",
-                        f_hash_continue,
-                        || HasherMsg {
-                            kind: BusId::HasherAbsorption,
-                            addr: row_addr.clone(),
-                            node_index: LB::Expr::ZERO,
-                            payload: HasherPayload::Block(full_block()),
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("hash_continue", f_hash_continue, || HasherMsg {
+                        kind: BusId::HasherAbsorption,
+                        addr: row_addr.clone(),
+                        node_index: LB::Expr::ZERO,
+                        payload: HasherPayload::Block(full_block()),
+                    });
 
                     merkle::emit_chiplet_inits::<LB, _>(g, ctx);
 
                     // Bitwise: runtime op selector bit.
-                    g.add(
-                        "bitwise",
-                        is_bitwise_responding,
-                        || {
-                            let bw_op: LB::Expr = bw.op_flag.dup();
-                            let a = pack_u32_bytes_le::<_, LB::Expr>(bw.a_bytes.clone());
-                            let b = pack_u32_bytes_le::<_, LB::Expr>(bw.b_bytes.clone());
-                            let and = pack_u32_bytes_le::<_, LB::Expr>(bw.and_bytes.clone());
-                            let xor = a.clone() + b.clone() - and.double();
-                            let result = and.clone() + bw_op.clone() * (xor - and);
-                            BitwiseMsg { op: bw_op, a, b, result }
-                        },
-                        Deg { v: 3, u: 5 },
-                    );
+                    g.add("bitwise", is_bitwise_responding, || {
+                        let bw_op: LB::Expr = bw.op_flag.dup();
+                        let a = pack_u32_bytes_le::<_, LB::Expr>(bw.a_bytes.clone());
+                        let b = pack_u32_bytes_le::<_, LB::Expr>(bw.b_bytes.clone());
+                        let and = pack_u32_bytes_le::<_, LB::Expr>(bw.and_bytes.clone());
+                        let xor = a.clone() + b.clone() - and.double();
+                        let result = and.clone() + bw_op.clone() * (xor - and);
+                        BitwiseMsg { op: bw_op, a, b, result }
+                    });
 
                     aead_stream::emit_byte_checks::<LB, _>(g, ctx, &aead_phase);
 
                     // Memory response: runtime (is_read, is_word) mux keeps column transition at 8.
-                    g.add(
-                        "memory",
-                        ctx.chiplet_active.memory.clone(),
-                        || {
-                            let mem_is_read: LB::Expr = mem.is_read.dup();
-                            let is_word: LB::Expr = mem.is_word.dup();
-                            let mem_idx0: LB::Expr = mem.idx0.dup();
-                            let mem_idx1: LB::Expr = mem.idx1.dup();
+                    g.add("memory", ctx.chiplet_active.memory.clone(), || {
+                        let mem_is_read: LB::Expr = mem.is_read.dup();
+                        let is_word: LB::Expr = mem.is_word.dup();
+                        let mem_idx0: LB::Expr = mem.idx0.dup();
+                        let mem_idx1: LB::Expr = mem.idx1.dup();
 
-                            let addr = mem.word_addr.dup()
-                                + mem_idx1.clone() * LB::Expr::from_u16(2)
-                                + mem_idx0.clone();
+                        let addr = mem.word_addr.dup()
+                            + mem_idx1.clone() * LB::Expr::from_u16(2)
+                            + mem_idx0.clone();
 
-                            let word: [LB::Expr; 4] = mem.values.clone();
-                            let element = word[0].clone() * mem_idx0.not() * mem_idx1.not()
-                                + word[1].clone() * mem_idx0.clone() * mem_idx1.not()
-                                + word[2].clone() * mem_idx0.not() * mem_idx1.clone()
-                                + word[3].clone() * mem_idx0 * mem_idx1;
+                        let word: [LB::Expr; 4] = mem.values.clone();
+                        let element = word[0].clone() * mem_idx0.not() * mem_idx1.not()
+                            + word[1].clone() * mem_idx0.clone() * mem_idx1.not()
+                            + word[2].clone() * mem_idx0.not() * mem_idx1.clone()
+                            + word[3].clone() * mem_idx0 * mem_idx1;
 
-                            MemoryResponseMsg {
-                                is_read: mem_is_read,
-                                ctx: mem.ctx.dup(),
-                                addr,
-                                clk: mem.clk.dup(),
-                                is_word,
-                                element,
-                                word,
-                            }
-                        },
-                        Deg { v: 3, u: 7 },
-                    );
+                        MemoryResponseMsg {
+                            is_read: mem_is_read,
+                            ctx: mem.ctx.dup(),
+                            addr,
+                            clk: mem.clk.dup(),
+                            is_word,
+                            element,
+                            word,
+                        }
+                    });
 
                     // ACE init.
-                    g.add(
-                        "ace_init",
-                        is_ace_init,
-                        || {
-                            let num_eval = ace.read().num_eval.dup() + LB::Expr::ONE;
-                            let num_read = ace.id_0.dup() + LB::Expr::ONE - num_eval.clone();
-                            AceInitMsg {
-                                clk: ace.clk.dup(),
-                                ctx: ace.ctx.dup(),
-                                ptr: ace.ptr.dup(),
-                                num_read,
-                                num_eval,
-                            }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("ace_init", is_ace_init, || {
+                        let num_eval = ace.read().num_eval.dup() + LB::Expr::ONE;
+                        let num_read = ace.id_0.dup() + LB::Expr::ONE - num_eval.clone();
+                        AceInitMsg {
+                            clk: ace.clk.dup(),
+                            ctx: ace.ctx.dup(),
+                            ptr: ace.ptr.dup(),
+                            num_read,
+                            num_eval,
+                        }
+                    });
 
                     // Kernel ROM: two fractions per active row.
                     // INIT remove (multiplicity 1) is balanced by the boundary correction.
@@ -215,19 +190,9 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
                             let krom_mult: LB::Expr = krom.multiplicity.dup();
                             let digest: [LB::Expr; 4] = krom.root.clone();
 
-                            b.remove(
-                                "kernel_rom_init",
-                                KernelRomMsg::init(digest.clone()),
-                                Deg { v: 5, u: 6 },
-                            );
-                            b.insert(
-                                "kernel_rom_call",
-                                krom_mult,
-                                KernelRomMsg::call(digest),
-                                Deg { v: 6, u: 6 },
-                            );
-                        },
-                        Deg { v: 7, u: 7 }, // (V, U) = (2 + 5, 2 + 5); kernel_rom flag deg 5
+                            b.remove("kernel_rom_init", KernelRomMsg::init(digest.clone()));
+                            b.insert("kernel_rom_call", krom_mult, KernelRomMsg::call(digest));
+                        }, // (V, U) = (2 + 5, 2 + 5); kernel_rom flag deg 5
                     );
                 },
                 COLUMN_DEG,
