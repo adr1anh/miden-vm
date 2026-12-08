@@ -7,6 +7,7 @@ use alloc::{borrow::Cow, vec::Vec};
 
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
+    air,
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
 };
@@ -63,6 +64,18 @@ impl BaseAir<Felt> for ChunkNodeSpongeAir {
     }
 }
 
+impl crate::equations::Equations for ChunkNodeSpongeAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        chunk_node::eval_main(frame, builder);
+        sponge::eval_main_with_shared_capacity(frame, builder, SPONGE_COL_OFFSET);
+    }
+}
+
 impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
@@ -83,9 +96,7 @@ impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        chunk_node::eval_main(builder);
-        sponge::eval_main_with_shared_capacity(builder, SPONGE_COL_OFFSET);
-
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
