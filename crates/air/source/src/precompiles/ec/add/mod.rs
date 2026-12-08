@@ -100,6 +100,7 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
+    air,
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
@@ -107,6 +108,7 @@ use miden_stark::{
     },
 };
 use miden_utils_sync::LazyLock;
+use p3_field::Dup;
 
 use crate::precompiles::{
     ec::{EcGroupMsg, EcPointMsg},
@@ -288,6 +290,110 @@ impl BaseAir<Felt> for EcGroupAddAir {
     }
 }
 
+impl crate::equations::Equations for EcGroupAddAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        let local: &[AB::Expr; NUM_MAIN_COLS] = frame.main.current[..NUM_MAIN_COLS]
+            .try_into()
+            .expect("EC addition current main row");
+        let next: &[AB::Expr; NUM_MAIN_COLS] =
+            frame.main.next[..NUM_MAIN_COLS].try_into().expect("EC addition next main row");
+        let sel: [AB::Expr; NUM_PERIODIC] = array::from_fn(|i| frame.periodic[i].dup());
+
+        let pai_p: AB::Expr = local[COL_PAI_P].dup();
+        let pai_q: AB::Expr = local[COL_PAI_Q].dup();
+        let cancel: AB::Expr = local[COL_CANCEL].dup();
+        let dbl: AB::Expr = local[COL_DBL].dup();
+        let generic: AB::Expr = local[COL_GEN].dup();
+        let act: AB::Expr = local[COL_ACT].dup();
+        let mints: AB::Expr = local[COL_MINTS].dup();
+
+        // Case flags + act + mints are boolean; exactly one case per active
+        // block — except `∞ + ∞`, where *both* pass flags must be set (each
+        // rides its operand's consumed tuple as the `is_pai` field, and an
+        // infinite operand matches no `is_pai = 0` provide). The ties below
+        // then force `p = q = r`: the group's canonical PAI row.
+        for flag in [&pai_p, &pai_q, &cancel, &dbl, &generic, &act, &mints] {
+            builder.assert_zero((*flag).dup() * (AB::Expr::ONE - (*flag).dup()));
+        }
+        builder.assert_zero(
+            pai_p.clone() + pai_q.clone() + cancel + dbl + generic
+                - act.clone()
+                - pai_p.clone() * pai_q.clone(),
+        );
+
+        // Operand-coordinate ties for the `x₁ = x₂` cases. The coordinate
+        // ptr columns are pinned to the operands' stored coordinates by the
+        // res-row `EcPoint` consumes, and the store interns by value. These
+        // pointer equalities therefore establish the required value equalities at degree two:
+        //  - `x_eq` (double ∨ cancel): `x₁ = x₂`, what makes the tail's `t = x₁ + x₂` the doubling
+        //    `2x₁` and grounds the chord/tangent.
+        //  - `dbl`: `y₁ = y₂`. The tangent lookups below rule out zero y on the authenticated
+        //    smooth curve, so this case cannot substitute the cancellation branch.
+        let px_eq: AB::Expr = local[COL_PX].dup();
+        let qx_eq: AB::Expr = local[COL_QX].dup();
+        let py_eq: AB::Expr = local[COL_PY].dup();
+        let qy_eq: AB::Expr = local[COL_QY].dup();
+        let cancel_eq: AB::Expr = local[COL_CANCEL].dup();
+        let dbl_eq: AB::Expr = local[COL_DBL].dup();
+        builder.assert_zero((cancel_eq + dbl_eq.clone()) * (px_eq - qx_eq));
+        builder.assert_zero(dbl_eq * (py_eq - qy_eq));
+
+        // Pass-through result ties, at the res row where r is local and
+        // p / q sit in the term row's cells (next).
+        let r_cell: AB::Expr = local[CELL_R].dup();
+        let p_cell: AB::Expr = next[TERM_CELL_P].dup();
+        let q_cell: AB::Expr = next[TERM_CELL_Q].dup();
+        builder.assert_zero(sel[PCOL_RES].clone() * pai_p * (r_cell.clone() - q_cell));
+        builder.assert_zero(sel[PCOL_RES].clone() * pai_q * (r_cell - p_cell));
+
+        // Closure-cert scaffolding (Phase 1). A mint op (its result freshly
+        // allocated → strictly-maximal ptr) is pinned two ways:
+        //  - case guard: mint ⟹ generic ∨ double (the only fresh-result cases). Forbids `mints` on
+        //    cancel (result is the ∞ row — a high-ptr ∞ could otherwise satisfy the ordering) and
+        //    on pass-throughs (result is an operand).
+        //  - strict ordering: r_ptr > p_ptr ∧ r_ptr > q_ptr, via the witnessed limb diffs `r − p −
+        //    1 = lo + 2¹⁶·hi` (limbs Range16-checked in the LookupAir). Read on the res row, where
+        //    r is local and p / q are the term cells (next).
+        let dbl_g: AB::Expr = local[COL_DBL].dup();
+        let gen_g: AB::Expr = local[COL_GEN].dup();
+        builder.assert_zero(mints.clone() * (AB::Expr::ONE - dbl_g - gen_g));
+        let r_res: AB::Expr = local[CELL_R].dup();
+        let p_res: AB::Expr = next[TERM_CELL_P].dup();
+        let q_res: AB::Expr = next[TERM_CELL_Q].dup();
+        let two_16 = AB::Expr::from(Felt::from(1u32 << 16));
+        let rp_lo: AB::Expr = local[COL_RP_LO].dup();
+        let rp_hi: AB::Expr = local[COL_RP_HI].dup();
+        let rq_lo: AB::Expr = next[COL_RQ_LO].dup();
+        let rq_hi: AB::Expr = next[COL_RQ_HI].dup();
+        let at_res: AB::Expr = sel[PCOL_RES].clone();
+        builder.assert_zero(at_res.clone() * (AB::Expr::ONE - act) * next[TERM_CELL_MULT].dup());
+        builder.assert_zero(
+            at_res.clone()
+                * mints.clone()
+                * (r_res.clone() - p_res - AB::Expr::ONE - rp_lo - two_16.clone() * rp_hi),
+        );
+        builder
+            .assert_zero(at_res * mints * (r_res - q_res - AB::Expr::ONE - rq_lo - two_16 * rq_hi));
+
+        // Cycle-constancy for metadata, excluding the row-hosted ordering limbs (the term row is
+        // the block's last, so the not_term gate drops exactly at the
+        // boundary).
+        let not_term: AB::Expr = AB::Expr::ONE - sel[PCOL_TERM].clone();
+        for col in (COL_PX..COL_RP_LO).chain(COL_BETA_PTR..NUM_MAIN_COLS) {
+            let here: AB::Expr = local[col].dup();
+            let there: AB::Expr = next[col].dup();
+            builder.assert_zero(not_term.clone() * (there - here));
+        }
+
+        // Phase 2: LogUp.
+    }
+}
+
 impl LiftedAir<Felt, QuadFelt> for EcGroupAddAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
@@ -308,101 +414,7 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupAddAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-
-        let sel: [AB::Expr; NUM_PERIODIC] = {
-            let p = builder.periodic_values();
-            array::from_fn(|i| p[i].into())
-        };
-
-        let pai_p: AB::Expr = local[COL_PAI_P].into();
-        let pai_q: AB::Expr = local[COL_PAI_Q].into();
-        let cancel: AB::Expr = local[COL_CANCEL].into();
-        let dbl: AB::Expr = local[COL_DBL].into();
-        let generic: AB::Expr = local[COL_GEN].into();
-        let act: AB::Expr = local[COL_ACT].into();
-        let mints: AB::Expr = local[COL_MINTS].into();
-
-        // Case flags + act + mints are boolean; exactly one case per active
-        // block — except `∞ + ∞`, where *both* pass flags must be set (each
-        // rides its operand's consumed tuple as the `is_pai` field, and an
-        // infinite operand matches no `is_pai = 0` provide). The ties below
-        // then force `p = q = r`: the group's canonical PAI row.
-        for flag in [&pai_p, &pai_q, &cancel, &dbl, &generic, &act, &mints] {
-            builder.assert_zero(flag.clone() * (AB::Expr::ONE - flag.clone()));
-        }
-        builder.assert_zero(
-            pai_p.clone() + pai_q.clone() + cancel + dbl + generic
-                - act.clone()
-                - pai_p.clone() * pai_q.clone(),
-        );
-
-        // Operand-coordinate ties for the `x₁ = x₂` cases. The coordinate
-        // ptr columns are pinned to the operands' stored coordinates by the
-        // res-row `EcPoint` consumes, and the store interns by value. These
-        // pointer equalities therefore establish the required value equalities at degree two:
-        //  - `x_eq` (double ∨ cancel): `x₁ = x₂`, what makes the tail's `t = x₁ + x₂` the doubling
-        //    `2x₁` and grounds the chord/tangent.
-        //  - `dbl`: `y₁ = y₂`. The tangent lookups below rule out zero y on the authenticated
-        //    smooth curve, so this case cannot substitute the cancellation branch.
-        let px_eq: AB::Expr = local[COL_PX].into();
-        let qx_eq: AB::Expr = local[COL_QX].into();
-        let py_eq: AB::Expr = local[COL_PY].into();
-        let qy_eq: AB::Expr = local[COL_QY].into();
-        let cancel_eq: AB::Expr = local[COL_CANCEL].into();
-        let dbl_eq: AB::Expr = local[COL_DBL].into();
-        builder.assert_zero((cancel_eq + dbl_eq.clone()) * (px_eq - qx_eq));
-        builder.assert_zero(dbl_eq * (py_eq - qy_eq));
-
-        // Pass-through result ties, at the res row where r is local and
-        // p / q sit in the term row's cells (next).
-        let r_cell: AB::Expr = local[CELL_R].into();
-        let p_cell: AB::Expr = next[TERM_CELL_P].into();
-        let q_cell: AB::Expr = next[TERM_CELL_Q].into();
-        builder.assert_zero(sel[PCOL_RES].clone() * pai_p * (r_cell.clone() - q_cell));
-        builder.assert_zero(sel[PCOL_RES].clone() * pai_q * (r_cell - p_cell));
-
-        // Closure-cert scaffolding (Phase 1). A mint op (its result freshly
-        // allocated → strictly-maximal ptr) is pinned two ways:
-        //  - case guard: mint ⟹ generic ∨ double (the only fresh-result cases). Forbids `mints` on
-        //    cancel (result is the ∞ row — a high-ptr ∞ could otherwise satisfy the ordering) and
-        //    on pass-throughs (result is an operand).
-        //  - strict ordering: r_ptr > p_ptr ∧ r_ptr > q_ptr, via the witnessed limb diffs `r − p −
-        //    1 = lo + 2¹⁶·hi` (limbs Range16-checked in the LookupAir). Read on the res row, where
-        //    r is local and p / q are the term cells (next).
-        let dbl_g: AB::Expr = local[COL_DBL].into();
-        let gen_g: AB::Expr = local[COL_GEN].into();
-        builder.assert_zero(mints.clone() * (AB::Expr::ONE - dbl_g - gen_g));
-        let r_res: AB::Expr = local[CELL_R].into();
-        let p_res: AB::Expr = next[TERM_CELL_P].into();
-        let q_res: AB::Expr = next[TERM_CELL_Q].into();
-        let two_16 = AB::Expr::from(Felt::from(1u32 << 16));
-        let rp_lo: AB::Expr = local[COL_RP_LO].into();
-        let rp_hi: AB::Expr = local[COL_RP_HI].into();
-        let rq_lo: AB::Expr = next[COL_RQ_LO].into();
-        let rq_hi: AB::Expr = next[COL_RQ_HI].into();
-        let at_res: AB::Expr = sel[PCOL_RES].clone();
-        builder.assert_zero(at_res.clone() * (AB::Expr::ONE - act) * next[TERM_CELL_MULT].into());
-        builder.assert_zero(
-            at_res.clone()
-                * mints.clone()
-                * (r_res.clone() - p_res - AB::Expr::ONE - rp_lo - two_16.clone() * rp_hi),
-        );
-        builder
-            .assert_zero(at_res * mints * (r_res - q_res - AB::Expr::ONE - rq_lo - two_16 * rq_hi));
-
-        // Cycle-constancy for metadata, excluding the row-hosted ordering limbs (the term row is
-        // the block's last, so the not_term gate drops exactly at the
-        // boundary).
-        let not_term: AB::Expr = AB::Expr::ONE - sel[PCOL_TERM].clone();
-        for col in (COL_PX..COL_RP_LO).chain(COL_BETA_PTR..NUM_MAIN_COLS) {
-            let here: AB::Expr = local[col].into();
-            let there: AB::Expr = next[col].into();
-            builder.assert_zero(not_term.clone() * (there - here));
-        }
-
-        // Phase 2: LogUp.
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();

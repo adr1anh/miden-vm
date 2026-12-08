@@ -21,19 +21,23 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air,
+    air::{
+        AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
+        ProverAir,
+    },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup,
     },
 };
-use p3_field::Algebra;
+use p3_field::{Algebra, Dup};
 
 use crate::precompiles::{
     ec::EcGroupMsg,
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, next_main},
+    utils::current_main,
 };
 
 // COLUMN LAYOUT
@@ -77,6 +81,17 @@ impl BaseAir<Felt> for EcGroupsAir {
     }
 }
 
+impl crate::equations::Equations for EcGroupsAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        eval_main(frame, builder, 0);
+    }
+}
+
 impl LiftedAir<Felt, QuadFelt> for EcGroupsAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
@@ -93,9 +108,7 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupsAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        eval_main(builder, 0);
-
-        // Phase 2: LogUp.
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
@@ -109,22 +122,30 @@ impl ProverAir<Felt, QuadFelt> for EcGroupsAir {
 }
 
 /// Evaluate this component's base constraints in a main-trace column band.
-pub(crate) fn eval_main<AB>(builder: &mut AB, main_col_offset: usize)
+pub(crate) fn eval_main<AB>(frame: &air::Frame<'_, AB>, builder: &mut AB, main_col_offset: usize)
 where
-    AB: LiftedAirBuilder<F = Felt>,
+    AB: air::AssertionSink<F = Felt>,
 {
-    let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), main_col_offset);
-    let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), main_col_offset);
+    let local: &[AB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("EC store current main row band");
+    let next: &[AB::Expr; NUM_MAIN_COLS] = frame.main.next
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("EC store next main row band");
 
-    let ptr: AB::Expr = local[COL_PTR].into();
-    let ptr_next: AB::Expr = next[COL_PTR].into();
+    let ptr: AB::Expr = local[COL_PTR].dup();
+    let ptr_next: AB::Expr = next[COL_PTR].dup();
 
     // The ungated chain: ptr = row + 1 for every prover, pads
     // included (they are just mult = 0 rows), so ptr → tuple is
     // injective by construction. The wrap edge is dropped, keeping
     // the cyclic last → first transition free.
-    builder.when_transition().assert_zero(ptr_next - ptr.clone() - AB::Expr::ONE);
-    builder.when_first_row().assert_zero(ptr - AB::Expr::ONE);
+    builder
+        .when(frame.transition())
+        .assert_zero(ptr_next - ptr.clone() - AB::Expr::ONE);
+    builder.when(frame.first_row()).assert_zero(ptr - AB::Expr::ONE);
 }
 
 // LOOKUP AIR
