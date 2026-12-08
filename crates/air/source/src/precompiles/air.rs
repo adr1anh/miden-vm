@@ -3,16 +3,10 @@
 //! [`ChipletAir`] wraps the twelve heterogeneous AIRs into one enum. Each AIR commits a
 //! normalized residue; [`super::statement`] supplies the trace-length-weighted external closure.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::borrow::Cow;
 
-use miden_core::{
-    Felt,
-    field::{ExtensionField, QuadFelt},
-    utils::RowMajorMatrix,
-};
-use miden_stark::air::{
-    AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-};
+use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
+use miden_stark::air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs};
 
 use crate::precompiles::{
     ec::{add::EcGroupAddAir, msm::EcMsmAir, point_store_groups::EcPointStoreGroupsAir},
@@ -65,12 +59,17 @@ macro_rules! delegate {
     };
 }
 
-fn eval_lifted<A, AB>(air: &A, builder: &mut AB)
-where
-    A: AirKernel<Felt, QuadFelt, Prepared<AB::ExprEF> = ()>,
-    AB: LiftedAirBuilder<F = Felt>,
-{
-    <A as AirKernel<Felt, QuadFelt>>::eval::<AB>(air, builder, &());
+/// All chiplets share the LogUp challenges and export one normalized sum.
+pub(crate) fn chiplet_spec(main_width: usize, aux_width: usize) -> AirSpec<'static, Felt> {
+    AirSpec {
+        main_width,
+        aux_width,
+        num_public_values: 0,
+        num_challenges: super::logup::NUM_RANDOMNESS,
+        num_exports: super::logup::NUM_LOGUP_VALUES,
+        preprocessed: None,
+        periodic_columns: Cow::Borrowed(&[]),
+    }
 }
 
 impl ChipletAir {
@@ -100,68 +99,26 @@ impl ChipletAir {
     }
 }
 
-impl BaseAir<Felt> for ChipletAir {
-    fn width(&self) -> usize {
-        delegate!(self, width)
-    }
-    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        delegate!(self, preprocessed_trace)
-    }
-    fn preprocessed_width(&self) -> usize {
-        delegate!(self, preprocessed_width)
-    }
-    fn num_public_values(&self) -> usize {
-        delegate!(self, num_public_values)
-    }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        delegate!(self, periodic_columns)
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for ChipletAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        delegate!(self, log_preprocessed_height)
+impl Air<Felt> for ChipletAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        delegate!(self, spec)
     }
 
-    fn max_periodic_length(&self) -> usize {
-        delegate!(self, max_periodic_length)
-    }
-
-    fn num_randomness(&self) -> usize {
-        delegate!(self, num_randomness)
-    }
-    fn aux_width(&self) -> usize {
-        delegate!(self, aux_width)
-    }
-    fn num_aux_values(&self) -> usize {
-        delegate!(self, num_aux_values)
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for ChipletAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        match self {
-            ChipletAir::ChunkNodeSponge => eval_lifted(&ChunkNodeSpongeAir, builder),
-            ChipletAir::EidosCompression => eval_lifted(&EidosCompressionAir, builder),
-            ChipletAir::KeccakRound => eval_lifted(&KeccakRoundAir, builder),
-            ChipletAir::BytePairLut => eval_lifted(&BytePairLutAir, builder),
-            ChipletAir::TranscriptEval => eval_lifted(&TranscriptEvalAir, builder),
-            ChipletAir::UintStoreMul => eval_lifted(&UintStoreMulAir, builder),
-            ChipletAir::UintAdd => eval_lifted(&UintAddAir, builder),
-            ChipletAir::EcPointStoreGroups => eval_lifted(&EcPointStoreGroupsAir, builder),
-            ChipletAir::EcGroupAdd => eval_lifted(&EcGroupAddAir, builder),
-            ChipletAir::EcMsm => eval_lifted(&EcMsmAir, builder),
-            ChipletAir::Sha512 => eval_lifted(&Sha512Air, builder),
-            ChipletAir::Sha256 => eval_lifted(&Sha256Air, builder),
-        }
+    fn eval<S: miden_stark::air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &miden_stark::air::Frame<'_, S>,
+        inputs: miden_stark::air::Inputs<'_, S>,
+        sink: &mut S,
+    ) {
+        delegate!(self, eval, frame, inputs, sink);
     }
 }
 
 impl AirWitness<Felt> for ChipletAir {
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
+        delegate!(self, preprocessed_trace)
+    }
+
     fn build_aux_trace<EF: ExtensionField<Felt>>(
         &self,
         inputs: AuxTraceInputs<'_, Felt, EF>,
@@ -192,11 +149,10 @@ mod tests {
             (5, 5, 2),
         ];
         for (air, (base, ext, log_quotient)) in ChipletAir::all().into_iter().zip(expected) {
-            let derived = ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air);
+            let derived = ConstraintDegrees::from_air::<Felt, _>(&air);
             assert_eq!(derived, ConstraintDegrees { base, ext }, "{air:?}");
-            assert_eq!(air.constraint_degree(), derived, "{air:?}: declared degree");
             assert_eq!(
-                miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air),
+                miden_stark::log_quotient_degree::<Felt, _>(&air),
                 log_quotient,
                 "{air:?}: quotient factor"
             );

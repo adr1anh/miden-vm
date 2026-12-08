@@ -6,11 +6,13 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::chiplet_spec;
 pub mod compression;
 pub mod digest;
 pub mod messages;
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::borrow::Cow;
 use core::{array, borrow::Borrow};
 
 use compression::{
@@ -26,21 +28,18 @@ pub use digest::EidosDigest;
 pub use messages::{EidosBlockMsg, EidosInitMsg, EidosOutMsg};
 use miden_core::{
     Felt,
-    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing},
 };
 use miden_stark::{
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
     lookup::{
         Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupGroup, LookupMessage,
-        build_logup_aux_trace, eval_lookup_builder,
+        build_logup_aux_trace,
     },
 };
 
 use crate::{
-    precompiles::{
-        logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
-        relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    },
+    precompiles::relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     shared::eidos::{
         EidosCompressionSelectors, footer_cv_word, footer_message_word, get_periodic_column_values,
     },
@@ -97,18 +96,15 @@ const COLUMN_SHAPE: [usize; NUM_LOOKUP_COLS] = column_shape();
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EidosCompressionAir;
 
-impl BaseAir<Felt> for EidosCompressionAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for EidosCompressionAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Owned(get_periodic_column_values()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Owned(get_periodic_column_values())
-    }
-}
-
-impl crate::equations::Equations for EidosCompressionAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
         inputs: air::Inputs<'_, AB>,
@@ -127,31 +123,7 @@ impl crate::equations::Equations for EidosCompressionAir {
             builder,
             AUX_REGISTER_COL,
         );
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EidosCompressionAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 
@@ -204,49 +176,22 @@ where
 #[doc(hidden)]
 pub struct EidosCompressionInterfaceAir;
 
-impl BaseAir<Felt> for EidosCompressionInterfaceAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for EidosCompressionInterfaceAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Owned(get_periodic_column_values()),
+            ..chiplet_spec(NUM_MAIN_COLS, PVM_AUX_COLS)
+        }
     }
 
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Owned(get_periodic_column_values())
-    }
-}
-
-impl crate::equations::Equations for EidosCompressionInterfaceAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         enforce_interface_constraints(frame, builder);
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        PVM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EidosCompressionInterfaceAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 
@@ -492,19 +437,14 @@ const _: () = assert!(EIDOS_COMPRESSION_CYCLE_LEN == 32);
 
 #[cfg(test)]
 mod tests {
-    use alloc::{vec, vec::Vec};
-
     use miden_core::{
         Felt,
         field::{PrimeCharacteristicRing, QuadFelt},
         utils::RowMajorMatrix,
     };
     use miden_stark::{
-        air::{
-            AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ExtensionBuilder,
-            PermutationAirBuilder, RowWindow,
-        },
-        lookup::{Challenges, LookupMessage, eval_lookup_builder},
+        air::{Air, AirWitness, AuxTrace, AuxTraceInputs},
+        lookup::{Challenges, LookupMessage, eval_lookup},
     };
 
     use super::{
@@ -514,115 +454,11 @@ mod tests {
             layout::BLOCK_PERIOD, testing::generate_felt_trace_block_with_cycle_id,
             trace::set_cycle_metadata,
         },
-        get_periodic_column_values,
     };
-    use crate::precompiles::relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS};
-
-    struct InterfaceConstraintEvalBuilder {
-        main: RowMajorMatrix<Felt>,
-        aux: RowMajorMatrix<QuadFelt>,
-        randomness: Vec<QuadFelt>,
-        permutation_values: Vec<QuadFelt>,
-        periodic_values: Vec<Felt>,
-        base_evaluations: Vec<Felt>,
-        extension_evaluations: Vec<QuadFelt>,
-        preprocessed_window: RowWindow<'static, Felt>,
-        is_first_row: Felt,
-        is_last_row: Felt,
-    }
-
-    impl AirBuilder for InterfaceConstraintEvalBuilder {
-        type F = Felt;
-        type Expr = Felt;
-        type Var = Felt;
-        type PreprocessedWindow = RowWindow<'static, Felt>;
-        type MainWindow = RowMajorMatrix<Felt>;
-        type PublicVar = Felt;
-        type PeriodicVar = Felt;
-
-        fn main(&self) -> Self::MainWindow {
-            self.main.clone()
-        }
-
-        fn preprocessed(&self) -> &Self::PreprocessedWindow {
-            &self.preprocessed_window
-        }
-
-        fn is_first_row(&self) -> Self::Expr {
-            self.is_first_row
-        }
-
-        fn is_last_row(&self) -> Self::Expr {
-            self.is_last_row
-        }
-
-        fn is_transition(&self) -> Self::Expr {
-            Felt::ONE - self.is_last_row
-        }
-
-        fn is_transition_window(&self, size: usize) -> Self::Expr {
-            assert_eq!(size, 2, "PVM Eidos interface tests use two-row transition windows");
-            self.is_transition()
-        }
-
-        fn assert_zero<I: Into<Self::Expr>>(&mut self, value: I) {
-            self.base_evaluations.push(value.into());
-        }
-
-        fn public_values(&self) -> &[Self::PublicVar] {
-            &[]
-        }
-
-        fn periodic_values(&self) -> &[Self::PeriodicVar] {
-            &self.periodic_values
-        }
-    }
-
-    impl ExtensionBuilder for InterfaceConstraintEvalBuilder {
-        type EF = QuadFelt;
-        type ExprEF = QuadFelt;
-        type VarEF = QuadFelt;
-
-        fn assert_zero_ext<I: Into<Self::ExprEF>>(&mut self, value: I) {
-            self.extension_evaluations.push(value.into());
-        }
-    }
-
-    impl PermutationAirBuilder for InterfaceConstraintEvalBuilder {
-        type MP = RowMajorMatrix<QuadFelt>;
-        type RandomVar = QuadFelt;
-        type PermutationVar = QuadFelt;
-
-        fn permutation(&self) -> Self::MP {
-            self.aux.clone()
-        }
-
-        fn permutation_randomness(&self) -> &[Self::RandomVar] {
-            &self.randomness
-        }
-
-        fn permutation_values(&self) -> &[Self::PermutationVar] {
-            &self.permutation_values
-        }
-    }
-
-    fn builder(row: usize, width: usize) -> InterfaceConstraintEvalBuilder {
-        InterfaceConstraintEvalBuilder {
-            main: RowMajorMatrix::new(vec![Felt::ZERO; 2 * NUM_MAIN_COLS], NUM_MAIN_COLS),
-            aux: RowMajorMatrix::new(vec![QuadFelt::ZERO; 2 * width], width),
-            randomness: vec![QuadFelt::ZERO; 2],
-            permutation_values: vec![QuadFelt::ZERO],
-            periodic_values: get_periodic_column_values()
-                .iter()
-                .map(|column| column[row])
-                .collect(),
-            base_evaluations: Vec::new(),
-            extension_evaluations: Vec::new(),
-            preprocessed_window: RowWindow::from_two_rows(&[], &[]),
-            is_first_row: Felt::from_bool(row == 0),
-            is_last_row: Felt::from_bool(row == BLOCK_PERIOD - 1),
-        }
-    }
+    use crate::{
+        precompiles::relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
+        shared::eidos::test_utils::EidosRowEvaluator,
+    };
 
     #[test]
     fn standalone_interface_accepts_nonzero_multiplicities() {
@@ -650,16 +486,16 @@ mod tests {
 
         for row in 0..BLOCK_PERIOD {
             let next = (row + 1) % BLOCK_PERIOD;
-            let mut builder = builder(row, PVM_AUX_COLS);
-            builder.main.values = [rows[row], rows[next]].as_flattened().to_vec();
+            let mut builder =
+                EidosRowEvaluator::new(&rows[row], &rows[next], row, BLOCK_PERIOD, PVM_AUX_COLS);
             builder.aux.values[..PVM_AUX_COLS]
                 .copy_from_slice(&aux.values[row * PVM_AUX_COLS..(row + 1) * PVM_AUX_COLS]);
             builder.aux.values[PVM_AUX_COLS..]
                 .copy_from_slice(&aux.values[next * PVM_AUX_COLS..(next + 1) * PVM_AUX_COLS]);
-            builder.randomness = challenges.to_vec();
-            builder.permutation_values = sums.clone();
-            AirKernel::eval(&air, &mut builder, &());
-            assert!(builder.base_evaluations.iter().all(|v| *v == Felt::ZERO), "row {row}");
+            builder.challenges = challenges;
+            builder.exports = [sums[0]];
+            builder.eval_with(|frame, inputs, sink| Air::eval(&air, frame, inputs, sink));
+            assert!(builder.evaluations.iter().all(|v| *v == Felt::ZERO), "row {row}");
             assert!(
                 builder.extension_evaluations.iter().all(|v| *v == QuadFelt::ZERO),
                 "row {row}"
@@ -671,24 +507,21 @@ mod tests {
     fn inactive_interface_columns_are_pinned_even_with_zero_denominators() {
         // At alpha = beta = 0 all message denominators vanish. Both selected columns still have
         // denominator one outside their two active rows; only the block column needs a pin.
-        let mut builder = builder(1, PVM_AUX_COLS);
+        let row = [Felt::ZERO; NUM_MAIN_COLS];
+        let mut builder = EidosRowEvaluator::new(&row, &row, 1, BLOCK_PERIOD, PVM_AUX_COLS);
         builder.aux.values[..PVM_AUX_COLS].fill(QuadFelt::ONE);
         let air = EidosCompressionInterfaceAir;
-        eval_lookup_builder(&mut builder, &air);
+        builder.eval_with(|frame, inputs, sink| eval_lookup(&air, frame, inputs, sink));
         assert_eq!(
             builder.extension_evaluations,
             [QuadFelt::ZERO, QuadFelt::ZERO, QuadFelt::ONE, QuadFelt::ONE]
         );
 
-        builder.extension_evaluations.clear();
-        builder.aux = RowMajorMatrix::new(vec![QuadFelt::ZERO; 2 * NUM_AUX_COLS], NUM_AUX_COLS);
+        let mut builder = EidosRowEvaluator::new(&row, &row, 1, BLOCK_PERIOD, NUM_AUX_COLS);
         builder.aux.values[INTERFACE_AUX_BEGIN] = QuadFelt::ONE;
         builder.aux.values[INTERFACE_AUX_BEGIN + 2] = QuadFelt::ONE;
-        <EidosCompressionAir as AirKernel<Felt, QuadFelt>>::eval(
-            &EidosCompressionAir,
-            &mut builder,
-            &(),
-        );
+        builder
+            .eval_with(|frame, inputs, sink| Air::eval(&EidosCompressionAir, frame, inputs, sink));
         assert_eq!(builder.extension_evaluations[0], QuadFelt::ONE);
         assert_eq!(builder.extension_evaluations.last(), Some(&QuadFelt::ONE));
     }

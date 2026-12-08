@@ -7,10 +7,9 @@ use miden_core::{Felt, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame, eval_lookup_builder},
+    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame},
 };
 
-use super::{MidenAir, MidenAirBuilder};
 use crate::vm::{
     constraints::eidos_compression::{
         EidosCompressionCols, NUM_COLS as NUM_EIDOS_COMPRESSION_COLS,
@@ -33,9 +32,9 @@ use crate::vm::{
 #[derive(Copy, Clone, Debug, Default)]
 pub struct EidosCompressionAir;
 
-impl crate::equations::Equations for EidosCompressionAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
-        &self,
+impl EidosCompressionAir {
+    pub(super) fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        self,
         frame: &air::Frame<'_, AB>,
         inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
@@ -54,9 +53,7 @@ impl crate::equations::Equations for EidosCompressionAir {
             AUX_REGISTER_COL,
         );
     }
-}
 
-impl EidosCompressionAir {
     pub(super) fn width(self) -> usize {
         NUM_EIDOS_COMPRESSION_COLS
     }
@@ -82,11 +79,6 @@ impl EidosCompressionAir {
             .into());
         }
         Ok(EF::ZERO)
-    }
-
-    pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        crate::equations::evaluate(&self, builder);
-        eval_lookup_builder(builder, &MidenAir::EidosCompression);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

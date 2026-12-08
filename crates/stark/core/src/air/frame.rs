@@ -107,3 +107,21 @@ pub type Frame<'a, B> = AirFrame<'a, <B as AssertionSink>::Expr, <B as Assertion
 /// Uniform inputs using an assertion sink's expression types.
 pub type Inputs<'a, B> =
     UniformInputs<'a, <B as AssertionSink>::Expr, <B as AssertionSink>::ExtExpr>;
+
+impl<'a, E> Rows<'a, E> {
+    pub(crate) fn from_view(view: &p3_matrix::dense::RowMajorMatrixView<'a, E>) -> Self {
+        assert_eq!(view.values.len(), 2 * view.width);
+        let (current, next) = view.values.split_at(view.width);
+        Self { current, next }
+    }
+}
+
+impl<E> From<crate::selectors::Selectors<E>> for Selectors<E> {
+    fn from(s: crate::selectors::Selectors<E>) -> Self {
+        Self {
+            first: s.is_first_row,
+            last: s.is_last_row,
+            transition: s.is_transition,
+        }
+    }
+}

@@ -6,18 +6,18 @@
 
 use miden_core::{
     Felt,
-    field::{ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{ExtensionField, PrimeCharacteristicRing},
 };
 use miden_stark::{
     air,
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
+    lookup::{LookupAir, LookupBuilder, LookupFrame},
 };
 use p3_field::Dup;
 
 use crate::precompiles::{
+    air::chiplet_spec,
     ec::{self, groups},
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -31,46 +31,20 @@ const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [1, 2, 2, 2];
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EcPointStoreGroupsAir;
 
-impl BaseAir<Felt> for EcPointStoreGroupsAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for EcPointStoreGroupsAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
     }
-}
 
-impl crate::equations::Equations for EcPointStoreGroupsAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         ec::eval_point_store_main(frame, builder, 0);
         groups::eval_main(frame, builder, GROUPS_COL_OFFSET);
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EcPointStoreGroupsAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 

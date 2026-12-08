@@ -1,6 +1,6 @@
 //! Miden VM-specific LogUp lookup argument: bus identifiers and bus message types.
 //!
-//! [`crate::vm::MidenAir`] is the single `LiftedAir`/`LookupAir` type for the multi-AIR
+//! [`crate::vm::MidenAir`] is the single `Air`/`LookupAir` type for the multi-AIR
 //! statement; it dispatches per-trace work to Core, Chiplets, Eidos compression, and
 //! byte-pair lookup AIRs.
 //! [`crate::vm::statement`] supplies the authored cross-AIR reduction and statement binding.

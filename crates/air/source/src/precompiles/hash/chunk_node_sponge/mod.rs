@@ -5,23 +5,20 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 
-use miden_core::{
-    Felt,
-    field::{ExtensionField, QuadFelt},
-};
+use miden_core::{Felt, field::ExtensionField};
 use miden_stark::{
     air,
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
+    lookup::{LookupAir, LookupBuilder, LookupFrame},
 };
 use miden_utils_sync::LazyLock;
 
 use crate::precompiles::{
+    air::chiplet_spec,
     hash::{
         chunk_node,
         keccak::sponge::{self, sponge_program},
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -56,54 +53,23 @@ static PERIODIC_COLUMNS: LazyLock<Vec<Vec<Felt>>> = LazyLock::new(|| {
     columns
 });
 
-impl BaseAir<Felt> for ChunkNodeSpongeAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for ChunkNodeSpongeAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
-    }
-}
-
-impl crate::equations::Equations for ChunkNodeSpongeAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         chunk_node::eval_main(frame, builder);
         sponge::eval_main_with_shared_capacity(frame, builder, SPONGE_COL_OFFSET);
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
-    fn max_periodic_length(&self) -> usize {
-        sponge::SPONGE_PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for ChunkNodeSpongeAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 
