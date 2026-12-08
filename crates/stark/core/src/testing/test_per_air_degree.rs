@@ -8,13 +8,13 @@ extern crate alloc;
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 
-use p3_field::{Algebra, ExtensionField, PrimeCharacteristicRing};
+use p3_field::{ExtensionField, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-        MultiAir, ProverStatement, Statement, WindowAccess,
+        AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+        LiftedAirBuilder, MultiAir, ProverStatement, Statement, WindowAccess,
     },
     domain::log_quotient_degree,
     testing::configs::goldilocks_poseidon2::{Felt, QuadFelt, prove_and_verify_statement},
@@ -36,8 +36,6 @@ impl BaseAir<Felt> for PowerAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for PowerAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -49,6 +47,12 @@ impl LiftedAir<Felt, QuadFelt> for PowerAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for PowerAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -107,8 +111,6 @@ impl BaseAir<Felt> for PeriodicPowerAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for PeriodicPowerAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -120,6 +122,12 @@ impl LiftedAir<Felt, QuadFelt> for PeriodicPowerAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for PeriodicPowerAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -177,7 +185,7 @@ impl<A> TwoTraceMultiAir<A> {
 
 impl<A> MultiAir<Felt, QuadFelt> for TwoTraceMultiAir<A>
 where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: AirKernel<Felt, QuadFelt>,
 {
     type Air = A;
 

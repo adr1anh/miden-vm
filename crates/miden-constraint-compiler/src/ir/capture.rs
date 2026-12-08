@@ -15,9 +15,9 @@ use std::{collections::HashMap, sync::Arc};
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::BasedVectorSpace;
 use miden_stark::air::{
-    BaseAir, LiftedAir,
+    AirKernel,
     symbolic::{
-        AirLayout, BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpression,
+        BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpression,
         SymbolicExpressionExt, eval_air,
     },
 };
@@ -54,7 +54,7 @@ pub struct CapturedConstraints {
 /// See [`capture_into`] for semantics and panics.
 pub fn capture<A>(air: &A) -> (Graph, CapturedConstraints)
 where
-    A: LiftedAir<Felt, EF>,
+    A: AirKernel<Felt, EF>,
 {
     let mut builder = GraphBuilder::new();
     let captured = capture_into(air, &mut builder);
@@ -73,7 +73,7 @@ where
 /// Panics if the AIR uses main, preprocessed, or aux row offsets greater than 1.
 pub fn capture_into<A>(air: &A, builder: &mut GraphBuilder) -> CapturedConstraints
 where
-    A: LiftedAir<Felt, EF>,
+    A: AirKernel<Felt, EF>,
 {
     capture_into_with(air, builder, |symbolic| eval_air(air, symbolic))
 }
@@ -89,18 +89,9 @@ pub fn capture_into_with<A>(
     eval: impl FnOnce(&mut SymbolicAirBuilder<Felt, EF>),
 ) -> CapturedConstraints
 where
-    A: LiftedAir<Felt, EF>,
+    A: AirKernel<Felt, EF>,
 {
-    let air_layout = AirLayout {
-        preprocessed_width: BaseAir::<Felt>::preprocessed_width(air),
-        main_width: BaseAir::<Felt>::width(air),
-        num_public_values: BaseAir::<Felt>::num_public_values(air),
-        permutation_width: LiftedAir::<Felt, EF>::aux_width(air),
-        num_permutation_challenges: LiftedAir::<Felt, EF>::num_randomness(air),
-        num_permutation_values: LiftedAir::<Felt, EF>::num_aux_values(air),
-        num_periodic_columns: BaseAir::<Felt>::periodic_columns(air).len(),
-    };
-    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(air_layout);
+    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(air.air_layout());
     eval(&mut symbolic);
     let base_constraints = symbolic.base_constraints();
     let ext_constraints = symbolic.extension_constraints();
