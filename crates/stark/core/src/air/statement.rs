@@ -173,6 +173,8 @@ where
     /// impl AirKernel<Felt, Felt> for ExampleAir {
     ///     type Prepared<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
     ///
+    ///     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+    ///
     ///     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, _builder: &mut AB, _data: &()) {}
     /// }
     ///

@@ -368,6 +368,8 @@ mod tests {
     impl AirKernel<Felt, QuadFelt> for TestAir {
         type Prepared<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
 
+        fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
         fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
             let value: AB::Expr = builder.main().current_slice()[0].into();
             builder.assert_zero(value.exp_u64(self.constraint_degree));

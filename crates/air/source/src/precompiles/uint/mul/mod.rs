@@ -562,6 +562,8 @@ impl LiftedAir<Felt, QuadFelt> for UintMulAir {
 impl AirKernel<Felt, QuadFelt> for UintMulAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
         ConstraintLookupBuilder::eval(builder, self);

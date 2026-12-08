@@ -87,6 +87,8 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
 impl AirKernel<Felt, QuadFelt> for TinyAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let public_sum = builder

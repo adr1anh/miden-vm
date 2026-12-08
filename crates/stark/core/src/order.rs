@@ -383,6 +383,8 @@ mod tests {
     impl AirKernel<TF, TF> for OrderTestAir {
         type Prepared<B: p3_field::Algebra<TF>, E: p3_field::Algebra<B>> = ();
 
+        fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
         fn eval<AB: LiftedAirBuilder<F = TF>>(&self, _builder: &mut AB, _data: &()) {}
     }
 

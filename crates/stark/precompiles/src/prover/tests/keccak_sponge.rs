@@ -503,6 +503,8 @@ fn corruption_aux_cell_breaks_logup_recurrence() {
     impl AirKernel<Felt, QuadFelt> for AuxCorruptAir {
         type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+        fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
         fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
             <KeccakSpongeAir as AirKernel<Felt, QuadFelt>>::eval(&KeccakSpongeAir, builder, &());
         }

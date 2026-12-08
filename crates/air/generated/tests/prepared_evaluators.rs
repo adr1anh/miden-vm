@@ -39,6 +39,8 @@ impl LiftedAir<Felt, QuadFelt> for PreparationFixture {
 impl AirKernel<Felt, QuadFelt> for PreparationFixture {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main().current_slice()[0];
         if self.0 {

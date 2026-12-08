@@ -44,6 +44,8 @@ impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedKeccakAir {
 impl<F: PrimeField64, EF: Field> AirKernel<F, EF> for LiftedKeccakAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         Air::eval(&KeccakAir {}, builder);
     }

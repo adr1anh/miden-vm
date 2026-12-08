@@ -58,6 +58,8 @@ impl LiftedAir<Felt, QuadFelt> for ExternalAir {
 impl AirKernel<Felt, QuadFelt> for ExternalAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let start = builder.public_values()[0];
 

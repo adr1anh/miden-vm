@@ -74,6 +74,8 @@ impl<EF: Field> LiftedAir<Goldilocks, EF> for LiftedPoseidon2Air {
 impl<EF: Field> AirKernel<Goldilocks, EF> for LiftedPoseidon2Air {
     type Prepared<B: Algebra<Goldilocks>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Goldilocks>>(&self, builder: &mut AB, _data: &()) {
         Air::eval(&self.inner, builder);
     }

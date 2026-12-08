@@ -151,6 +151,8 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
 impl AirKernel<Felt, QuadFelt> for EidosCompressionAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
         ConstraintLookupBuilder::eval(builder, self);
@@ -257,6 +259,8 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
 
 impl AirKernel<Felt, QuadFelt> for EidosCompressionInterfaceAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

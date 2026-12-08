@@ -65,6 +65,8 @@ impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedBenchAir {
 impl<F: PrimeField64, EF: Field> AirKernel<F, EF> for LiftedBenchAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         match self {
             Self::Keccak(a) => AirKernel::<F, EF>::eval(a, builder, &()),

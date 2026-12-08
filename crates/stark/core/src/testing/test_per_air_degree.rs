@@ -52,6 +52,8 @@ impl LiftedAir<Felt, QuadFelt> for PowerAir {
 impl AirKernel<Felt, QuadFelt> for PowerAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let (local, next) = (main.current_slice().to_vec(), main.next_slice().to_vec());
@@ -121,6 +123,8 @@ impl LiftedAir<Felt, QuadFelt> for PeriodicPowerAir {
 
 impl AirKernel<Felt, QuadFelt> for PeriodicPowerAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();

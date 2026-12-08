@@ -90,6 +90,8 @@ impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
 impl AirKernel<Felt, QuadFelt> for RowCounterAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let local_main: AB::Expr = main.current_slice()[0].into();
@@ -144,6 +146,8 @@ impl LiftedAir<Felt, QuadFelt> for ConstantAir {
 
 impl AirKernel<Felt, QuadFelt> for ConstantAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -214,6 +218,8 @@ impl LiftedAir<Felt, QuadFelt> for MixedAir {
 
 impl AirKernel<Felt, QuadFelt> for MixedAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         match self {
@@ -663,7 +669,7 @@ impl CountedAir {
     }
 }
 
-#[derive(Default)]
+// Intentionally has no Default. Only the kernel can construct valid pass data.
 struct CountedEvalData<E> {
     value: E,
     evaluations: AtomicUsize,
@@ -750,6 +756,17 @@ impl ProverAir<Felt, QuadFelt> for CountedAir {
         aux.exports = vec![challenges[0].double() + QuadFelt::from_usize(main.height())];
         aux
     }
+}
+
+#[test]
+fn symbolic_capture_prepares_non_default_data_once() {
+    let air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    let counts = crate::air::ConstraintCounts::from_air::<Felt, QuadFelt, _>(&air);
+    // The wrapper checks the cached expression in addition to the two inner constraints.
+    assert_eq!(counts, crate::air::ConstraintCounts { base: 1, ext: 2 });
+    assert_eq!(air.preparations.load(Ordering::Relaxed), 1);
+    assert_eq!(air.prepared_evaluations.load(Ordering::Relaxed), 1);
+    assert_eq!(air.aux_calls.load(Ordering::Relaxed), 0);
 }
 
 #[test]

@@ -107,7 +107,7 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
 /// builder has matching dimensions before evaluation.
 pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
     /// Data shared by row evaluations with the same inputs. Use `()` when no preparation is needed.
-    type Prepared<B: Algebra<F>, E: Algebra<B>>: Default;
+    type Prepared<B: Algebra<F>, E: Algebra<B>>;
 
     /// Prepare data for a pass over this AIR's constraints.
     ///
@@ -116,13 +116,11 @@ pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
     /// [`num_aux_values`](LiftedAir::num_aux_values). Call once per evaluation batch, using the
     /// same expression types as its builders. The data can be reused while the AIR
     /// configuration and all input values remain unchanged. The parallel prover requires its
-    /// packed `Prepared` to be `Sync`.
+    /// packed `Prepared` to be `Sync`. Kernels without cached expressions return `()` explicitly.
     fn prepare<B: Algebra<F>, E: Algebra<B>>(
         &self,
-        _inputs: UniformInputs<'_, B, E>,
-    ) -> Self::Prepared<B, E> {
-        Default::default()
-    }
+        inputs: UniformInputs<'_, B, E>,
+    ) -> Self::Prepared<B, E>;
 
     /// Evaluate all constraints using data from [`prepare`](Self::prepare).
     ///

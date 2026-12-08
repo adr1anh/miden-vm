@@ -101,6 +101,8 @@ impl LiftedAir<F, EF> for TestAir {
 impl AirKernel<F, EF> for TestAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let mut expression: AB::Expr = {
             let main = builder.main();
@@ -195,6 +197,8 @@ impl LiftedAir<F, EF> for MockPreprocessedAir {
 impl AirKernel<F, EF> for MockPreprocessedAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let preprocessed = builder.preprocessed();
         let curr = preprocessed.current_slice()[0];
@@ -219,6 +223,8 @@ impl LiftedAir<F, EF> for MockAir {
 
 impl AirKernel<F, EF> for MockAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -281,6 +287,8 @@ impl LiftedAir<F, EF> for MockPeriodicAir {
 
 impl AirKernel<F, EF> for MockPeriodicAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -356,6 +364,8 @@ impl LiftedAir<F, EF> for MockSharedBasisAir {
 
 impl AirKernel<F, EF> for MockSharedBasisAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -1040,6 +1050,8 @@ impl LiftedAir<F, EF> for CountedCubicAir {
 
 impl AirKernel<F, EF> for CountedCubicAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         self.eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

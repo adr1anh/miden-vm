@@ -64,6 +64,8 @@ impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
 impl AirKernel<Felt, QuadFelt> for AuxRegisterAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         // Phase 1: the extension-field Horner register on aux col 1.
         //   reg[0] = 0,  reg[r+1] = reg[r]·β + x[r].
