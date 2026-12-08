@@ -39,7 +39,7 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::{current_main, halves_le, next_main},
+    utils::{halves_le},
 };
 
 pub const NUM_MAIN_COLS: usize = 37;
@@ -413,22 +413,24 @@ pub(super) fn eval_main_rows<AB: air::AssertionSink<F = Felt>>(
 
 /// The eight packed felts of the chunk whose third row is `local`: the carried first row, the
 /// carried second row, and the little-endian halves of `local` and `next`.
-fn chunk_block<E: Algebra<Felt>, V: Copy + Into<E>>(
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+fn chunk_block<E: Algebra<Felt>>(
+    local: &[E; NUM_MAIN_COLS],
+    next: &[E; NUM_MAIN_COLS],
     head: usize,
     previous: usize,
     bytes: usize,
 ) -> [E; 8] {
-    let current: [V; 8] = array::from_fn(|i| local[bytes + i]);
-    let following: [V; 8] = array::from_fn(|i| next[bytes + i]);
-    let [current_lo, current_hi] = halves_le(&current, 256);
-    let [following_lo, following_hi] = halves_le(&following, 256);
+    let current: &[E; 8] =
+        local[bytes..bytes + 8].try_into().expect("SHA-512 current chunk byte band");
+    let following: &[E; 8] =
+        next[bytes..bytes + 8].try_into().expect("SHA-512 next chunk byte band");
+    let [current_lo, current_hi] = halves_le::<E, _>(current, 256);
+    let [following_lo, following_hi] = halves_le::<E, _>(following, 256);
     [
-        local[head].into(),
-        local[head + 1].into(),
-        local[previous].into(),
-        local[previous + 1].into(),
+        local[head].dup(),
+        local[head + 1].dup(),
+        local[previous].dup(),
+        local[previous + 1].dup(),
         current_lo,
         current_hi,
         following_lo,
@@ -442,11 +444,9 @@ fn chunks_initial_cv<E: Algebra<Felt>>(num_felts: E) -> [E; 4] {
 }
 
 /// Interpret bytes in SHA-512's big-endian order, but return the halves as [low_u32, high_u32].
-fn halves_be<E: Algebra<Felt>, V: Clone + Into<E>>(bytes: &[V; 8]) -> [E; 2] {
-    let pack = |slice: &[V]| {
-        slice
-            .iter()
-            .fold(E::ZERO, |acc, byte| acc * Felt::from_u32(256) + byte.clone().into())
+fn halves_be<E: Algebra<Felt>>(bytes: &[E; 8]) -> [E; 2] {
+    let pack = |slice: &[E]| {
+        slice.iter().fold(E::ZERO, |acc, byte| acc * Felt::from_u32(256) + byte.dup())
     };
     [pack(&bytes[4..]), pack(&bytes[..4])]
 }
@@ -615,18 +615,17 @@ pub(super) fn lookup_column_degree(index: usize, continuation: bool) -> Deg {
 
 /// Add IO alternatives under the fixed row masks. `continuation` transports state across the
 /// compression rows in the composite AIR; standalone IO uses adjacent-row constraints instead.
-pub(super) fn eval_lookup_group<G, V>(
+pub(super) fn eval_lookup_group<G>(
     group: &mut G,
     index: usize,
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+    local: &[G::Expr; NUM_MAIN_COLS],
+    next: &[G::Expr; NUM_MAIN_COLS],
     p: &[G::Expr; NUM_PERIODIC_COLS],
     act: G::Expr,
     continuation: bool,
 ) where
     G: LookupGroup,
     G::Expr: Algebra<Felt>,
-    V: Copy + Into<G::Expr>,
 {
     for (mask, terms) in phase_masks(p).into_iter().zip(PHASE_TERMS) {
         let Some(pair) = terms.chunks(2).nth(index) else {
@@ -647,7 +646,7 @@ pub(super) fn eval_lookup_group<G, V>(
         let degree = Deg { v: 2 + mult + count - 1, u: 2 + count };
         group.batch(
             "io-phase",
-            act.clone() * mask,
+            act.dup() * mask,
             |batch| {
                 for &term in pair.iter().filter(selected) {
                     eval_term(batch, term, local, next, p);
@@ -660,18 +659,17 @@ pub(super) fn eval_lookup_group<G, V>(
 
 /// Emit one IO interaction with activity and row-phase selection supplied by the enclosing batch.
 /// Negative multiplicities provide records; positive ones consume matching records.
-fn eval_term<B, V>(
+fn eval_term<B>(
     batch: &mut B,
     term: Term,
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+    local: &[B::Expr; NUM_MAIN_COLS],
+    next: &[B::Expr; NUM_MAIN_COLS],
     p: &[B::Expr; NUM_PERIODIC_COLS],
 ) where
     B: LookupBatch,
     B::Expr: Algebra<Felt>,
-    V: Copy + Into<B::Expr>,
 {
-    let e = |i: usize| -> B::Expr { local[i].into() };
+    let e = |i: usize| -> B::Expr { local[i].dup() };
     let final_block = e(COL_FINAL_BLOCK);
     let degree = Deg { v: term.multiplicity_degree(), u: 1 };
     let word = |block_id, addr, lo, hi| Sha512WordMsg { block_id, addr, lo, hi };
@@ -681,7 +679,7 @@ fn eval_term<B, V>(
             -B::Expr::ONE,
             word(
                 e(COL_BLOCK_ID),
-                p[program::P_IDX].clone() + B::Expr::from_u32(INPUT_ADDR_BASE),
+                p[program::P_IDX].dup() + B::Expr::from_u32(INPUT_ADDR_BASE),
                 e(COL_WORD_LO),
                 e(COL_WORD_HI),
             ),
@@ -692,7 +690,7 @@ fn eval_term<B, V>(
             -B::Expr::ONE,
             word(
                 e(COL_BLOCK_ID),
-                p[program::P_STATE_IDX].clone() + B::Expr::from_u32(INPUT_ADDR_BASE + 16),
+                p[program::P_STATE_IDX].dup() + B::Expr::from_u32(INPUT_ADDR_BASE + 16),
                 e(COL_STATE_LO),
                 e(COL_STATE_HI),
             ),
@@ -705,21 +703,23 @@ fn eval_term<B, V>(
             B::Expr::ONE - e(COL_FIRST_BLOCK),
             word(
                 e(COL_BLOCK_ID) - B::Expr::ONE,
-                p[program::P_STATE_IDX].clone() + B::Expr::from_u32(OUTPUT_SLOTS[0]),
+                p[program::P_STATE_IDX].dup() + B::Expr::from_u32(OUTPUT_SLOTS[0]),
                 e(COL_STATE_LO),
                 e(COL_STATE_HI),
             ),
             degree,
         ),
         Term::DigestWord => {
-            let bytes: [V; 8] = array::from_fn(|i| local[COL_DIGEST_BEGIN + i]);
-            let [lo, hi] = halves_be(&bytes);
+            let bytes: &[B::Expr; 8] = local[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
+                .try_into()
+                .expect("SHA-512 digest word byte band");
+            let [lo, hi] = halves_be(bytes);
             batch.insert(
                 "digest-word",
                 final_block,
                 word(
                     e(COL_BLOCK_ID),
-                    p[program::P_DIGEST_IDX].clone() + B::Expr::from_u32(OUTPUT_SLOTS[0]),
+                    p[program::P_DIGEST_IDX].dup() + B::Expr::from_u32(OUTPUT_SLOTS[0]),
                     lo,
                     hi,
                 ),
@@ -745,7 +745,7 @@ fn eval_term<B, V>(
             "digest-block",
             final_block,
             EidosBlockMsg {
-                compression_id: e(COL_DIGEST_EIDOS) + p[program::P_DIGEST_CYCLE_OFFSET].clone(),
+                compression_id: e(COL_DIGEST_EIDOS) + p[program::P_DIGEST_CYCLE_OFFSET].dup(),
                 block: chunk_block(
                     local,
                     next,
@@ -898,15 +898,24 @@ fn eval_term<B, V>(
 }
 
 pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
-    frame: &LookupFrame<'_, LB>,
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
     main_col_offset: usize,
     periodic_col_offset: usize,
 ) {
-    let local = current_main(frame.main, main_col_offset);
-    let next = next_main(frame.main, main_col_offset);
-    let p = array::from_fn(|i| frame.periodic[periodic_col_offset + i].into());
-    let act: LB::Expr = local[COL_ACT].into();
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-512 IO lookup current row band");
+    let next: &[LB::Expr; NUM_MAIN_COLS] = frame.main.next
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-512 IO lookup next row band");
+    let p: &[LB::Expr; NUM_PERIODIC_COLS] = frame.periodic
+        [periodic_col_offset..periodic_col_offset + NUM_PERIODIC_COLS]
+        .try_into()
+        .expect("SHA-512 IO lookup periodic band");
+    let act = local[COL_ACT].dup();
     for index in 0..NUM_AUX_COLS {
         let degree = lookup_column_degree(index, false);
         builder.next_column(
@@ -914,7 +923,7 @@ pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
                 column.group(
                     "sha512-io",
                     |group| {
-                        eval_lookup_group(group, index, &local, &next, &p, act.clone(), false);
+                        eval_lookup_group(group, index, local, next, p, act.dup(), false);
                     },
                     degree,
                 );
@@ -934,7 +943,7 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512IoAir {
     fn num_bus_ids(&self) -> usize {
         NUM_BUS_IDS
     }
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         eval_lookups(frame, builder, 0, 0);
     }
 }

@@ -54,7 +54,6 @@ use crate::precompiles::{
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{UintValMsg, add::UintAddMsg, mul::UintMulMsg},
-    utils::current_main,
 };
 
 // MESSAGES
@@ -601,57 +600,57 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
 
-        let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].into();
-        let neg_is_claimed: LB::Expr = LB::Expr::ZERO - local[COL_IS_CLAIMED].into();
-        let act: LB::Expr = local[COL_ACT].into();
-        let is_boundary: LB::Expr = local[COL_IS_BOUNDARY].into();
-        let is_intro: LB::Expr = local[COL_IS_INTRO].into();
-        let is_combine: LB::Expr = local[COL_IS_COMBINE].into();
-        let is_neg: LB::Expr = local[COL_IS_NEG].into();
-        let is_intro_zero: LB::Expr = local[COL_IS_INTRO_ZERO].into();
+        let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].dup();
+        let neg_is_claimed: LB::Expr = LB::Expr::ZERO - local[COL_IS_CLAIMED].dup();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let is_boundary: LB::Expr = local[COL_IS_BOUNDARY].dup();
+        let is_intro: LB::Expr = local[COL_IS_INTRO].dup();
+        let is_combine: LB::Expr = local[COL_IS_COMBINE].dup();
+        let is_neg: LB::Expr = local[COL_IS_NEG].dup();
+        let is_intro_zero: LB::Expr = local[COL_IS_INTRO_ZERO].dup();
         let is_intro_endo = act.clone()
             - is_intro.clone()
             - is_combine.clone()
             - is_neg.clone()
             - is_intro_zero.clone();
 
-        let expr_ptr: LB::Expr = local[COL_EXPR_PTR].into();
-        let group_ptr: LB::Expr = local[COL_GROUP_PTR].into();
-        let sbound_ptr: LB::Expr = local[COL_SBOUND_PTR].into();
-        let idx: LB::Expr = local[COL_IDX].into();
-        let base: LB::Expr = local[COL_BASE].into();
-        let scalar: LB::Expr = local[COL_SCALAR].into();
-        let val: LB::Expr = local[COL_VAL].into();
+        let expr_ptr: LB::Expr = local[COL_EXPR_PTR].dup();
+        let group_ptr: LB::Expr = local[COL_GROUP_PTR].dup();
+        let sbound_ptr: LB::Expr = local[COL_SBOUND_PTR].dup();
+        let idx: LB::Expr = local[COL_IDX].dup();
+        let base: LB::Expr = local[COL_BASE].dup();
+        let scalar: LB::Expr = local[COL_SCALAR].dup();
+        let val: LB::Expr = local[COL_VAL].dup();
 
-        let a_expr: LB::Expr = local[COL_A_EXPR].into();
-        let b_expr: LB::Expr = local[COL_B_EXPR].into();
-        let i_cur: LB::Expr = local[COL_I].into();
-        let j_cur: LB::Expr = local[COL_J].into();
-        let take_a: LB::Expr = local[COL_TAKE_A].into();
-        let take_b: LB::Expr = local[COL_TAKE_B].into();
+        let a_expr: LB::Expr = local[COL_A_EXPR].dup();
+        let b_expr: LB::Expr = local[COL_B_EXPR].dup();
+        let i_cur: LB::Expr = local[COL_I].dup();
+        let j_cur: LB::Expr = local[COL_J].dup();
+        let take_a: LB::Expr = local[COL_TAKE_A].dup();
+        let take_b: LB::Expr = local[COL_TAKE_B].dup();
         let take_both = is_combine.clone() - take_a.clone() - take_b.clone();
-        let s_a: LB::Expr = local[COL_S_A].into();
-        let s_b: LB::Expr = local[COL_S_B].into();
-        let val_a: LB::Expr = local[COL_VAL_A].into();
-        let val_b: LB::Expr = local[COL_VAL_B].into();
-        let a_ptr: LB::Expr = local[COL_A_PTR].into();
-        let b_ptr: LB::Expr = local[COL_B_PTR].into();
-        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].into();
-        let beta_ptr: LB::Expr = local[COL_BETA_PTR].into();
-        let lambda_ptr: LB::Expr = local[COL_LAMBDA_PTR].into();
-        let a_lo: LB::Expr = local[COL_A_DIFF_LO].into();
-        let a_hi: LB::Expr = local[COL_A_DIFF_HI].into();
-        let b_lo: LB::Expr = local[COL_B_DIFF_LO].into();
-        let b_hi: LB::Expr = local[COL_B_DIFF_HI].into();
+        let s_a: LB::Expr = local[COL_S_A].dup();
+        let s_b: LB::Expr = local[COL_S_B].dup();
+        let val_a: LB::Expr = local[COL_VAL_A].dup();
+        let val_b: LB::Expr = local[COL_VAL_B].dup();
+        let a_ptr: LB::Expr = local[COL_A_PTR].dup();
+        let b_ptr: LB::Expr = local[COL_B_PTR].dup();
+        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].dup();
+        let beta_ptr: LB::Expr = local[COL_BETA_PTR].dup();
+        let lambda_ptr: LB::Expr = local[COL_LAMBDA_PTR].dup();
+        let a_lo: LB::Expr = local[COL_A_DIFF_LO].dup();
+        let a_hi: LB::Expr = local[COL_A_DIFF_HI].dup();
+        let b_lo: LB::Expr = local[COL_B_DIFF_LO].dup();
+        let b_hi: LB::Expr = local[COL_B_DIFF_HI].dup();
         // The neg and intro_endo families reuse these four value-relation
         // cells. Their bus gates assign each cell its family-specific role.
-        let neg_x: LB::Expr = local[COL_NEG_X].into();
-        let neg_ya: LB::Expr = local[COL_NEG_YA].into();
-        let neg_yr: LB::Expr = local[COL_NEG_YR].into();
-        let minted: LB::Expr = local[COL_NEG_MINTED].into();
+        let neg_x: LB::Expr = local[COL_NEG_X].dup();
+        let neg_ya: LB::Expr = local[COL_NEG_YA].dup();
+        let neg_yr: LB::Expr = local[COL_NEG_YR].dup();
+        let minted: LB::Expr = local[COL_NEG_MINTED].dup();
         let endo_base_x = neg_x.clone();
         let endo_y = neg_ya.clone();
         let endo_val_x = neg_yr.clone();
@@ -1009,7 +1008,7 @@ where
                     group_ptr: group_ptr.clone(),
                     x_ptr: endo_base_x.clone(),
                     y_ptr: endo_y.clone(),
-                    is_pai: local[COL_INTRO_IS_PAI].into(),
+                    is_pai: local[COL_INTRO_IS_PAI].dup(),
                 },
                 two_deg
             ),

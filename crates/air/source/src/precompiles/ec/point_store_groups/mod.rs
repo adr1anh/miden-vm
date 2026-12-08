@@ -4,6 +4,7 @@
 //! constraints and LogUp interactions delegate to the same offset-aware
 //! evaluators used by the standalone component AIRs.
 
+use p3_field::Dup;
 use miden_core::{
     Felt,
     field::{PrimeCharacteristicRing, QuadFelt},
@@ -19,7 +20,6 @@ use crate::precompiles::{
     ec::{self, groups},
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::current_main,
 };
 
 /// First main-trace column of the group-table band.
@@ -97,18 +97,21 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let local: [LB::Var; groups::NUM_MAIN_COLS] = current_main(frame.main, GROUPS_COL_OFFSET);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; groups::NUM_MAIN_COLS] = frame.main.current
+            [GROUPS_COL_OFFSET..GROUPS_COL_OFFSET + groups::NUM_MAIN_COLS]
+            .try_into()
+            .expect("EC group-table main row band");
         let provider = (
-            LB::Expr::ZERO - local[groups::COL_MULT].into(),
+            LB::Expr::ZERO - local[groups::COL_MULT].dup(),
             ec::EcGroupMsg {
-                group_ptr: local[groups::COL_PTR].into(),
-                a_ptr: local[groups::COL_A_PTR].into(),
-                b_ptr: local[groups::COL_B_PTR].into(),
-                bound_ptr: local[groups::COL_BOUND_PTR].into(),
-                scalar_bound_ptr: local[groups::COL_SBOUND_PTR].into(),
-                beta_ptr: local[groups::COL_BETA_PTR].into(),
-                lambda_ptr: local[groups::COL_LAMBDA_PTR].into(),
+                group_ptr: local[groups::COL_PTR].dup(),
+                a_ptr: local[groups::COL_A_PTR].dup(),
+                b_ptr: local[groups::COL_B_PTR].dup(),
+                bound_ptr: local[groups::COL_BOUND_PTR].dup(),
+                scalar_bound_ptr: local[groups::COL_SBOUND_PTR].dup(),
+                beta_ptr: local[groups::COL_BETA_PTR].dup(),
+                lambda_ptr: local[groups::COL_LAMBDA_PTR].dup(),
             },
         );
         ec::eval_point_store_lookups(frame, builder, 0, Some(provider));

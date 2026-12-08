@@ -34,7 +34,6 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     transcript::eidos::EidosBlockMsg,
-    utils::current_main,
 };
 
 // MAIN COLUMN LAYOUT
@@ -219,14 +218,14 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
 
-        let chunk_seq_id: LB::Expr = local[COL_CHUNK_SEQ_ID].into();
-        let absorption_id: LB::Expr = local[COL_ABSORPTION_ID].into();
-        let act: LB::Expr = local[COL_ACT].into();
-        let is_head: LB::Expr = local[COL_IS_HEAD].into();
-        let f: [LB::Expr; NUM_F] = array::from_fn(|i| local[COL_F_BEGIN + i].into());
+        let chunk_seq_id: LB::Expr = local[COL_CHUNK_SEQ_ID].dup();
+        let absorption_id: LB::Expr = local[COL_ABSORPTION_ID].dup();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let is_head: LB::Expr = local[COL_IS_HEAD].dup();
+        let f: [LB::Expr; NUM_F] = array::from_fn(|i| local[COL_F_BEGIN + i].dup());
 
         // Memory64 lane addresses: CHUNK_ADDR_BASE + 4·chunk_seq_id + j.
         let chunk_addr_base =
@@ -331,7 +330,7 @@ where
                 "emit",
                 neg_act_head,
                 ChunkChainMsg {
-                    chunk_seq_id_head: local[COL_CHUNK_SEQ_ID].into(),
+                    chunk_seq_id_head: local[COL_CHUNK_SEQ_ID].dup(),
                     absorption_id_head: absorption_id,
                 },
                 interaction_deg

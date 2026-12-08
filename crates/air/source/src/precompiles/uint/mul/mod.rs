@@ -105,7 +105,6 @@ use crate::precompiles::{
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{UintLimbsMsg, UintValMsg},
-    utils::current_main,
 };
 
 // MESSAGES
@@ -595,23 +594,24 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; NUM_MAIN_COLS] =
+            frame.main.current[..NUM_MAIN_COLS].try_into().expect("uint lookup row band");
 
         let sel: [LB::Expr; NUM_PERIODIC] = {
             let p = frame.periodic;
-            array::from_fn(|i| p[i].into())
+            array::from_fn(|i| p[i].dup())
         };
 
-        let a_ptr: LB::Expr = local[COL_A_PTR].into();
-        let b_ptr: LB::Expr = local[COL_B_PTR].into();
-        let r_ptr: LB::Expr = local[COL_R_PTR].into();
-        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].into();
-        let kappa_a: LB::Expr = local[COL_KAPPA_A].into();
-        let act: LB::Expr = local[COL_ACT].into();
-        let c_ptr_local: LB::Expr = local[TERM_CELL_C_PTR].into();
-        let kappa_c_local: LB::Expr = local[TERM_CELL_KAPPA_C].into();
-        let neg_mult: LB::Expr = LB::Expr::ZERO - local[TERM_CELL_MULT].into();
+        let a_ptr: LB::Expr = local[COL_A_PTR].dup();
+        let b_ptr: LB::Expr = local[COL_B_PTR].dup();
+        let r_ptr: LB::Expr = local[COL_R_PTR].dup();
+        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].dup();
+        let kappa_a: LB::Expr = local[COL_KAPPA_A].dup();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let c_ptr_local: LB::Expr = local[TERM_CELL_C_PTR].dup();
+        let kappa_c_local: LB::Expr = local[TERM_CELL_KAPPA_C].dup();
+        let neg_mult: LB::Expr = LB::Expr::ZERO - local[TERM_CELL_MULT].dup();
 
         let provide_deg = Deg { v: 2, u: 1 };
         let consume_deg = Deg { v: 2, u: 1 };
@@ -621,10 +621,10 @@ where
 
         // The two 8×16 halves of a/b/bound's 16-limb value on this row —
         // reused across whichever of the three raw-limb rows is active.
-        let raw_lo: [LB::Expr; 8] = array::from_fn(|i| local[i].into());
-        let raw_hi: [LB::Expr; 8] = array::from_fn(|i| local[8 + i].into());
-        let val_lo: [LB::Expr; 4] = array::from_fn(|k| local[k].into());
-        let val_hi: [LB::Expr; 4] = array::from_fn(|k| local[4 + k].into());
+        let raw_lo: [LB::Expr; 8] = array::from_fn(|i| local[i].dup());
+        let raw_hi: [LB::Expr; 8] = array::from_fn(|i| local[8 + i].dup());
+        let val_lo: [LB::Expr; 4] = array::from_fn(|k| local[k].dup());
+        let val_hi: [LB::Expr; 4] = array::from_fn(|k| local[4 + k].dup());
 
         // Flattened LogUp (lqd 1): every fraction is an act-gated degree-2
         // multiplicity, paired ≤ 2 per column (col 0 a single fraction).
@@ -650,7 +650,7 @@ where
                                         c_ptr: c_ptr_local.clone(),
                                         r_ptr: r_ptr.clone(),
                                         bound_ptr: bound_ptr.clone(),
-                                        is_sub: local[TERM_CELL_IS_SUB].into(),
+                                        is_sub: local[TERM_CELL_IS_SUB].dup(),
                                     },
                                     provide_deg,
                                 );
@@ -774,7 +774,7 @@ where
                                         b.insert(
                                             "range16-cell",
                                             mult,
-                                            Range16Msg { w: local[cell].into() },
+                                            Range16Msg { w: local[cell].dup() },
                                             rc_deg,
                                         );
                                     }

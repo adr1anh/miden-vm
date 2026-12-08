@@ -53,7 +53,6 @@ use crate::precompiles::{
             TERM_CELL_MULT, UintMulMsg,
         },
     },
-    utils::{current_main, next_main},
 };
 
 // COLUMN LAYOUT
@@ -459,70 +458,71 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         // STORE's own window.
-        let local_s: [LB::Var; STORE_NUM_MAIN_COLS] = current_main(frame.main, 0);
-        let next_s: [LB::Var; STORE_NUM_MAIN_COLS] = next_main(frame.main, 0);
+        let local_s: &[LB::Expr; STORE_NUM_MAIN_COLS] = frame.main.current[..STORE_NUM_MAIN_COLS]
+            .try_into()
+            .expect("uint lookup row band");
+        let next_s: &[LB::Expr; STORE_NUM_MAIN_COLS] =
+            frame.main.next[..STORE_NUM_MAIN_COLS].try_into().expect("uint lookup row band");
         let (v_lo_sel, v_hi_sel, comp_sel, bound_sel): (LB::Expr, LB::Expr, LB::Expr, LB::Expr) = {
             let p = frame.periodic;
             let b = PCOL_STORE_ROLE_BASE;
             (
-                p[b + PCOL_V_LO].into(),
-                p[b + PCOL_V_HI].into(),
-                p[b + PCOL_COMP].into(),
-                p[b + PCOL_BOUND].into(),
+                p[b + PCOL_V_LO].dup(),
+                p[b + PCOL_V_HI].dup(),
+                p[b + PCOL_COMP].dup(),
+                p[b + PCOL_BOUND].dup(),
             )
         };
-        let store_ptr: LB::Expr = local_s[COL_PTR].into();
-        let store_bound_ptr: LB::Expr = local_s[COL_BOUND_PTR].into();
-        let neg_val_mult: LB::Expr = LB::Expr::ZERO - next_s[HUB_CELL_UINTVAL_MULT].into();
-        let neg_limbs_val_mult: LB::Expr = LB::Expr::ZERO - next_s[HUB_CELL_UINTLIMBS_MULT].into();
+        let store_ptr: LB::Expr = local_s[COL_PTR].dup();
+        let store_bound_ptr: LB::Expr = local_s[COL_BOUND_PTR].dup();
+        let neg_val_mult: LB::Expr = LB::Expr::ZERO - next_s[HUB_CELL_UINTVAL_MULT].dup();
+        let neg_limbs_val_mult: LB::Expr = LB::Expr::ZERO - next_s[HUB_CELL_UINTLIMBS_MULT].dup();
         let two16: LB::Expr = LB::Expr::from(Felt::from(1u32 << 16));
         let recomb: [LB::Expr; 8] = array::from_fn(|k| {
             if k < 4 {
-                local_s[2 * k].into() + two16.clone() * local_s[2 * k + 1].into()
+                local_s[2 * k].dup() + two16.clone() * local_s[2 * k + 1].dup()
             } else {
                 let k = k - 4;
-                next_s[2 * k].into() + two16.clone() * next_s[2 * k + 1].into()
+                next_s[2 * k].dup() + two16.clone() * next_s[2 * k + 1].dup()
             }
         });
-        let direct: [LB::Expr; 8] = array::from_fn(|k| {
-            if k < 4 {
-                local_s[k].into()
-            } else {
-                local_s[4 + k].into()
-            }
-        });
+        let direct: [LB::Expr; 8] =
+            array::from_fn(|k| if k < 4 { local_s[k].dup() } else { local_s[4 + k].dup() });
 
         let provide_deg = Deg { v: 2, u: 1 };
         let consume_deg = Deg { v: 1, u: 1 };
         let store_pair_deg = Deg { v: 2, u: 2 };
         let pair_deg = Deg { v: 3, u: 2 };
         let raw: [LB::Expr; 16] =
-            array::from_fn(|j| if j < 8 { local_s[j].into() } else { next_s[j - 8].into() });
+            array::from_fn(|j| if j < 8 { local_s[j].dup() } else { next_s[j - 8].dup() });
         let rc_deg = Deg { v: 1, u: 1 };
 
         // MUL's own window.
-        let local_m: [LB::Var; MUL_NUM_MAIN_COLS] = current_main(frame.main, MUL_COL_OFFSET);
+        let local_m: &[LB::Expr; MUL_NUM_MAIN_COLS] = frame.main.current
+            [MUL_COL_OFFSET..MUL_COL_OFFSET + MUL_NUM_MAIN_COLS]
+            .try_into()
+            .expect("uint lookup row band");
         let sel: [LB::Expr; MUL_PERIOD] = {
             let p = frame.periodic;
-            array::from_fn(|i| p[i].into())
+            array::from_fn(|i| p[i].dup())
         };
-        let a_ptr: LB::Expr = local_m[M_COL_A_PTR].into();
-        let b_ptr: LB::Expr = local_m[M_COL_B_PTR].into();
-        let r_ptr: LB::Expr = local_m[M_COL_R_PTR].into();
-        let mul_bound_ptr: LB::Expr = local_m[M_COL_BOUND_PTR].into();
-        let mul_kappa_a: LB::Expr = local_m[M_COL_KAPPA_A].into();
-        let mul_act: LB::Expr = local_m[M_COL_ACT].into();
-        let c_ptr_local: LB::Expr = local_m[TERM_CELL_C_PTR].into();
-        let kappa_c_local: LB::Expr = local_m[TERM_CELL_KAPPA_C].into();
-        let neg_mult: LB::Expr = LB::Expr::ZERO - local_m[TERM_CELL_MULT].into();
+        let a_ptr: LB::Expr = local_m[M_COL_A_PTR].dup();
+        let b_ptr: LB::Expr = local_m[M_COL_B_PTR].dup();
+        let r_ptr: LB::Expr = local_m[M_COL_R_PTR].dup();
+        let mul_bound_ptr: LB::Expr = local_m[M_COL_BOUND_PTR].dup();
+        let mul_kappa_a: LB::Expr = local_m[M_COL_KAPPA_A].dup();
+        let mul_act: LB::Expr = local_m[M_COL_ACT].dup();
+        let c_ptr_local: LB::Expr = local_m[TERM_CELL_C_PTR].dup();
+        let kappa_c_local: LB::Expr = local_m[TERM_CELL_KAPPA_C].dup();
+        let neg_mult: LB::Expr = LB::Expr::ZERO - local_m[TERM_CELL_MULT].dup();
         let mul_consume_deg = Deg { v: 2, u: 1 };
         let mul_rc_deg = Deg { v: 2, u: 1 };
-        let raw_m_lo: [LB::Expr; 8] = array::from_fn(|i| local_m[i].into());
-        let raw_m_hi: [LB::Expr; 8] = array::from_fn(|i| local_m[8 + i].into());
-        let val_lo: [LB::Expr; 4] = array::from_fn(|k| local_m[k].into());
-        let val_hi: [LB::Expr; 4] = array::from_fn(|k| local_m[4 + k].into());
+        let raw_m_lo: [LB::Expr; 8] = array::from_fn(|i| local_m[i].dup());
+        let raw_m_hi: [LB::Expr; 8] = array::from_fn(|i| local_m[8 + i].dup());
+        let val_lo: [LB::Expr; 4] = array::from_fn(|k| local_m[k].dup());
+        let val_hi: [LB::Expr; 4] = array::from_fn(|k| local_m[4 + k].dup());
 
         let mul_raw_limbs: [LB::Expr; 16] = array::from_fn(|i| {
             if i < 8 {
@@ -572,7 +572,7 @@ where
                         g.add(
                             "range16-limb",
                             comp_sel.clone(),
-                            || Range16Msg { w: local_s[8].into() },
+                            || Range16Msg { w: local_s[8].dup() },
                             Deg { v: 1, u: 2 },
                         );
                         g.insert(
@@ -617,7 +617,7 @@ where
                             "range16-cell",
                             cell_gate(0),
                             mul_act.clone(),
-                            || Range16Msg { w: local_m[0].into() },
+                            || Range16Msg { w: local_m[0].dup() },
                             selected_deg,
                         );
                         g.insert(
@@ -643,7 +643,7 @@ where
                                 c_ptr: c_ptr_local.clone(),
                                 r_ptr,
                                 bound_ptr: mul_bound_ptr.clone(),
-                                is_sub: local_m[TERM_CELL_IS_SUB].into(),
+                                is_sub: local_m[TERM_CELL_IS_SUB].dup(),
                             },
                             selected_deg,
                         );
@@ -671,7 +671,7 @@ where
             (
                 "range16-gap",
                 bound_sel,
-                Range16Msg { w: local_s[TERM_CELL_GAP].into() },
+                Range16Msg { w: local_s[TERM_CELL_GAP].dup() },
                 consume_deg
             ),
         );
@@ -691,15 +691,15 @@ where
                 builder,
                 "store-range16",
                 store_pair_deg,
-                ("range16-limb", gate.clone(), Range16Msg { w: local_s[cells[0]].into() }, rc_deg),
-                ("range16-limb", gate, Range16Msg { w: local_s[cells[1]].into() }, rc_deg),
+                ("range16-limb", gate.clone(), Range16Msg { w: local_s[cells[0]].dup() }, rc_deg),
+                ("range16-limb", gate, Range16Msg { w: local_s[cells[1]].dup() }, rc_deg),
             );
         }
         frac_col!(
             builder,
             "store-tail",
             pair_deg,
-            ("range16-limb", comp_sel, Range16Msg { w: local_s[15].into() }, rc_deg),
+            ("range16-limb", comp_sel, Range16Msg { w: local_s[15].dup() }, rc_deg),
             (
                 "provide-raw",
                 neg_limbs_val_mult * v_lo_sel,
@@ -720,13 +720,13 @@ where
                 (
                     "range16-cell",
                     cell_gate(first) * mul_act.clone(),
-                    Range16Msg { w: local_m[first].into() },
+                    Range16Msg { w: local_m[first].dup() },
                     mul_rc_deg
                 ),
                 (
                     "range16-cell",
                     cell_gate(first + 1) * mul_act.clone(),
-                    Range16Msg { w: local_m[first + 1].into() },
+                    Range16Msg { w: local_m[first + 1].dup() },
                     mul_rc_deg
                 ),
             );

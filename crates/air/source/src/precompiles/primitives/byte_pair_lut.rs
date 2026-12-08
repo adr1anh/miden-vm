@@ -30,6 +30,7 @@ pub mod eidos;
 
 use alloc::vec::Vec;
 
+use p3_field::Dup;
 use miden_core::{
     Felt,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
@@ -47,7 +48,6 @@ use self::eidos::{Relation as EidosRelation, Rotation as EidosRotation};
 use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::current_main,
 };
 
 // OPERATION
@@ -334,21 +334,20 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let preprocessed: [LB::Var; NUM_PREPROCESSED_COLS] =
-            current_main(frame.preprocessed.clone(), 0);
-        let main: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let preprocessed = frame.preprocessed.current;
+        let main = frame.main.current;
 
-        let a_value: LB::Expr = preprocessed[PRE_A].into();
-        let b_value: LB::Expr = preprocessed[PRE_B].into();
-        let x: LB::Expr = preprocessed[PRE_XOR].into();
-        let wrap12: LB::Expr = preprocessed[PRE_WRAP12].into();
-        let wrap7: LB::Expr = preprocessed[PRE_WRAP7].into();
+        let a_value: LB::Expr = preprocessed[PRE_A].dup();
+        let b_value: LB::Expr = preprocessed[PRE_B].dup();
+        let x: LB::Expr = preprocessed[PRE_XOR].dup();
+        let wrap12: LB::Expr = preprocessed[PRE_WRAP12].dup();
+        let wrap7: LB::Expr = preprocessed[PRE_WRAP7].dup();
         let w = a_value.clone() + LB::Expr::from_u16(256) * b_value.clone();
 
         let neg_relation: [LB::Expr; eidos::NUM_RELATIONS] =
-            core::array::from_fn(|relation| LB::Expr::ZERO - LB::Expr::from(main[relation]));
-        let neg_range16 = LB::Expr::ZERO - LB::Expr::from(main[COL_MULT_RANGE16]);
+            core::array::from_fn(|relation| LB::Expr::ZERO - main[relation].dup());
+        let neg_range16 = LB::Expr::ZERO - main[COL_MULT_RANGE16].dup();
 
         let relation_values = eidos::provider_values(x.clone(), wrap12, wrap7);
 

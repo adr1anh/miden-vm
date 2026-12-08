@@ -127,7 +127,7 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         chunk_node::eval_lookups(frame, builder);
         sponge::eval_lookups(frame, builder, SPONGE_COL_OFFSET);
     }

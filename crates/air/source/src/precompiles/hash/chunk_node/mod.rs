@@ -41,7 +41,6 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::{current_main, next_main},
 };
 
 pub const NUM_MAIN_COLS: usize = 47;
@@ -176,12 +175,14 @@ pub(crate) fn eval_main<AB: air::AssertionSink<F = Felt>>(
 }
 
 pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
-    frame: &LookupFrame<'_, LB>,
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
 ) {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
-    let next: [LB::Var; NUM_MAIN_COLS] = next_main(frame.main, 0);
-    let p: [LB::Expr; 10] = array::from_fn(|i| frame.periodic[PERIODIC_OFFSET + i].into());
+    let local: &[LB::Expr; NUM_MAIN_COLS] =
+        frame.main.current.try_into().expect("chunk/node local main");
+    let next: &[LB::Expr; NUM_MAIN_COLS] =
+        frame.main.next.try_into().expect("chunk/node next main");
+    let p: [LB::Expr; 10] = array::from_fn(|i| frame.periodic[PERIODIC_OFFSET + i].dup());
     for index in 0..NUM_AUX_COLS {
         let degree = Deg { v: 4 + index, u: 4 };
         builder.next_column(
@@ -197,7 +198,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
                                 "chunk",
                                 mask,
                                 |batch| {
-                                    emit_chunk(batch, index, &columns.map(|c| local[c]));
+                                    emit_chunk(batch, index, &columns.map(|c| local[c].dup()));
                                 },
                                 degree,
                             );
@@ -210,7 +211,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
                                     "node",
                                     mask.clone(),
                                     |batch| {
-                                        emit_node(batch, phase, &local, &next);
+                                        emit_node(batch, phase, local, next);
                                     },
                                     phase_degree,
                                 );
@@ -225,11 +226,11 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     }
 }
 
-fn emit_chunk<B: LookupBatch, V: Copy + Into<B::Expr>>(batch: &mut B, index: usize, local: &[V; 12])
+fn emit_chunk<B: LookupBatch>(batch: &mut B, index: usize, local: &[B::Expr; 12])
 where
     B::Expr: Algebra<Felt>,
 {
-    let v = |i: usize| -> B::Expr { local[i].into() };
+    let v = |i: usize| -> B::Expr { local[i].dup() };
     let act = v(2);
     let base = B::Expr::from_u64(CHUNK_ADDR_BASE) + v(0) * B::Expr::from_u8(4);
     let linear = Deg { v: 1, u: 1 };
@@ -268,16 +269,16 @@ where
     }
 }
 
-fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
+fn emit_node<B: LookupBatch>(
     batch: &mut B,
     phase: usize,
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+    local: &[B::Expr; NUM_MAIN_COLS],
+    next: &[B::Expr; NUM_MAIN_COLS],
 ) where
     B::Expr: Algebra<Felt>,
 {
-    let v = |i: usize| -> B::Expr { local[i].into() };
-    let nv = |i: usize| -> B::Expr { next[i].into() };
+    let v = |i: usize| -> B::Expr { local[i].dup() };
+    let nv = |i: usize| -> B::Expr { next[i].dup() };
     let act = v(COL_NODE_ACT);
     let degree = Deg { v: 1, u: 1 };
     let payload = || PAYLOAD.map(v);
