@@ -220,7 +220,7 @@ pub trait ProverAir<F: Field, EF>: LiftedAir<F, EF> {
 /// `base` is the maximum degree multiple over the base-field constraints and
 /// `ext` over the extension-field constraints (each `0` if the AIR has none of
 /// that kind). Consumers that need a single value take [`max`](Self::max).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConstraintDegrees {
     /// Max degree multiple over base-field constraints (`0` if there are none).
     pub base: usize,
@@ -265,7 +265,7 @@ impl ConstraintDegrees {
 /// Soundness of the constraint-batching round scales with how many constraints are folded into the
 /// composition polynomial, so a security estimate needs the count alongside
 /// [`ConstraintDegrees`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConstraintCounts {
     /// Number of base-field constraints.
     pub base: usize,
