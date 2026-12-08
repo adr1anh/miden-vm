@@ -19,6 +19,8 @@ mod session;
 mod sink;
 mod spec;
 mod statement;
+#[path = "symbolic/mod.rs"]
+pub mod native;
 mod util;
 
 pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
