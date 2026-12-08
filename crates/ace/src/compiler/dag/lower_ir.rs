@@ -128,25 +128,8 @@ pub fn build_verifier_dag_from_ir(
     };
     let alpha = builder.input(InputKey::Alpha);
 
-    // Merge base and extension constraints in evaluation order using the
-    // captured global indices.
-    let total = constraints.base_global_indices.len() + constraints.ext_global_indices.len();
-    let mut ordered: Vec<(usize, bool, usize)> = Vec::with_capacity(total);
-    for (i, &pos) in constraints.base_global_indices.iter().enumerate() {
-        ordered.push((pos, false, i));
-    }
-    for (i, &pos) in constraints.ext_global_indices.iter().enumerate() {
-        ordered.push((pos, true, i));
-    }
-    ordered.sort_by_key(|(pos, ..)| *pos);
-
     let mut acc = builder.constant(QuadFelt::ZERO);
-    for &(_, is_ext, idx) in &ordered {
-        let root = if is_ext {
-            constraints.ext_roots[idx]
-        } else {
-            constraints.base_roots[idx]
-        };
+    for (_, root) in constraints.ordered_roots() {
         let node = lower_ir_expr(graph, root, &mut builder, layout, &periodic_nodes);
         let acc_mul = builder.mul(acc, alpha);
         acc = builder.add(acc_mul, node);
