@@ -11,10 +11,13 @@
 //! - [`debug`]: panic-based AIR structural checks for tests / setup
 
 mod builder;
+mod capture;
 mod contracts;
 pub mod debug;
 mod encoding;
 mod frame;
+#[path = "symbolic/mod.rs"]
+pub mod native;
 mod session;
 mod sink;
 mod spec;
@@ -22,6 +25,7 @@ mod statement;
 mod util;
 
 pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
+pub use capture::{Assertion, RawCapture, SymbolicSink, capture_raw_from_spec};
 pub use contracts::{
     AirKernel, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees, LiftedAir, MultiAir,
     ProverAir, ReductionError,
