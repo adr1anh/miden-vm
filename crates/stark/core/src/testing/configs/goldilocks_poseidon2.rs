@@ -15,7 +15,7 @@ use rand::{SeedableRng, rngs::SmallRng};
 
 pub use super::{Felt, PackedFelt, PackedQuadFelt, QuadFelt};
 use crate::{
-    air::{LiftedAir, MultiAir, ProverAir, ProverStatement, Statement},
+    air::{AirKernel, MultiAir, ProverAir, ProverStatement, Statement},
     testing::TEST_SEED,
 };
 
@@ -144,7 +144,7 @@ pub fn prove_and_verify_statement<MA>(prover_statement: ProverStatement<Felt, Qu
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: ProverAir<Felt, QuadFelt>,
-    <MA::Air as LiftedAir<Felt, QuadFelt>>::EvalData<PackedFelt, PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedFelt, PackedQuadFelt>: Sync,
 {
     let config = test_config();
 
@@ -181,7 +181,7 @@ impl<A> TestMultiAir<A> {
 
 impl<A> MultiAir<Felt, QuadFelt> for TestMultiAir<A>
 where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: AirKernel<Felt, QuadFelt>,
 {
     type Air = A;
 
@@ -193,8 +193,8 @@ where
 /// Prove and verify multiple traces sharing one AIR.
 pub fn prove_and_verify<A>(air: &A, air_inputs: &[Felt], traces: &[RowMajorMatrix<Felt>])
 where
-    A: ProverAir<Felt, QuadFelt> + Clone,
-    A::EvalData<PackedFelt, PackedQuadFelt>: Sync,
+    A: ProverAir<Felt, QuadFelt> + AirKernel<Felt, QuadFelt> + Clone,
+    A::Prepared<PackedFelt, PackedQuadFelt>: Sync,
 {
     let airs: Vec<A> = core::iter::repeat_n(air.clone(), traces.len()).collect();
     let traces_owned: Vec<RowMajorMatrix<Felt>> = traces.to_vec();

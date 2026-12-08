@@ -9,8 +9,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     ProverInstance, VerifierError, VerifierInstance,
     air::{
-        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, InstanceError, LiftedAir,
-        LiftedAirBuilder, ProverAir, ProverStatement, Statement, WindowAccess,
+        AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, InstanceError,
+        LiftedAir, LiftedAirBuilder, ProverAir, ProverStatement, Statement, WindowAccess,
     },
     domain::DomainError,
     order::{ShapeError, TraceOrder},
@@ -71,8 +71,6 @@ impl BaseAir<Felt> for TinyAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for TinyAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -84,6 +82,12 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
     fn num_aux_values(&self) -> usize {
         1
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for TinyAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();

@@ -8,7 +8,7 @@ use alloc::{borrow::Cow, vec::Vec};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     air,
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupFrame},
 };
 use miden_utils_sync::LazyLock;
@@ -77,8 +77,6 @@ impl crate::equations::Equations for ChunkNodeSpongeAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn max_periodic_length(&self) -> usize {
         sponge::SPONGE_PERIOD
     }
@@ -94,6 +92,12 @@ impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for ChunkNodeSpongeAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

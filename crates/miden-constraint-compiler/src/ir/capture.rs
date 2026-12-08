@@ -15,7 +15,7 @@ use std::{collections::HashMap, sync::Arc};
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::BasedVectorSpace;
 use miden_stark::air::{
-    LiftedAir,
+    AirKernel,
     symbolic::{
         BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpression,
         SymbolicExpressionExt, eval_air,
@@ -88,7 +88,7 @@ impl CapturedConstraints {
 /// See [`capture_into`] for semantics and panics.
 pub fn capture<A>(air: &A) -> (Graph, CapturedConstraints)
 where
-    A: LiftedAir<Felt, EF>,
+    A: AirKernel<Felt, EF>,
 {
     let mut builder = GraphBuilder::new();
     let captured = capture_into(air, &mut builder);
@@ -107,7 +107,7 @@ where
 /// Panics if the AIR uses main, preprocessed, or aux row offsets greater than 1.
 pub fn capture_into<A>(air: &A, builder: &mut GraphBuilder) -> CapturedConstraints
 where
-    A: LiftedAir<Felt, EF>,
+    A: AirKernel<Felt, EF>,
 {
     capture_into_with(air, builder, |symbolic| eval_air(air, symbolic))
 }
@@ -123,7 +123,7 @@ pub fn capture_into_with<A>(
     eval: impl FnOnce(&mut SymbolicAirBuilder<Felt, EF>),
 ) -> CapturedConstraints
 where
-    A: LiftedAir<Felt, EF>,
+    A: AirKernel<Felt, EF>,
 {
     let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(air.air_layout());
     eval(&mut symbolic);

@@ -57,7 +57,7 @@ use thiserror::Error;
 
 use crate::{
     StarkConfig,
-    air::{BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, RowWindow, Statement},
+    air::{AirFrame, BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, Rows, Statement},
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
     order::{ShapeError, TraceOrder},
@@ -424,7 +424,7 @@ where
         let domain_j = instance_domains[j];
 
         // opened[main_g][j] is a 2-row RowMajorMatrix (local, next) already truncated.
-        let main_window = RowWindow::from_view(&opened[main_g][j].as_view());
+        let main_window = Rows::from_view(&opened[main_g][j].as_view());
 
         // Extract aux trace opened values (reconstitute EF from base field components).
         // Row widths were validated against `air.aux_width() * EF::DIMENSION`
@@ -435,7 +435,7 @@ where
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
         let aux_next = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(1).expect("aux row 1"))
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
-        let aux_window = RowWindow::from_two_rows(&aux_local, &aux_next);
+        let aux_window = Rows { current: &aux_local, next: &aux_next };
 
         // Selectors at the lifted OOD point yⱼ = z^{rⱼ} (encapsulated in LiftedDomain).
         let selectors = domain_j.selectors_at(z);
@@ -457,37 +457,36 @@ where
         // is a zero-copy view (mirrors the main window above).
         let instance_idx = trace_order.instance_indices()[j] as usize;
         let preprocessed_window = match air_to_preprocessed_trace[instance_idx] {
-            Some(preprocessed_trace_idx) => RowWindow::from_view(
+            Some(preprocessed_trace_idx) => Rows::from_view(
                 &opened[preproc_g.expect("preproc group present")][preprocessed_trace_idx]
                     .as_view(),
             ),
-            None => RowWindow::from_two_rows(&[], &[]),
+            None => Rows { current: &[], next: &[] },
         };
 
-        let mut folder = ConstraintFolder {
+        let public_values: Vec<EF> =
+            air_inputs[instance_idx].iter().copied().map(EF::from).collect();
+        let session = crate::air::EvaluationSession::bind(
+            *air,
+            crate::air::UniformInputs {
+                public_values: &public_values,
+                challenges: &randomness[..num_rand],
+                exports: aux_values_j,
+            },
+        );
+        let frame = AirFrame {
             main: main_window,
             preprocessed: preprocessed_window,
             aux: aux_window,
-            randomness: &randomness[..num_rand],
-            public_values: &air_inputs[instance_idx],
-            periodic_values: &periodic_values,
-            permutation_values: aux_values_j,
-            selectors,
+            periodic: &periodic_values,
+            selectors: selectors.into(),
+        };
+        let mut folder = ConstraintFolder::<F, EF> {
             alpha,
             accumulator: EF::ZERO,
             _phantom: PhantomData,
         };
-
-        #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(*air, &folder);
-        let public_values: Vec<EF> =
-            air_inputs[instance_idx].iter().copied().map(EF::from).collect();
-        let data = air.prepare(crate::air::EvalInputs {
-            public_values: &public_values,
-            challenges: &randomness[..num_rand],
-            aux_values: aux_values_j,
-        });
-        air.eval(&mut folder, &data);
+        session.eval(&frame, &mut folder);
 
         // Accumulate: acc = acc * beta + folded_j
         accumulated = accumulated * beta + folder.accumulator;

@@ -35,8 +35,8 @@ use miden_core::{
 use miden_stark::{
     air,
     air::{
-        AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-        ProverAir,
+        AirKernel, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+        LiftedAirBuilder, ProverAir,
     },
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
@@ -552,8 +552,6 @@ impl crate::equations::Equations for EcMsmAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for EcMsmAir {
-    type EvalData<B: miden_core::field::Algebra<Felt>, E: miden_core::field::Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -565,6 +563,12 @@ impl LiftedAir<Felt, QuadFelt> for EcMsmAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for EcMsmAir {
+    type Prepared<B: miden_core::field::Algebra<Felt>, E: miden_core::field::Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

@@ -12,7 +12,8 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::air::{
-    AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, ProverAir,
+    AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder,
+    ProverAir,
 };
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
@@ -47,8 +48,6 @@ impl BaseAir<Felt> for AuxRegisterAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -60,6 +59,12 @@ impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for AuxRegisterAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         // Phase 1: the extension-field Horner register on aux col 1.

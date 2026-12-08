@@ -18,7 +18,7 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupFrame, LookupGroup,
@@ -199,8 +199,6 @@ impl crate::equations::Equations for KeccakSpongeAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for KeccakSpongeAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn max_periodic_length(&self) -> usize {
         SPONGE_PERIOD
     }
@@ -216,6 +214,12 @@ impl LiftedAir<Felt, QuadFelt> for KeccakSpongeAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for KeccakSpongeAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

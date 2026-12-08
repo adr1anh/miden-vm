@@ -12,7 +12,7 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame,
         LookupMessage,
@@ -129,8 +129,6 @@ impl crate::equations::Equations for Sha256Air {
 }
 
 impl LiftedAir<Felt, QuadFelt> for Sha256Air {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn max_periodic_length(&self) -> usize {
         <compression::Sha256CompressionAir as LiftedAir<Felt, QuadFelt>>::max_periodic_length(
             &compression::Sha256CompressionAir,
@@ -148,6 +146,12 @@ impl LiftedAir<Felt, QuadFelt> for Sha256Air {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for Sha256Air {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

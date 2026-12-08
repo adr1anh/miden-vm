@@ -19,9 +19,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, MultiAir,
-        PermutationAirBuilder, ProverAir, ProverStatement, RowWindow,
-        debug::assert_multi_air_valid,
+        AirFrame, AirKernel, AssertionSink, AuxTraceInputs, BaseAir, LiftedAir, MultiAir,
+        ProverAir, ProverStatement, Rows, Selectors, debug::assert_multi_air_valid,
     },
     order::TraceOrder,
 };
@@ -60,7 +59,7 @@ where
 /// assume valid selectors. The full constraint check then uses the constructed auxiliary traces.
 /// Each AIR sees its own public-input slice from the [`ProverStatement`].
 ///
-/// Uses [`LiftedAir::prepare`], [`LiftedAir::eval`], and
+/// Uses [`AirKernel::prepare`], [`AirKernel::eval`], and
 /// [`ProverAir::build_aux_trace`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
 ///
@@ -189,7 +188,7 @@ fn check_single_trace<F, EF, A>(
 ) where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
 {
     let height = main.height();
 
@@ -206,7 +205,14 @@ fn check_single_trace<F, EF, A>(
     let periodic_matrix = air.periodic_columns_matrix();
     let dummy_aux_row = vec![EF::ZERO; air.aux_width()];
     let challenges = &challenges[..air.num_randomness()];
-    let data = air.prepare(crate::air::EvalInputs { public_values, challenges, aux_values });
+    let session = crate::air::EvaluationSession::bind(
+        air,
+        crate::air::UniformInputs {
+            public_values,
+            challenges,
+            exports: aux_values,
+        },
+    );
     for row in 0..height {
         let next_row = (row + 1) % height;
 
@@ -226,97 +232,51 @@ fn check_single_trace<F, EF, A>(
         let preprocessed_current = preprocessed.map(|m| m.row_slice(row).unwrap());
         let preprocessed_next = preprocessed.map(|m| m.row_slice(next_row).unwrap());
 
-        let mut builder = DebugConstraintBuilder {
-            main: RowWindow::from_two_rows(&main_current, &main_next),
-            preprocessed: RowWindow::from_two_rows(
-                preprocessed_current.as_deref().unwrap_or(&[]),
-                preprocessed_next.as_deref().unwrap_or(&[]),
-            ),
-            permutation: RowWindow::from_two_rows(
-                aux_current.as_deref().unwrap_or(&dummy_aux_row),
-                aux_next.as_deref().unwrap_or(&dummy_aux_row),
-            ),
-            randomness: challenges,
-            public_values,
-            periodic_values,
-            permutation_values: aux_values,
-            is_first_row: F::from_bool(row == 0),
-            is_last_row: F::from_bool(row == height - 1),
-            is_transition: F::from_bool(row != height - 1),
-            instance_index,
-            row_index: row,
-            check_extension_constraints: aux_trace.is_some(),
+        let frame = AirFrame {
+            main: Rows { current: &main_current, next: &main_next },
+            preprocessed: Rows {
+                current: preprocessed_current.as_deref().unwrap_or(&[]),
+                next: preprocessed_next.as_deref().unwrap_or(&[]),
+            },
+            aux: Rows {
+                current: aux_current.as_deref().unwrap_or(&dummy_aux_row),
+                next: aux_next.as_deref().unwrap_or(&dummy_aux_row),
+            },
+            periodic: periodic_values,
+            selectors: Selectors {
+                first: F::from_bool(row == 0),
+                last: F::from_bool(row == height - 1),
+                transition: F::from_bool(row != height - 1),
+            },
         };
-
-        #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(air, &builder);
-
-        air.eval(&mut builder, &data);
+        session.eval(
+            &frame,
+            &mut DebugConstraintSink::<F, EF> {
+                instance_index,
+                row_index: row,
+                check_extension_constraints: aux_trace.is_some(),
+                fields: core::marker::PhantomData,
+            },
+        );
     }
 }
 
-// ============================================================================
-// DebugConstraintBuilder
-// ============================================================================
-
-/// Lightweight constraint builder that checks constraints against concrete trace values.
-///
-/// Checks base-field constraints and, once the auxiliary trace is available, extension-field
-/// constraints. Panics immediately on a nonzero constraint.
-/// Uses base field `F` for the main trace and extension field `EF` for the auxiliary
-/// (permutation) trace, matching the actual field layout of lifted STARK traces.
-struct DebugConstraintBuilder<'a, F: Field, EF: ExtensionField<F>> {
-    main: RowWindow<'a, F>,
-    preprocessed: RowWindow<'a, F>,
-    permutation: RowWindow<'a, EF>,
-    randomness: &'a [EF],
-    public_values: &'a [F],
-    periodic_values: &'a [F],
-    permutation_values: &'a [EF],
-    is_first_row: F,
-    is_last_row: F,
-    is_transition: F,
+/// Check base assertions immediately and extension assertions once the auxiliary trace exists.
+struct DebugConstraintSink<F, EF> {
     instance_index: usize,
     row_index: usize,
     check_extension_constraints: bool,
+    fields: core::marker::PhantomData<(F, EF)>,
 }
 
-impl<'a, F, EF> AirBuilder for DebugConstraintBuilder<'a, F, EF>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-{
+impl<F: Field, EF: ExtensionField<F>> AssertionSink for DebugConstraintSink<F, EF> {
     type F = F;
     type Expr = F;
-    type Var = F;
-    type PreprocessedWindow = RowWindow<'a, F>;
-    type MainWindow = RowWindow<'a, F>;
-    type PublicVar = F;
-    type PeriodicVar = F;
+    type ExtExpr = EF;
 
-    fn main(&self) -> Self::MainWindow {
-        self.main
-    }
-
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        &self.preprocessed
-    }
-
-    fn is_first_row(&self) -> Self::Expr {
-        self.is_first_row
-    }
-
-    fn is_last_row(&self) -> Self::Expr {
-        self.is_last_row
-    }
-
-    fn is_transition(&self) -> Self::Expr {
-        self.is_transition
-    }
-
-    fn assert_zero<I: Into<Self::Expr>>(&mut self, x: I) {
+    fn emit_base(&mut self, value: F) {
         assert_eq!(
-            x.into(),
+            value,
             F::ZERO,
             "constraint not satisfied at instance {}, row {}",
             self.instance_index,
@@ -324,58 +284,15 @@ where
         );
     }
 
-    fn public_values(&self) -> &[Self::PublicVar] {
-        self.public_values
-    }
-
-    fn periodic_values(&self) -> &[Self::PeriodicVar] {
-        self.periodic_values
-    }
-}
-
-impl<F, EF> ExtensionBuilder for DebugConstraintBuilder<'_, F, EF>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-{
-    type EF = EF;
-    type ExprEF = EF;
-    type VarEF = EF;
-
-    fn assert_zero_ext<I>(&mut self, x: I)
-    where
-        I: Into<Self::ExprEF>,
-    {
+    fn emit_ext(&mut self, value: EF) {
         if self.check_extension_constraints {
             assert_eq!(
-                x.into(),
+                value,
                 EF::ZERO,
                 "ext constraint not satisfied at instance {}, row {}",
                 self.instance_index,
                 self.row_index
             );
         }
-    }
-}
-
-impl<'a, F, EF> PermutationAirBuilder for DebugConstraintBuilder<'a, F, EF>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-{
-    type MP = RowWindow<'a, EF>;
-    type RandomVar = EF;
-    type PermutationVar = EF;
-
-    fn permutation(&self) -> Self::MP {
-        self.permutation
-    }
-
-    fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        self.randomness
-    }
-
-    fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.permutation_values
     }
 }

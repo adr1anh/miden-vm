@@ -6,7 +6,7 @@ use miden_core::{
 };
 use miden_crypto::field::PrimeCharacteristicRing;
 use miden_stark::air::{
-    AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess,
+    AirBuilder, AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess,
     symbolic::{AirLayout, SymbolicAirBuilder},
 };
 use p3_matrix::dense::RowMajorMatrix;
@@ -85,8 +85,6 @@ impl BaseAir<F> for TestAir {
 }
 
 impl LiftedAir<F, EF> for TestAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         2
     }
@@ -98,6 +96,12 @@ impl LiftedAir<F, EF> for TestAir {
     fn num_aux_values(&self) -> usize {
         self.boundaries
     }
+}
+
+impl AirKernel<F, EF> for TestAir {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let mut expression: AB::Expr = {
@@ -173,8 +177,6 @@ impl BaseAir<F> for MockPreprocessedAir {
 }
 
 impl LiftedAir<F, EF> for MockPreprocessedAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         Some(2)
     }
@@ -190,6 +192,12 @@ impl LiftedAir<F, EF> for MockPreprocessedAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<F, EF> for MockPreprocessedAir {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let preprocessed = builder.preprocessed();
@@ -200,8 +208,6 @@ impl LiftedAir<F, EF> for MockPreprocessedAir {
 }
 
 impl LiftedAir<F, EF> for MockAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         2
     }
@@ -213,6 +219,12 @@ impl LiftedAir<F, EF> for MockAir {
     fn num_aux_values(&self) -> usize {
         1
     }
+}
+
+impl AirKernel<F, EF> for MockAir {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -260,8 +272,6 @@ impl BaseAir<F> for MockPeriodicAir {
 }
 
 impl LiftedAir<F, EF> for MockPeriodicAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         2
     }
@@ -273,6 +283,12 @@ impl LiftedAir<F, EF> for MockPeriodicAir {
     fn num_aux_values(&self) -> usize {
         1
     }
+}
+
+impl AirKernel<F, EF> for MockPeriodicAir {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -333,8 +349,6 @@ impl BaseAir<F> for MockSharedBasisAir {
 }
 
 impl LiftedAir<F, EF> for MockSharedBasisAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         2
     }
@@ -346,6 +360,12 @@ impl LiftedAir<F, EF> for MockSharedBasisAir {
     fn num_aux_values(&self) -> usize {
         1
     }
+}
+
+impl AirKernel<F, EF> for MockSharedBasisAir {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -1015,8 +1035,6 @@ impl BaseAir<F> for CountedCubicAir {
 }
 
 impl LiftedAir<F, EF> for CountedCubicAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn aux_width(&self) -> usize {
         0
     }
@@ -1028,6 +1046,12 @@ impl LiftedAir<F, EF> for CountedCubicAir {
     fn num_randomness(&self) -> usize {
         2
     }
+}
+
+impl AirKernel<F, EF> for CountedCubicAir {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         self.eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

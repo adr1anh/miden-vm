@@ -42,8 +42,8 @@ use miden_precompiles::Keccak256Precompile;
 use miden_stark::{
     air,
     air::{
-        AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-        ProverAir,
+        AirKernel, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+        LiftedAirBuilder, ProverAir,
     },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
@@ -316,8 +316,6 @@ impl crate::equations::Equations for KeccakNodeAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -329,6 +327,12 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for KeccakNodeAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

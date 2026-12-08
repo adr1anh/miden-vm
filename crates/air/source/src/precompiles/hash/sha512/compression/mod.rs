@@ -18,7 +18,7 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupFrame, LookupGroup, LookupMessage, build_logup_aux_trace,
@@ -154,8 +154,6 @@ impl crate::equations::Equations for Sha512CompressionAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for Sha512CompressionAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn max_periodic_length(&self) -> usize {
         MAX_PERIODIC_LENGTH
     }
@@ -169,6 +167,13 @@ impl LiftedAir<Felt, QuadFelt> for Sha512CompressionAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for Sha512CompressionAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
         ConstraintLookupBuilder::eval(builder, self);

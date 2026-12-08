@@ -1,5 +1,6 @@
-//! [`LiftedAir`] evaluates a relation, [`ProverAir`] constructs its auxiliary witness,
-//! and [`MultiAir`] describes a collection of relations and their cross-AIR behavior.
+//! [`LiftedAir`] declares the layout, [`AirKernel`] evaluates the relation, [`ProverAir`]
+//! constructs its auxiliary witness, and [`MultiAir`] describes a collection of relations and their
+//! cross-AIR behavior.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -9,49 +10,21 @@ use p3_field::{Algebra, ExtensionField, Field};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::air::{
-    LiftedAirBuilder,
+    AssertionSink, Frame, Inputs, LiftedAirBuilder, UniformInputs,
     symbolic::{
         AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
     },
 };
 
-/// Inputs that stay fixed throughout one AIR evaluation pass.
-///
-/// Values use the evaluator's base and extension expression types. Symbolic callers supply
-/// expressions, while concrete callers supply scalar or packed field values.
-pub struct EvalInputs<'a, B, E> {
-    /// This AIR's public inputs, in the order returned by `builder.public_values()`.
-    pub public_values: &'a [B],
-    /// Auxiliary-trace challenges, in the order returned by `builder.permutation_randomness()`.
-    pub challenges: &'a [E],
-    /// Auxiliary boundary values returned by `builder.permutation_values()`.
-    pub aux_values: &'a [E],
-}
-
-/// Trace layout and constraint evaluation for the lifted STARK protocol.
+/// Trace layout for the lifted STARK protocol.
 ///
 /// The protocol requires a positive auxiliary width. Only [`ProverAir`] implementations
 /// need to construct the corresponding trace.
-///
-/// # Evaluation
-///
-/// Constraint structure and input indexing must depend only on the AIR configuration and declared
-/// dimensions. Preparation and evaluation must preserve the constraints and their order across
-/// scalar, packed, and symbolic expression types. Symbolic preparation must retain input
-/// dependencies in its expressions so degree analysis and constraint capture see the complete
-/// relation.
-///
-/// The default [`constraint_degree`](Self::constraint_degree) evaluates symbolically with the
-/// declared dimensions. Use [`crate::air::debug::check_builder_shape`] to check that a concrete
-/// builder has matching dimensions before evaluation.
 ///
 /// # Type Parameters
 /// - `F`: Base field
 /// - `EF`: Extension field (for aux trace challenges and aux values)
 pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
-    /// Data shared by row evaluations with the same inputs. Use `()` when no preparation is needed.
-    type EvalData<B: Algebra<F>, E: Algebra<B>>: Default;
-
     /// Log2 of the fixed native height of this AIR's preprocessed matrix, or `None` if it has none.
     ///
     /// Return `None` when [`BaseAir::preprocessed_width`] is zero. Otherwise return
@@ -114,20 +87,40 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
             num_periodic_columns: self.periodic_columns().len(),
         }
     }
+}
+
+/// Evaluate a relation with state prepared once for a fixed set of uniform inputs.
+///
+/// Verification and symbolic capture require evaluation, independently of whether this type
+/// can construct an auxiliary witness. The prover additionally requires [`ProverAir`].
+///
+/// # Evaluation
+///
+/// Constraint structure and input indexing must depend only on the AIR configuration and declared
+/// dimensions. Preparation and evaluation must preserve the constraints and their order across
+/// scalar, packed, and symbolic expression types. Symbolic preparation must retain input
+/// dependencies in its expressions so degree analysis and constraint capture see the complete
+/// relation.
+///
+/// The default [`constraint_degree`](Self::constraint_degree) evaluates symbolically with the
+/// declared dimensions. Use [`crate::air::debug::check_builder_shape`] to check that a concrete
+/// builder has matching dimensions before evaluation.
+pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
+    /// Data shared by row evaluations with the same inputs. Use `()` when no preparation is needed.
+    type Prepared<B: Algebra<F>, E: Algebra<B>>;
 
     /// Prepare data for a pass over this AIR's constraints.
     ///
     /// The input lengths are [`num_public_values`](BaseAir::num_public_values),
-    /// [`num_randomness`](Self::num_randomness), and [`num_aux_values`](Self::num_aux_values).
-    /// Call once per evaluation batch, using the same expression types as its builders. The data
-    /// can be reused while the AIR configuration and all input values remain unchanged.
-    /// The parallel prover requires its packed `EvalData` to be `Sync`.
+    /// [`num_randomness`](LiftedAir::num_randomness), and
+    /// [`num_aux_values`](LiftedAir::num_aux_values). Call once per evaluation batch, using the
+    /// same expression types as its builders. The data can be reused while the AIR
+    /// configuration and all input values remain unchanged. The parallel prover requires its
+    /// packed `Prepared` to be `Sync`. Kernels without cached expressions return `()` explicitly.
     fn prepare<B: Algebra<F>, E: Algebra<B>>(
         &self,
-        _inputs: EvalInputs<'_, B, E>,
-    ) -> Self::EvalData<B, E> {
-        Default::default()
-    }
+        inputs: UniformInputs<'_, B, E>,
+    ) -> Self::Prepared<B, E>;
 
     /// Evaluate all constraints using data from [`prepare`](Self::prepare).
     ///
@@ -136,8 +129,27 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     fn eval<AB: LiftedAirBuilder<F = F>>(
         &self,
         builder: &mut AB,
-        data: &Self::EvalData<AB::Expr, AB::ExprEF>,
+        data: &Self::Prepared<AB::Expr, AB::ExprEF>,
     );
+
+    /// Evaluate one concrete row with the inputs and prepared data bound to this pass.
+    ///
+    /// The default forwards to [`eval`](Self::eval) through a borrowed row builder.
+    /// Generated kernels can consume the frame directly. Both paths must emit the same
+    /// assertions in the same order, including when `eval` is used for symbolic capture.
+    fn eval_row<S: AssertionSink<F = F>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        prepared: &Self::Prepared<S::Expr, S::ExtExpr>,
+    ) where
+        EF: ExtensionField<F>,
+        S::Expr: Copy + Send + Sync,
+        S::ExtExpr: Algebra<EF> + Copy + Send + Sync,
+    {
+        self.eval(&mut super::session::RowBuilder::<EF, S>::new(frame, inputs, sink), prepared);
+    }
 
     /// Symbolic constraint degree multiples, split into base-field and
     /// extension-field maxima (see [`ConstraintDegrees`]).
@@ -184,7 +196,7 @@ pub struct AuxTrace<EF> {
 
 /// Construct concrete auxiliary witnesses for proving and local constraint checks.
 ///
-/// Symbolic capture and verification only require [`LiftedAir`]. Implement this trait
+/// Symbolic capture and verification only require [`AirKernel`]. Implement this trait
 /// when the AIR also knows how to produce its auxiliary columns and exports.
 pub trait ProverAir<F: Field, EF>: LiftedAir<F, EF> {
     /// Build [`LiftedAir::aux_width`] columns at the main trace's height and return
@@ -210,7 +222,7 @@ impl ConstraintDegrees {
     pub fn from_air<F, EF, A>(air: &A) -> Self
     where
         F: Field,
-        A: LiftedAir<F, EF>,
+        A: AirKernel<F, EF>,
     {
         let mut builder = SymbolicAirBuilder::<F>::new(air.air_layout());
         eval_air(air, &mut builder);
@@ -255,7 +267,7 @@ impl ConstraintCounts {
     pub fn from_air<F, EF, A>(air: &A) -> Self
     where
         F: Field,
-        A: LiftedAir<F, EF>,
+        A: AirKernel<F, EF>,
     {
         let mut builder = SymbolicAirBuilder::<F>::new(air.air_layout());
         eval_air(air, &mut builder);
@@ -305,7 +317,7 @@ where
     EF: ExtensionField<F>,
 {
     /// AIR type. Heterogeneous AIRs are expressed via caller-defined enum wrappers.
-    type Air: LiftedAir<F, EF>;
+    type Air: AirKernel<F, EF>;
 
     /// The AIRs in instance order — the single source of that ordering.
     fn airs(&self) -> &[Self::Air];
