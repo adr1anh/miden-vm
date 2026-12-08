@@ -30,6 +30,9 @@ impl<EF: ExtensionField<Felt>> MultiAir<Felt, EF> for MidenMultiAir {
     fn airs(&self) -> &[MidenAir] {
         &AIRS
     }
+    fn max_quotient_chunks(&self) -> Option<usize> {
+        Some(super::security::AIR_SHAPE.num_quotient_chunks as usize)
+    }
     fn max_aux_inputs(&self) -> usize {
         source::statement::max_aux_inputs()
     }

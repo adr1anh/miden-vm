@@ -14,11 +14,7 @@ use miden_air_definitions::{
     vm::{AIRS, MidenAir},
 };
 use miden_constraint_compiler::ir::{GraphBuilder, auxiliary, capture_into, capture_into_with};
-use miden_core::{Felt, field::QuadFelt};
-use miden_stark::{
-    air::{BaseAir, LiftedAir},
-    lookup::eval_lookup_builder,
-};
+use miden_stark::{air::Air, lookup::eval_lookup};
 
 #[test]
 fn auxiliary_identities_fit_the_lookup_budget() {
@@ -30,15 +26,16 @@ fn auxiliary_identities_fit_the_lookup_budget() {
     for air in AIRS {
         let mut builder = GraphBuilder::new();
         let full = capture_into(&air, &mut builder);
-        let lookup = capture_into_with(&air, &mut builder, |b| {
-            eval_lookup_builder(b, &air);
+        let lookup = capture_into_with(&air, &mut builder, |frame, inputs, sink| {
+            eval_lookup(&air, frame, inputs, sink);
         });
+        let spec = air.spec();
         let degree = auxiliary::beta_degree_bound(
             &builder.freeze(),
-            &full.ext_roots,
-            &lookup.ext_roots,
-            LiftedAir::<Felt, QuadFelt>::aux_width(&air),
-            &air.periodic_columns(),
+            full.extension_roots(),
+            lookup.extension_roots(),
+            spec.aux_width,
+            &spec.periodic_columns,
         )
         .unwrap_or_else(|error| panic!("{air:?}: {error}"));
         let expected_degree = match air {

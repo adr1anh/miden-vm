@@ -1,5 +1,5 @@
 //! Rust-evaluator backend: emits a captured constraint graph as a flat,
-//! builder-generic Rust module.
+//! sink-generic Rust module.
 //!
 //! Each evaluator memoizes node results and emits bindings at first use: leaves named `h{n}`
 //! in first-use order, operations named `b{id}` (base) or `e{id}` (ext). Each constraint assertion
@@ -14,19 +14,19 @@
 //! Emission is deterministic: the same graph always produces byte-identical
 //! output (crate invariant 3).
 //!
-//! Representation: trace-window reads stay the builder's Copy `Var`/`VarEF`
-//! rather than promoting to `Expr`, mirroring the hand-written eval and avoiding
-//! an `Expr` materialization per trace cell on builders where the two differ.
+//! Frame elements are expressions duplicated into owned bindings. One native ABI uses the
+//! shared preparation, global assertion scheduler and arithmetic specialization machinery.
 //!
 //! Class handling: base subexpressions stay in `AB::Expr` and are promoted to
-//! `AB::ExprEF` exactly where an ext op consumes them. Since the builder bound
+//! `AB::ExtExpr` exactly where an ext op consumes them. Since the builder bound
 //! does not name `EF`, only ext constants liftable from the base field can be
 //! emitted (enforced at generation time).
 //!
 //! Challenge-only expressions can be prepared once and reused across row evaluations. Shared IR
 //! analysis identifies their dependencies; a native preparation plan assigns cached results to
 //! slots. Preparation and row emission consume that same plan.
-//! [`emit_optimized_module`] also specializes single-use arithmetic while preserving cached terms.
+//! [`emit_optimized_module`] also specializes single-use arithmetic while preserving cached
+//! terms.
 
 use std::fmt::Write as _;
 
@@ -39,7 +39,7 @@ mod preparation;
 use plan::{Coefficient, DotKind, Piece, Plan, Rewrite};
 
 /// One AIR to emit an evaluator function for.
-pub struct AirEvaluator<'a> {
+pub(super) struct AirEvaluator<'a> {
     /// Suffix of the emitted function name (`eval_{name}`).
     pub name: &'a str,
     /// Label used in the function's doc comment, e.g. `MidenAir::CORE`.
@@ -59,7 +59,8 @@ pub struct AirEvaluator<'a> {
 /// Panics if the inputs break capture's guarantees: a class-invariant violation,
 /// an out-of-range or duplicate global constraint index, or an ext constant with
 /// non-base coefficients (not representable under the builder bound).
-pub fn emit_module(header: &str, evals: &[AirEvaluator<'_>]) -> String {
+#[cfg(test)]
+fn emit_module(header: &str, evals: &[AirEvaluator<'_>]) -> String {
     emit_module_with_plan(header, evals, false)
 }
 
@@ -67,7 +68,7 @@ pub fn emit_module(header: &str, evals: &[AirEvaluator<'_>]) -> String {
 ///
 /// Single-use products and sums may be fused or factored. Shared nodes, prepared terms, and
 /// assertion metadata are preserved; the captured graph is unchanged.
-pub fn emit_optimized_module(header: &str, evals: &[AirEvaluator<'_>]) -> String {
+pub(super) fn emit_optimized_module(header: &str, evals: &[AirEvaluator<'_>]) -> String {
     emit_module_with_plan(header, evals, true)
 }
 
@@ -79,63 +80,44 @@ fn emit_module_with_plan(header: &str, evals: &[AirEvaluator<'_>], optimized: bo
         let plan = PreparationPlan::new(eval.graph, eval.constraints);
         let terms = plan.terms();
         let mut preparation = Emitter::new(EmissionMode::Preparation(&plan));
-        let values: Vec<_> = terms
-            .iter()
-            .map(|&id| as_expr(&preparation.token(id), preparation.types()))
-            .collect();
+        let values: Vec<_> = terms.iter().map(|&id| operand(&preparation.token(id))).collect();
+        let capacity = format!("{}_PREPARED_TERMS", eval.name.to_ascii_uppercase());
+        writeln!(out, "\npub const {capacity}: usize = {};", terms.len()).unwrap();
         writeln!(out, "\n/// Prepare the challenge-only expressions for `{}`.", eval.air_label)
             .unwrap();
-        writeln!(out, "pub fn precompute_{}<B: PrimeCharacteristicRing, E: Algebra<B>>(challenges: &[E]) -> [E; {}] {{", eval.name, terms.len()).unwrap();
-        writeln!(out, "    let _ = challenges;").unwrap();
+        writeln!(out, "pub fn precompute_{}<B: Algebra<Felt>, E: Algebra<B>>(inputs: UniformInputs<'_, B, E>) -> [E; {capacity}] {{", eval.name).unwrap();
+        writeln!(out, "    let challenges = inputs.challenges;\n    let _ = challenges;").unwrap();
         for line in preparation.lines {
             writeln!(out, "{line}").unwrap();
         }
         writeln!(out, "    [{}]\n}}", values.join(", ")).unwrap();
 
-        emit_evaluator(eval, &mut out, &plan, optimized);
+        emit_evaluator(eval, &mut out, &plan, optimized, &capacity);
     }
     out
 }
 
 const MODULE_IMPORTS: &str = r"
 use miden_core::Felt;
-use miden_crypto::field::PrimeCharacteristicRing;
-use miden_stark::air::{LiftedAirBuilder, WindowAccess};
-use p3_field::Dup;
+use miden_crypto::field::PrimeCharacteristicRing as _;
+use miden_stark::air::{AssertionSink, Frame, Inputs, UniformInputs};
+use p3_field::Dup as _;
 ";
 
-/// Opens every evaluator function: window handles over the main and aux trace
-/// slices. `m1`/`a0`/`a1` may be unused by a given AIR, hence the `let _`.
-const FN_PROLOGUE: &str = r"    let main = builder.main();
-    let m0 = main.current_slice();
-    let m1 = main.next_slice();
-    let aux = builder.permutation();
-    let a0 = aux.current_slice();
-    let a1 = aux.next_slice();
-    let _ = (&m1, &a0, &a1);";
+const FN_PROLOGUE: &str = r"    let m0 = frame.main.current;
+    let m1 = frame.main.next;
+    let a0 = frame.aux.current;
+    let a1 = frame.aux.next;
+    let _ = (&m0, &m1, &a0, &a1, &inputs, &terms);";
 
-const PREPROCESSED_PROLOGUE: &str = r"    let preprocessed = builder.preprocessed().clone();
-    let p0 = preprocessed.current_slice();
-    let p1 = preprocessed.next_slice();
-    let _ = &p1;";
-
-/// Whether a binding is a Copy builder `Var`/`VarEF` (a trace-window read) or a
-/// materialized `Expr`/`ExprEF` (every op result and every non-trace leaf).
-///
-/// A `Var` reuses for free (Copy) and stays bare in base arithmetic; an `Expr`
-/// is reused via `.dup()`. The [`operand`], [`as_expr`], and [`lift_base_to_ext`]
-/// renderers turn a [`Token`] into source under this distinction.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Repr {
-    Var,
-    Expr,
-}
+const PREPROCESSED_PROLOGUE: &str = r"    let p0 = frame.preprocessed.current;
+    let p1 = frame.preprocessed.next;
+    let _ = (&p0, &p1);";
 
 /// One emitted graph node: its class, representation, and identifier.
 #[derive(Clone)]
 struct Token {
     class: Class,
-    repr: Repr,
     /// The emitted identifier — `h{n}` for a leaf, `b{id}`/`e{id}` for an op.
     code: String,
 }
@@ -146,37 +128,14 @@ struct ExprTypes {
     ext: &'static str,
 }
 
-/// Render an expression in its own field class, promoting trace variables where necessary.
-/// Extension variables use `Into` because their builder contract does not require `From`.
-fn as_expr(t: &Token, types: ExprTypes) -> String {
-    match t.repr {
-        Repr::Expr => format!("{}.dup()", t.code),
-        Repr::Var => match t.class {
-            Class::Base => format!("{}::from({})", types.base, t.code),
-            Class::Ext => format!("Into::<{}>::into({})", types.ext, t.code),
-        },
-    }
-}
-
-/// Lift a base-class token into the extension expression type. Promote a base variable to a
-/// base expression first; `Algebra` supplies both conversions.
 fn lift_base_to_ext(t: &Token, types: ExprTypes) -> String {
-    debug_assert!(matches!(t.class, Class::Base), "lift_base_to_ext on a non-base token");
-    match t.repr {
-        Repr::Expr => format!("{}::from({}.dup())", types.ext, t.code),
-        Repr::Var => format!("{}::from({}::from({}))", types.ext, types.base, t.code),
-    }
+    debug_assert!(matches!(t.class, Class::Base));
+    format!("{}::from({}.dup())", types.ext, t.code)
 }
 
-/// Render `t` as an operand that may stay a `Var`: bare when it is a Copy `Var`
-/// leaf, else `.dup()`. Valid only where the consuming context accepts the `Var`
-/// directly — base arithmetic, or `Into`-bounded sinks (`assert_zero`,
-/// `assert_zero_ext`).
+/// Every native operand already owns an expression; reuse it by Dup.
 fn operand(t: &Token) -> String {
-    match t.repr {
-        Repr::Var => t.code.clone(),
-        Repr::Expr => format!("{}.dup()", t.code),
-    }
+    format!("{}.dup()", t.code)
 }
 
 #[derive(Clone, Copy)]
@@ -219,7 +178,7 @@ impl<'g> Emitter<'g> {
     fn types(&self) -> ExprTypes {
         match self.mode {
             EmissionMode::Preparation(_) => ExprTypes { base: "B", ext: "E" },
-            EmissionMode::Row(_) => ExprTypes { base: "AB::Expr", ext: "AB::ExprEF" },
+            EmissionMode::Row(_) => ExprTypes { base: "AB::Expr", ext: "AB::ExtExpr" },
         }
     }
 
@@ -245,8 +204,7 @@ impl<'g> Emitter<'g> {
     }
 
     /// Emit `let h{n} = expr;` — or `let h{n}: ty = expr;` when `ty` is given —
-    /// with a fresh `h{n}` name that it returns. A `Var` leaf passes no `ty` so
-    /// its type is inferred from the trace-window read and stays `Copy`.
+    /// with a fresh `h{n}` name that it returns.
     fn hoist(&mut self, ty: Option<&str>, expr: String) -> String {
         let name = format!("h{}", self.hoisted);
         self.hoisted += 1;
@@ -261,53 +219,60 @@ impl<'g> Emitter<'g> {
     fn base_leaf(&mut self, expr: String) -> Token {
         Token {
             class: Class::Base,
-            repr: Repr::Expr,
             code: self.hoist(Some(self.types().base), expr),
         }
     }
 
-    /// A materialized ext `ExprEF` leaf.
+    /// A materialized extension expression leaf.
     fn ext_leaf(&mut self, expr: String) -> Token {
         Token {
             class: Class::Ext,
-            repr: Repr::Expr,
             code: self.hoist(Some(self.types().ext), expr),
         }
     }
 
-    /// A Copy base `Var` leaf (a main trace-window read), bound bare.
-    fn base_var_leaf(&mut self, expr: String) -> Token {
-        Token {
-            class: Class::Base,
-            repr: Repr::Var,
-            code: self.hoist(None, expr),
-        }
-    }
-
-    /// A Copy ext `VarEF` leaf (an aux trace-window read), bound bare.
-    fn ext_var_leaf(&mut self, expr: String) -> Token {
-        Token {
-            class: Class::Ext,
-            repr: Repr::Var,
-            code: self.hoist(None, expr),
-        }
-    }
-
     fn leaf_token(&mut self, leaf: Leaf) -> Token {
+        if matches!(self.mode, EmissionMode::Row(_)) {
+            // Native rows already contain expressions. Materialize them by Dup so no borrowed
+            // input element is moved or accidentally treated as a Copy upstream variable.
+            match leaf {
+                Leaf::Preprocessed { offset, index } => {
+                    return self.base_leaf(format!("p{offset}[{index}].dup()"));
+                },
+                Leaf::Main { offset, index } => {
+                    return self.base_leaf(format!("m{offset}[{index}].dup()"));
+                },
+                Leaf::Aux { offset, index } => {
+                    return self.ext_leaf(format!("a{offset}[{index}].dup()"));
+                },
+                Leaf::Public(index) => {
+                    return self.base_leaf(format!("inputs.public_values[{index}].dup()"));
+                },
+                Leaf::Periodic(index) => {
+                    return self.base_leaf(format!("frame.periodic[{index}].dup()"));
+                },
+                Leaf::IsFirst => return self.base_leaf("frame.first_row()".to_string()),
+                Leaf::IsLast => return self.base_leaf("frame.last_row()".to_string()),
+                Leaf::IsTransition => return self.base_leaf("frame.transition()".to_string()),
+                Leaf::Challenge(index) => {
+                    return self.ext_leaf(format!("inputs.challenges[{index}].dup()"));
+                },
+                Leaf::PermValue(index) => {
+                    return self.ext_leaf(format!("inputs.exports[{index}].dup()"));
+                },
+                Leaf::BaseConst(_) | Leaf::ExtConst(_) | Leaf::ExtBase(_) => (),
+            }
+        }
         match leaf {
-            Leaf::Preprocessed { offset, index } => {
-                self.base_var_leaf(format!("p{offset}[{index}]"))
-            },
-            Leaf::Main { offset, index } => self.base_var_leaf(format!("m{offset}[{index}]")),
-            Leaf::Public(index) => {
-                self.base_leaf(format!("builder.public_values()[{index}].into()"))
-            },
-            Leaf::Periodic(index) => {
-                self.base_leaf(format!("builder.periodic_values()[{index}].into()"))
-            },
-            Leaf::IsFirst => self.base_leaf("builder.is_first_row()".to_string()),
-            Leaf::IsLast => self.base_leaf("builder.is_last_row()".to_string()),
-            Leaf::IsTransition => self.base_leaf("builder.is_transition()".to_string()),
+            Leaf::Preprocessed { .. }
+            | Leaf::Main { .. }
+            | Leaf::Public(_)
+            | Leaf::Periodic(_)
+            | Leaf::IsFirst
+            | Leaf::IsLast
+            | Leaf::IsTransition
+            | Leaf::Aux { .. }
+            | Leaf::PermValue(_) => unreachable!("row-dependent leaf in preparation"),
             Leaf::BaseConst(raw) => {
                 if matches!(self.mode, EmissionMode::Preparation(_)) {
                     self.base_leaf(format!("B::from_u64({raw})"))
@@ -315,19 +280,7 @@ impl<'g> Emitter<'g> {
                     self.base_leaf(format!("AB::Expr::from(Felt::from_u64({raw}))"))
                 }
             },
-            Leaf::Aux { offset, index } => self.ext_var_leaf(format!("a{offset}[{index}]")),
-            Leaf::Challenge(index) => {
-                if matches!(self.mode, EmissionMode::Preparation(_)) {
-                    self.ext_leaf(format!("challenges[{index}].dup()"))
-                } else {
-                    self.ext_leaf(format!("builder.permutation_randomness()[{index}].into()"))
-                }
-            },
-            Leaf::PermValue(index) => {
-                // PermutationVar is Clone-only (not Copy), so it cannot be kept as
-                // a reusable Var; it stays a materialized ExprEF via `.clone().into()`.
-                self.ext_leaf(format!("builder.permutation_values()[{index}].clone().into()"))
-            },
+            Leaf::Challenge(index) => self.ext_leaf(format!("challenges[{index}].dup()")),
             Leaf::ExtConst([c0, c1]) => {
                 // The builder bound does not name EF, so only constants liftable
                 // from the base field can be emitted.
@@ -335,7 +288,11 @@ impl<'g> Emitter<'g> {
                 if matches!(self.mode, EmissionMode::Preparation(_)) {
                     self.ext_leaf(format!("E::from(B::from_u64({c0}))"))
                 } else {
-                    self.ext_leaf(format!("AB::ExprEF::from(AB::Expr::from(Felt::from_u64({c0})))"))
+                    let types = self.types();
+                    self.ext_leaf(format!(
+                        "{}::from({}::from(Felt::from_u64({c0})))",
+                        types.ext, types.base
+                    ))
                 }
             },
             Leaf::ExtBase(inner) => self.token(inner),
@@ -359,37 +316,26 @@ impl<'g> Emitter<'g> {
         let types = self.types();
         let rhs = match class {
             Class::Base => match &yt {
-                // `AB::Var` has no `Neg`, so a Var operand is promoted by `as_expr`.
-                None => format!("-{}", as_expr(&xt, types)),
-                // Base arithmetic accepts a `Var` on either side directly
-                // (`AB::Var`'s own ops and `AB::Expr: Algebra<AB::Var>`), so
-                // operands stay bare where they are Vars.
+                None => format!("-{}", operand(&xt)),
                 Some(yt) => format!("{} {} {}", operand(&xt), sym(op), operand(yt)),
             },
             Class::Ext => match &yt {
                 None => match xt.class {
-                    Class::Ext => format!("-{}", as_expr(&xt, types)),
+                    Class::Ext => format!("-{}", operand(&xt)),
                     Class::Base => format!("-{}", lift_base_to_ext(&xt, types)),
                 },
                 Some(yt) => match (xt.class, yt.class) {
                     // The ext operand drives; the other side is rendered as an
-                    // `Expr` in its own class (`AB::ExprEF: Algebra<AB::Expr>`
+                    // `Expr` in its own class (`AB::ExtExpr: Algebra<AB::Expr>`
                     // consumes a base `Expr`).
-                    (Class::Ext, _) => {
-                        format!("{} {} {}", as_expr(&xt, types), sym(op), as_expr(yt, types))
-                    },
+                    (Class::Ext, _) => format!("{} {} {}", operand(&xt), sym(op), operand(yt)),
                     // Commutative ops flip so the ext operand drives the
                     // mixed-op impl; subtraction promotes the base operand.
                     (Class::Base, Class::Ext) if op != OpKind::Sub => {
-                        format!("{} {} {}", as_expr(yt, types), sym(op), as_expr(&xt, types))
+                        format!("{} {} {}", operand(yt), sym(op), operand(&xt))
                     },
                     (Class::Base, _) => {
-                        format!(
-                            "{} {} {}",
-                            lift_base_to_ext(&xt, types),
-                            sym(op),
-                            as_expr(yt, types)
-                        )
+                        format!("{} {} {}", lift_base_to_ext(&xt, types), sym(op), operand(yt))
                     },
                 },
             },
@@ -404,7 +350,6 @@ impl<'g> Emitter<'g> {
         self.lines.push(format!("    let {prefix}{} = {rhs};", id.index()));
         Token {
             class,
-            repr: Repr::Expr,
             code: format!("{prefix}{}", id.index()),
         }
     }
@@ -414,14 +359,15 @@ impl<'g> Emitter<'g> {
         if class == Class::Ext && token.class == Class::Base {
             lift_base_to_ext(&token, self.types())
         } else {
-            as_expr(&token, self.types())
+            operand(&token)
         }
     }
 
     fn rewrite_rhs(&mut self, class: Class, rewrite: Rewrite) -> String {
+        let types = self.types();
         let ty = match class {
-            Class::Base => "AB::Expr",
-            Class::Ext => "AB::ExprEF",
+            Class::Base => types.base,
+            Class::Ext => types.ext,
         };
         match rewrite {
             Rewrite::Square(id) => format!("{}.square()", self.expr(id, class)),
@@ -454,7 +400,7 @@ impl<'g> Emitter<'g> {
                 let common = self.expr(common, factor);
                 let left = self.expr(left, sum);
                 let right = self.expr(right, sum);
-                // `AB::ExprEF: Algebra<AB::Expr>` takes a base factor on the right.
+                // `AB::ExtExpr: Algebra<AB::Expr>` takes a base factor on the right.
                 if factor == Class::Base && sum == Class::Ext {
                     format!("({left} + {right}) * {common}")
                 } else {
@@ -474,7 +420,7 @@ impl<'g> Emitter<'g> {
                                 .iter()
                                 .map(|&(_, coefficient)| match coefficient {
                                     Coefficient::Scalar(c) => format!("Felt::from_u64({c})"),
-                                    Coefficient::One => "AB::Expr::ONE".to_string(),
+                                    Coefficient::One => format!("{}::ONE", types.base),
                                     Coefficient::Node(id) => self.expr(
                                         id,
                                         if kind == DotKind::Mixed { Class::Base } else { class },
@@ -487,7 +433,10 @@ impl<'g> Emitter<'g> {
                                     format!("<{ty} as Algebra<Felt>>::mixed_dot_product::<{n}>")
                                 },
                                 DotKind::Mixed => {
-                                    format!("<{ty} as Algebra<AB::Expr>>::mixed_dot_product::<{n}>")
+                                    format!(
+                                        "<{ty} as Algebra<{}>>::mixed_dot_product::<{n}>",
+                                        types.base
+                                    )
                                 },
                             };
                             format!(
@@ -510,20 +459,6 @@ impl<'g> Emitter<'g> {
     }
 }
 
-/// Place a value at its global constraint index, validating range and
-/// uniqueness. With every index placed exactly once, index density follows by
-/// pigeonhole.
-fn place<T>(slots: &mut [Option<T>], global: usize, value: T) {
-    assert!(
-        global < slots.len(),
-        "global constraint index {global} out of range ({} constraints)",
-        slots.len()
-    );
-    assert!(slots[global].is_none(), "duplicate global constraint index {global}");
-    slots[global] = Some(value);
-}
-
-/// Binary-operator symbol; `Neg` is emitted as a prefix, never through here.
 fn sym(op: OpKind) -> char {
     match op {
         OpKind::Add => '+',
@@ -539,47 +474,37 @@ fn emit_evaluator(
     out: &mut String,
     preparation: &PreparationPlan<'_>,
     optimized: bool,
+    capacity: &str,
 ) {
-    // Order the constraint roots by global index; emission then walks them in
-    // that order, so the asserts replay the hand-written eval's layout (and
-    // alpha assignment) exactly.
-    let cons = eval.constraints;
-    let total = cons.base_roots.len() + cons.ext_roots.len();
-    let mut roots: Vec<Option<(NodeId, bool)>> = vec![None; total];
-    for (local, &global) in cons.base_global_indices.iter().enumerate() {
-        place(&mut roots, global, (cons.base_roots[local], false));
-    }
-    for (local, &global) in cons.ext_global_indices.iter().enumerate() {
-        place(&mut roots, global, (cons.ext_roots[local], true));
-    }
-
     let mut e = Emitter::new(EmissionMode::Row(preparation));
     if optimized {
-        e.plan = Some(Plan::new(eval.graph, cons, preparation.terms()));
+        e.plan = Some(Plan::new(eval.graph, eval.constraints, preparation.terms()));
     }
-    for entry in roots {
-        let (root, is_ext) = entry.expect("every global constraint index must be assigned");
+    for &(class, root) in &eval.constraints.roots {
         let t = e.token(root);
-        let line = if is_ext {
+        let line = if class == Class::Ext {
             match t.class {
-                Class::Ext => format!("    builder.assert_zero_ext({});", operand(&t)),
+                Class::Ext => format!("    sink.assert_zero_ext({});", operand(&t)),
                 Class::Base => {
-                    format!("    builder.assert_zero_ext({});", lift_base_to_ext(&t, e.types()))
+                    format!("    sink.assert_zero_ext({});", lift_base_to_ext(&t, e.types()))
                 },
             }
         } else {
             assert!(t.class == Class::Base, "base constraint root must be base-class");
-            format!("    builder.assert_zero({});", operand(&t))
+            format!("    sink.assert_zero({});", operand(&t))
         };
         e.lines.push(line);
     }
 
-    let term_count = preparation.terms().len();
     let schedule = if optimized {
         "with single-use arithmetic specialized at its first use."
     } else {
         "with each node's `let` placed at its first use."
     };
+    let signature = format!(
+        "pub fn eval_{}<AB: AssertionSink<F = Felt>>(frame: &Frame<'_, AB>, inputs: Inputs<'_, AB>, sink: &mut AB, terms: &[AB::ExtExpr; {capacity}]) {{",
+        eval.name
+    );
     writeln!(
         out,
         "\n/// Generated globally-CSE'd evaluator for `{}`.\n\
@@ -587,11 +512,10 @@ fn emit_evaluator(
          /// Emits constraints in the exact global order of the hand-written `eval`,\n\
          /// {schedule}\n\
          #[inline(never)]\n\
-         pub fn eval_{}<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &[AB::ExprEF]) {{",
-        eval.air_label, eval.name,
+         {signature}",
+        eval.air_label,
     )
     .unwrap();
-    writeln!(out, "    assert_eq!(terms.len(), {term_count});").unwrap();
     writeln!(out, "{FN_PROLOGUE}").unwrap();
     if eval
         .graph
@@ -612,28 +536,25 @@ mod tests {
     use miden_crypto::field::PrimeCharacteristicRing;
 
     use super::*;
-    use crate::{
-        ir::{GraphBuilder, OpCounts},
-        testing::eval_graph,
-    };
+    use crate::{ir::GraphBuilder, testing::eval_graph};
 
-    fn constraints(base: Vec<(NodeId, usize)>, ext: Vec<(NodeId, usize)>) -> CapturedConstraints {
+    pub(super) fn constraints(base: Vec<NodeId>, ext: Vec<NodeId>) -> CapturedConstraints {
         CapturedConstraints {
-            base_roots: base.iter().map(|&(r, _)| r).collect(),
-            ext_roots: ext.iter().map(|&(r, _)| r).collect(),
-            base_global_indices: base.iter().map(|&(_, g)| g).collect(),
-            ext_global_indices: ext.iter().map(|&(_, g)| g).collect(),
-            naive_base: OpCounts::default(),
-            naive_ext: OpCounts::default(),
+            roots: base
+                .into_iter()
+                .map(|root| (Class::Base, root))
+                .chain(ext.into_iter().map(|root| (Class::Ext, root)))
+                .collect(),
+            ..Default::default()
         }
     }
 
     #[test]
-    fn preprocessed_window_is_owned_before_assertions() {
+    fn preprocessed_window_is_borrowed_from_the_frame() {
         let mut builder = GraphBuilder::new();
         let preprocessed = builder.leaf(Leaf::Preprocessed { offset: 0, index: 0 });
         let graph = builder.freeze();
-        let constraints = constraints(vec![(preprocessed, 0)], vec![]);
+        let constraints = constraints(vec![preprocessed], vec![]);
         let out = emit_module(
             "//! Test module.\n",
             &[AirEvaluator {
@@ -644,7 +565,7 @@ mod tests {
             }],
         );
 
-        assert!(out.contains("let preprocessed = builder.preprocessed().clone();"));
+        assert!(out.contains("let p0 = frame.preprocessed.current;"));
     }
 
     /// Base-class emission: every base leaf kind, each binary op, unary neg,
@@ -669,9 +590,7 @@ mod tests {
         let (offset, _) = b.op(Class::Base, OpKind::Add, edges, Some(three));
         let graph = b.freeze();
 
-        // Local order (neg, sum, offset) deliberately differs from global order
-        // (sum, offset, neg): the emitted asserts must follow the global one.
-        let cons = constraints(vec![(neg, 2), (sum, 0), (offset, 1)], vec![]);
+        let cons = constraints(vec![sum, offset, neg], vec![]);
         let evals = [AirEvaluator {
             name: "base_mock",
             air_label: "MockAir::BASE",
@@ -684,13 +603,16 @@ mod tests {
         let expected = r"//! Golden test module.
 
 use miden_core::Felt;
-use miden_crypto::field::PrimeCharacteristicRing;
-use miden_stark::air::{LiftedAirBuilder, WindowAccess};
-use p3_field::Dup;
+use miden_crypto::field::PrimeCharacteristicRing as _;
+use miden_stark::air::{AssertionSink, Frame, Inputs, UniformInputs};
+use p3_field::Dup as _;
 use p3_field::Algebra;
 
+pub const BASE_MOCK_PREPARED_TERMS: usize = 0;
+
 /// Prepare the challenge-only expressions for `MockAir::BASE`.
-pub fn precompute_base_mock<B: PrimeCharacteristicRing, E: Algebra<B>>(challenges: &[E]) -> [E; 0] {
+pub fn precompute_base_mock<B: Algebra<Felt>, E: Algebra<B>>(inputs: UniformInputs<'_, B, E>) -> [E; BASE_MOCK_PREPARED_TERMS] {
+    let challenges = inputs.challenges;
     let _ = challenges;
     []
 }
@@ -700,32 +622,29 @@ pub fn precompute_base_mock<B: PrimeCharacteristicRing, E: Algebra<B>>(challenge
 /// Emits constraints in the exact global order of the hand-written `eval`,
 /// with each node's `let` placed at its first use.
 #[inline(never)]
-pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &[AB::ExprEF]) {
-    assert_eq!(terms.len(), 0);
-    let main = builder.main();
-    let m0 = main.current_slice();
-    let m1 = main.next_slice();
-    let aux = builder.permutation();
-    let a0 = aux.current_slice();
-    let a1 = aux.next_slice();
-    let _ = (&m1, &a0, &a1);
-    let h0: AB::Expr = builder.public_values()[2].into();
-    let h1: AB::Expr = builder.periodic_values()[1].into();
+pub fn eval_base_mock<AB: AssertionSink<F = Felt>>(frame: &Frame<'_, AB>, inputs: Inputs<'_, AB>, sink: &mut AB, terms: &[AB::ExtExpr; BASE_MOCK_PREPARED_TERMS]) {
+    let m0 = frame.main.current;
+    let m1 = frame.main.next;
+    let a0 = frame.aux.current;
+    let a1 = frame.aux.next;
+    let _ = (&m0, &m1, &a0, &a1, &inputs, &terms);
+    let h0: AB::Expr = inputs.public_values[2].dup();
+    let h1: AB::Expr = frame.periodic[1].dup();
     let b8 = h0.dup() + h1.dup();
-    builder.assert_zero(b8.dup());
-    let h2: AB::Expr = builder.is_last_row();
-    let h3: AB::Expr = builder.is_transition();
+    sink.assert_zero(b8.dup());
+    let h2: AB::Expr = frame.last_row();
+    let h3: AB::Expr = frame.transition();
     let b11 = h2.dup() * h3.dup();
     let h4: AB::Expr = AB::Expr::from(Felt::from_u64(3));
     let b13 = b11.dup() + h4.dup();
-    builder.assert_zero(b13.dup());
-    let h5: AB::Expr = builder.is_first_row();
-    let h6 = m1[0];
-    let h7 = m0[0];
-    let b2 = h6 - h7;
+    sink.assert_zero(b13.dup());
+    let h5: AB::Expr = frame.first_row();
+    let h6: AB::Expr = m1[0].dup();
+    let h7: AB::Expr = m0[0].dup();
+    let b2 = h6.dup() - h7.dup();
     let b4 = h5.dup() * b2.dup();
     let b5 = -b4.dup();
-    builder.assert_zero(b5.dup());
+    sink.assert_zero(b5.dup());
 }
 ";
         assert_eq!(out, expected);
@@ -753,10 +672,7 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         let (closed, _) = b.op(Class::Ext, OpKind::Sub, shifted, Some(bound));
         let graph = b.freeze();
 
-        let cons = constraints(
-            vec![],
-            vec![(flip, 0), (sub_plain, 1), (neg_promote, 2), (closed, 3), (lift, 4)],
-        );
+        let cons = constraints(vec![], vec![flip, sub_plain, neg_promote, closed, lift]);
         let out = emit_module(
             "//! Golden test module.\n",
             &[AirEvaluator {
@@ -767,32 +683,29 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
             }],
         );
 
-        let body = r"pub fn eval_ext_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &[AB::ExprEF]) {
-    assert_eq!(terms.len(), 0);
-    let main = builder.main();
-    let m0 = main.current_slice();
-    let m1 = main.next_slice();
-    let aux = builder.permutation();
-    let a0 = aux.current_slice();
-    let a1 = aux.next_slice();
-    let _ = (&m1, &a0, &a1);
-    let h0 = m0[1];
-    let h1 = a0[0];
-    let h2: AB::ExprEF = builder.permutation_randomness()[0].into();
-    let e2 = Into::<AB::ExprEF>::into(h1) + h2.dup();
-    let e5 = e2.dup() * AB::Expr::from(h0);
-    builder.assert_zero_ext(e5.dup());
-    let e7 = e2.dup() - AB::Expr::from(h0);
-    builder.assert_zero_ext(e7.dup());
-    let e8 = -AB::ExprEF::from(AB::Expr::from(h0));
-    builder.assert_zero_ext(e8.dup());
-    let e6 = AB::ExprEF::from(AB::Expr::from(h0)) - e2.dup();
-    let h3: AB::ExprEF = AB::ExprEF::from(AB::Expr::from(Felt::from_u64(7)));
+        let body = r"pub fn eval_ext_mock<AB: AssertionSink<F = Felt>>(frame: &Frame<'_, AB>, inputs: Inputs<'_, AB>, sink: &mut AB, terms: &[AB::ExtExpr; EXT_MOCK_PREPARED_TERMS]) {
+    let m0 = frame.main.current;
+    let m1 = frame.main.next;
+    let a0 = frame.aux.current;
+    let a1 = frame.aux.next;
+    let _ = (&m0, &m1, &a0, &a1, &inputs, &terms);
+    let h0: AB::Expr = m0[1].dup();
+    let h1: AB::ExtExpr = a0[0].dup();
+    let h2: AB::ExtExpr = inputs.challenges[0].dup();
+    let e2 = h1.dup() + h2.dup();
+    let e5 = e2.dup() * h0.dup();
+    sink.assert_zero_ext(e5.dup());
+    let e7 = e2.dup() - h0.dup();
+    sink.assert_zero_ext(e7.dup());
+    let e8 = -AB::ExtExpr::from(h0.dup());
+    sink.assert_zero_ext(e8.dup());
+    let e6 = AB::ExtExpr::from(h0.dup()) - e2.dup();
+    let h3: AB::ExtExpr = AB::ExtExpr::from(AB::Expr::from(Felt::from_u64(7)));
     let e10 = e6.dup() + h3.dup();
-    let h4: AB::ExprEF = builder.permutation_values()[0].clone().into();
+    let h4: AB::ExtExpr = inputs.exports[0].dup();
     let e12 = e10.dup() - h4.dup();
-    builder.assert_zero_ext(e12.dup());
-    builder.assert_zero_ext(AB::ExprEF::from(AB::Expr::from(h0)));
+    sink.assert_zero_ext(e12.dup());
+    sink.assert_zero_ext(AB::ExtExpr::from(h0.dup()));
 }
 ";
         // The module wrapper (header + imports) is pinned by the base golden;
@@ -804,22 +717,31 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
     }
 
     #[test]
-    #[should_panic(expected = "duplicate global constraint index")]
-    fn duplicate_global_index_is_rejected() {
-        let mut b = GraphBuilder::new();
-        let x = b.leaf(Leaf::Main { offset: 0, index: 0 });
-        let (r, _) = b.op(Class::Base, OpKind::Neg, x, None);
-        let graph = b.freeze();
-        let cons = constraints(vec![(r, 0), (r, 0)], vec![]);
-        emit_module(
-            "//! h.\n",
+    fn assertion_order_preserves_repeated_roots_and_their_classes() {
+        let mut builder = GraphBuilder::new();
+        let x = builder.leaf(Leaf::Main { offset: 0, index: 0 });
+        let zero = builder.leaf(Leaf::BaseConst(0));
+        let graph = builder.freeze();
+        let cons = CapturedConstraints {
+            roots: vec![(Class::Ext, x), (Class::Base, x), (Class::Ext, zero), (Class::Base, x)],
+            ..Default::default()
+        };
+        let out = emit_module(
+            "//! Test.\n",
             &[AirEvaluator {
-                name: "dup",
-                air_label: "MockAir::DUP",
+                name: "ordered",
+                air_label: "MockAir::ORDERED",
                 graph: &graph,
                 constraints: &cons,
             }],
         );
+        let assertions: Vec<_> =
+            out.lines().filter(|line| line.contains("sink.assert_zero")).collect();
+        assert_eq!(assertions.len(), 4);
+        assert!(assertions[0].contains("assert_zero_ext(AB::ExtExpr::from(h0.dup()))"));
+        assert!(assertions[1].contains("assert_zero(h0.dup())"));
+        assert!(assertions[2].contains("assert_zero_ext(AB::ExtExpr::from(h1.dup()))"));
+        assert_eq!(assertions[1], assertions[3]);
     }
 
     #[test]
@@ -828,7 +750,7 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         let mut b = GraphBuilder::new();
         let c = b.leaf(Leaf::ExtConst([1, 2]));
         let graph = b.freeze();
-        let cons = constraints(vec![], vec![(c, 0)]);
+        let cons = constraints(vec![], vec![c]);
         emit_module(
             "//! h.\n",
             &[AirEvaluator {
@@ -904,10 +826,7 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
 
     fn optimized(b: GraphBuilder, base: Vec<NodeId>, ext: Vec<NodeId>) -> String {
         let graph = b.freeze();
-        let cons = constraints(
-            base.iter().enumerate().map(|(i, &r)| (r, i)).collect(),
-            ext.iter().enumerate().map(|(i, &r)| (r, base.len() + i)).collect(),
-        );
+        let cons = constraints(base, ext);
         assert_rewrites_preserve_values(&graph, &cons);
         let out = emit_optimized_module(
             "//! Test.\n",
@@ -950,7 +869,7 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         assert!(out.contains(".double()"));
         assert!(out.contains(".mul_2exp_u64(3)"));
         assert!(out.contains(".halve()"));
-        assert!(out.contains("-AB::Expr::from(h0) + Felt::from_u64(2)"), "{out}");
+        assert!(out.contains("-h0.dup() + Felt::from_u64(2)"), "{out}");
     }
 
     #[test]
@@ -989,8 +908,8 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         assert!(out.contains("AB::Expr::sum_array::<4>"), "{out}");
         assert!(out.contains("AB::Expr::dot_product::<4>"));
         assert!(out.contains("<AB::Expr as Algebra<Felt>>::mixed_dot_product::<4>"));
-        assert!(out.contains("<AB::ExprEF as Algebra<AB::Expr>>::mixed_dot_product::<4>"));
-        assert!(!out.contains("Algebra<Felt>>::mixed_dot_product::<4>(&[Into::<AB::ExprEF>"));
+        assert!(out.contains("<AB::ExtExpr as Algebra<AB::Expr>>::mixed_dot_product::<4>"));
+        assert!(!out.contains("Algebra<Felt>>::mixed_dot_product::<4>(&[Into::<AB::ExtExpr>"));
     }
 
     #[test]
@@ -1063,10 +982,10 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
             mixed = b.op(Class::Ext, OpKind::Add, mixed, Some(weighted)).0;
         }
         let out = optimized(b, vec![], vec![sum, mixed]);
-        assert!(out.contains("AB::ExprEF::dot_product::<4>"), "{out}");
-        assert!(out.contains("<AB::ExprEF as Algebra<AB::Expr>>::mixed_dot_product::<4>"));
+        assert!(out.contains("AB::ExtExpr::dot_product::<4>"), "{out}");
+        assert!(out.contains("<AB::ExtExpr as Algebra<AB::Expr>>::mixed_dot_product::<4>"));
         assert!(out.contains("AB::Expr::ONE"));
-        assert!(!out.contains("Algebra<Felt>"));
+        assert!(!out.contains("<AB::ExtExpr as Algebra<Felt>>::mixed_dot_product"));
     }
 
     #[test]
@@ -1124,7 +1043,7 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         let u = b.op(Class::Ext, OpKind::Mul, s, Some(a)).0;
         let v = b.op(Class::Ext, OpKind::Mul, c, Some(s)).0;
         let base_only = b.op(Class::Ext, OpKind::Add, u, Some(v)).0;
-        // `AB::ExprEF` has no `Felt` product, so a literal factor stays an `AB::Expr`.
+        // `AB::ExtExpr` has no `Felt` product, so a literal factor stays an `AB::Expr`.
         let seven = b.leaf(Leaf::BaseConst(7));
         let w = b.op(Class::Ext, OpKind::Mul, seven, Some(x)).0;
         let z = b.op(Class::Ext, OpKind::Mul, y, Some(seven)).0;
@@ -1132,17 +1051,19 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         let out = optimized(b, vec![], vec![base_factor, ext_factor, base_only, literal_factor]);
         assert!(
             out.contains(&format!(
-                "let e{} = (h1.dup() + Into::<AB::ExprEF>::into(h2)) * AB::Expr::from(h0);",
+                "let e{} = (h1.dup() + h2.dup()) * h0.dup();",
                 base_factor.index()
             )),
             "{out}"
         );
+        assert!(
+            out.contains(&format!(
+                "let e{} = h3.dup() * (h4.dup() + h5.dup());",
+                ext_factor.index()
+            ))
+        );
         assert!(out.contains(&format!(
-            "let e{} = h3.dup() * (AB::Expr::from(h4) + AB::Expr::from(h5));",
-            ext_factor.index()
-        )));
-        assert!(out.contains(&format!(
-            "let e{} = (h1.dup() + Into::<AB::ExprEF>::into(h2)) * h6.dup();",
+            "let e{} = (h1.dup() + h2.dup()) * h6.dup();",
             literal_factor.index()
         )));
         assert!(!out.contains("* Felt::from_u64(7)"));
@@ -1214,6 +1135,6 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         let out = optimized(b, vec![], vec![sum, products]);
         let row = out.split("pub fn eval_optimized").nth(1).unwrap();
         assert!(row.contains("terms[0]") && row.contains("terms[1]"), "{row}");
-        assert!(!row.contains("permutation_randomness"), "{row}");
+        assert!(!row.contains("inputs.challenges"), "{row}");
     }
 }

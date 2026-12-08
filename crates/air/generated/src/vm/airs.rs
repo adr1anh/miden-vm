@@ -1,29 +1,28 @@
 //! Production VM AIR adapters backed by build-generated evaluators.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::borrow::Cow;
 
-use miden_air_definitions::vm as source;
+use miden_air_definitions::vm::{self as source, MidenAir as Source};
 use miden_core::{
     Felt,
     field::{Algebra, ExtensionField},
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{
-        AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
-        LiftedAirBuilder, UniformInputs,
-    },
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ConstraintDegrees, UniformInputs},
     lookup,
 };
 
 use super::generated;
 
-include!(concat!(env!("OUT_DIR"), "/degrees.rs"));
+mod descriptors {
+    include!(concat!(env!("OUT_DIR"), "/descriptors.rs"));
+}
 
 /// Production evaluator for an authored VM AIR.
 ///
-/// Constraint evaluation and degrees use build-generated code. Trace metadata, auxiliary-trace
-/// construction, and lookup interactions delegate to the authored definition.
+/// Constraint evaluation, degrees, and metadata use generated code. Auxiliary-trace
+/// construction and lookup interactions delegate to the authored definition.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct MidenAir(pub source::MidenAir);
 
@@ -52,77 +51,18 @@ impl MidenAir {
     }
 }
 
-impl BaseAir<Felt> for MidenAir {
-    fn width(&self) -> usize {
-        self.0.width()
-    }
+crate::kernel::define_dispatch!(MidenAir, Source, VmPrepared;
+    Core => (precompute_core, eval_core, CORE_PREPARED_TERMS),
+    Chiplets => (precompute_chiplets, eval_chiplets, CHIPLETS_PREPARED_TERMS),
+    EidosCompression => (precompute_eidos_compression, eval_eidos_compression, EIDOS_COMPRESSION_PREPARED_TERMS),
+    And8Lookup => (precompute_and8_lookup, eval_and8_lookup, AND8_LOOKUP_PREPARED_TERMS),
+);
+
+impl AirWitness<Felt> for MidenAir {
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
         self.0.preprocessed_trace()
     }
-    fn preprocessed_width(&self) -> usize {
-        self.0.preprocessed_width()
-    }
-    fn num_public_values(&self) -> usize {
-        BaseAir::<Felt>::num_public_values(&self.0)
-    }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        self.0.periodic_columns()
-    }
-}
-impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        LiftedAir::<Felt, EF>::log_preprocessed_height(&self.0)
-    }
 
-    fn num_randomness(&self) -> usize {
-        LiftedAir::<Felt, EF>::num_randomness(&self.0)
-    }
-
-    fn aux_width(&self) -> usize {
-        LiftedAir::<Felt, EF>::aux_width(&self.0)
-    }
-
-    fn num_aux_values(&self) -> usize {
-        LiftedAir::<Felt, EF>::num_aux_values(&self.0)
-    }
-}
-
-impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
-    type Prepared<E> = Vec<E>;
-
-    fn prepare<B: Algebra<Felt>, E: Algebra<B>>(&self, inputs: UniformInputs<'_, B, E>) -> Vec<E> {
-        let challenges = inputs.challenges;
-        match self.0 {
-            source::MidenAir::Core => generated::precompute_core::<B, E>(challenges).into(),
-            source::MidenAir::Chiplets => generated::precompute_chiplets::<B, E>(challenges).into(),
-            source::MidenAir::EidosCompression => {
-                generated::precompute_eidos_compression::<B, E>(challenges).into()
-            },
-            source::MidenAir::And8Lookup => {
-                generated::precompute_and8_lookup::<B, E>(challenges).into()
-            },
-        }
-    }
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(
-        &self,
-        builder: &mut AB,
-        terms: &Self::Prepared<AB::ExprEF>,
-    ) {
-        match self.0 {
-            source::MidenAir::Core => generated::eval_core(builder, terms),
-            source::MidenAir::Chiplets => generated::eval_chiplets(builder, terms),
-            source::MidenAir::EidosCompression => generated::eval_eidos_compression(builder, terms),
-            source::MidenAir::And8Lookup => generated::eval_and8_lookup(builder, terms),
-        }
-    }
-
-    fn constraint_degree(&self) -> ConstraintDegrees {
-        generated_degrees(*self)
-    }
-}
-
-impl AirWitness<Felt> for MidenAir {
     fn build_aux_trace<EF: ExtensionField<Felt>>(
         &self,
         inputs: AuxTraceInputs<'_, Felt, EF>,
