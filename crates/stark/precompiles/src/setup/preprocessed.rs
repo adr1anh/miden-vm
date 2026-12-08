@@ -100,8 +100,17 @@ cached_preprocessed!(eidos, EidosConfig, eidos_config);
 mod tests {
     #[test]
     fn eidos_setup_matches_the_accepted_pin() {
+        let setup = super::eidos();
+        let config =
+            super::eidos_config(super::precompile_pcs_params(), super::PRECOMPILE_RELATION_DIGEST);
+        let expected = miden_stark::SetupIdentity::new(
+            setup.commitment(),
+            &super::scratch_statement(),
+            &config,
+        );
+        assert_eq!(setup.identity(), &expected);
         assert_eq!(
-            <[u64; 4]>::from(super::eidos().commitment()),
+            <[u64; 4]>::from(setup.commitment()),
             miden_air::precompiles::protocol::PVM_PREPROCESSED_COMMITMENT,
             "backend setup must reproduce the accepted AIR-owned commitment",
         );

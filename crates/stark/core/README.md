@@ -31,6 +31,34 @@ The system supports **multiple traces of different power-of-two heights of at
 least 2 rows**. Shorter traces are virtually lifted to the maximum height via
 LMCS upsampling, so the PCS and verifier operate on a single uniform view.
 
+## AIR metadata and fixed setup
+
+The prover and verifier need the same assertion order and enough quotient chunks at
+each trace height. [`AirSpec`](src/air/spec.rs) describes the row widths, periodic
+columns and fixed-table dimensions without constructing a witness. The compiler
+captures the VM and precompile equations once and emits an
+[`AirDescriptor`](src/air/descriptor.rs) alongside each generated evaluator.
+The [execution plan](src/plan.rs) checks the degree bound at the supplied height
+before the transcript begins.
+
+[`Preprocessed::build`](src/preprocessed.rs) materializes fixed matrices once and
+returns `None` when there are no fixed columns. The prover passes the cached matrices
+to `ProverAir::build_aux_trace` through `AuxTraceInputs`. Both construction paths
+assume trusted AIR implementations and panic on broken construction invariants.
+
+A verifier with an existing trusted commitment can associate it with the expected
+statement and PCS configuration without materializing the matrices.
+
+```rust,ignore
+let identity = trusted_root.map(|root| SetupIdentity::new(root, &statement, &config));
+let verifier = VerifierInstance::new(&config, &statement, identity)?;
+```
+
+When sharing a built setup, pass `Some(setup.identity().clone())` instead. Its
+ordered AIR fingerprints, blowup and alignment detect mismatched reuse. The caller
+is responsible for trusting the root and evaluator. Only the commitment enters
+the transcript.
+
 ## Notation
 
 - `N = 2^n`: maximum trace height across all traces in a proof.
