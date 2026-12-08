@@ -18,6 +18,7 @@ pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
 pub use sink::{AssertionSink, Filtered};
 pub mod debug;
 mod encoding;
+mod session;
 mod statement;
 mod util;
 
@@ -33,6 +34,7 @@ pub use p3_air::{
     Air, AirBuilder, AirBuilderWithContext, BaseAir, ExtensionBuilder, FilteredAirBuilder,
     PermutationAirBuilder, RowWindow, WindowAccess,
 };
+pub(crate) use session::EvaluationSession;
 pub use statement::{InstanceError, ProverStatement, Statement};
 pub use util::{log2_ceil_u8, log2_strict_u8};
 

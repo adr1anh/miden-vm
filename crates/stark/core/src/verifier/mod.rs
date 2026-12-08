@@ -464,30 +464,27 @@ where
             None => RowWindow::from_two_rows(&[], &[]),
         };
 
-        let mut folder = ConstraintFolder {
+        let public_values: Vec<EF> =
+            air_inputs[instance_idx].iter().copied().map(EF::from).collect();
+        let session = crate::air::EvaluationSession::bind(
+            *air,
+            crate::air::EvalInputs {
+                public_values: &public_values,
+                challenges: &randomness[..num_rand],
+                aux_values: aux_values_j,
+            },
+        );
+        let folder = session.eval(|inputs| ConstraintFolder::<F, EF> {
             main: main_window,
             preprocessed: preprocessed_window,
             aux: aux_window,
-            randomness: &randomness[..num_rand],
-            public_values: &air_inputs[instance_idx],
+            inputs,
             periodic_values: &periodic_values,
-            permutation_values: aux_values_j,
             selectors,
             alpha,
             accumulator: EF::ZERO,
             _phantom: PhantomData,
-        };
-
-        #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(*air, &folder);
-        let public_values: Vec<EF> =
-            air_inputs[instance_idx].iter().copied().map(EF::from).collect();
-        let data = air.prepare(crate::air::EvalInputs {
-            public_values: &public_values,
-            challenges: &randomness[..num_rand],
-            aux_values: aux_values_j,
         });
-        air.eval(&mut folder, &data);
 
         // Accumulate: acc = acc * beta + folded_j
         accumulated = accumulated * beta + folder.accumulator;

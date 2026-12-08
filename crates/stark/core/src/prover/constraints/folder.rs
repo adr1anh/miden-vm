@@ -43,14 +43,10 @@ where
     pub preprocessed: RowWindow<'a, P>,
     /// Aux/permutation trace two-row window (packed extension field)
     pub aux: RowWindow<'a, PE>,
-    /// Randomness for aux trace (packed extension field)
-    pub packed_randomness: &'a [PE],
-    /// Public values (base field scalars)
-    pub public_values: &'a [F],
+    /// The public inputs, challenges and boundary values used to prepare this pass.
+    pub inputs: crate::air::EvalInputs<'a, P, PE>,
     /// Periodic column values (packed base field)
     pub periodic_values: &'a [P],
-    /// Permutation values (packed extension field)
-    pub permutation_values: &'a [PE],
     /// Constraint selectors (packed base field)
     pub selectors: Selectors<P>,
     /// Base-field alpha powers, reordered to match base constraint emission order.
@@ -119,7 +115,7 @@ where
     type Var = P;
     type PreprocessedWindow = RowWindow<'a, P>;
     type MainWindow = RowWindow<'a, P>;
-    type PublicVar = F;
+    type PublicVar = P;
     type PeriodicVar = P;
 
     #[inline]
@@ -162,7 +158,7 @@ where
 
     #[inline]
     fn public_values(&self) -> &[Self::PublicVar] {
-        self.public_values
+        self.inputs.public_values
     }
 
     #[inline]
@@ -210,11 +206,11 @@ where
 
     #[inline]
     fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        self.packed_randomness
+        self.inputs.challenges
     }
 
     #[inline]
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.permutation_values
+        self.inputs.aux_values
     }
 }

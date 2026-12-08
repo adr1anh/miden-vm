@@ -19,6 +19,7 @@ use crate::air::{
 ///
 /// Values use the evaluator's base and extension expression types. Symbolic callers supply
 /// expressions, while concrete callers supply scalar or packed field values.
+#[derive(Clone, Copy)]
 pub struct EvalInputs<'a, B, E> {
     /// This AIR's public inputs, in the order returned by `builder.public_values()`.
     pub public_values: &'a [B],

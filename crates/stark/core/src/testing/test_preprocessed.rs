@@ -744,6 +744,27 @@ impl ProverAir<Felt, QuadFelt> for CountedAir {
 }
 
 #[test]
+fn mismatched_pass_inputs_are_rejected_before_preparation() {
+    let air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    // Each uniform input has exactly one element. Extra entries would otherwise be ignored
+    // by this AIR's preparation, which only reads index zero.
+    for [public, challenges, aux] in [[2, 1, 1], [1, 2, 1], [1, 1, 2]] {
+        let result = std::panic::catch_unwind(|| {
+            crate::air::EvaluationSession::bind(
+                &air,
+                crate::air::EvalInputs {
+                    public_values: &[Felt::ONE; 2][..public],
+                    challenges: &[QuadFelt::ONE; 2][..challenges],
+                    aux_values: &[QuadFelt::ONE; 2][..aux],
+                },
+            );
+        });
+        assert!(result.is_err());
+        assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
 fn prover_reuses_setup_and_evaluation_data() {
     // Include a missing table and different heights in an instance order unlike proof order.
     // The largest trace spans multiple parallel row batches.

@@ -206,7 +206,10 @@ fn check_single_trace<F, EF, A>(
     let periodic_matrix = air.periodic_columns_matrix();
     let dummy_aux_row = vec![EF::ZERO; air.aux_width()];
     let challenges = &challenges[..air.num_randomness()];
-    let data = air.prepare(crate::air::EvalInputs { public_values, challenges, aux_values });
+    let session = crate::air::EvaluationSession::bind(
+        air,
+        crate::air::EvalInputs { public_values, challenges, aux_values },
+    );
     for row in 0..height {
         let next_row = (row + 1) % height;
 
@@ -226,7 +229,7 @@ fn check_single_trace<F, EF, A>(
         let preprocessed_current = preprocessed.map(|m| m.row_slice(row).unwrap());
         let preprocessed_next = preprocessed.map(|m| m.row_slice(next_row).unwrap());
 
-        let mut builder = DebugConstraintBuilder {
+        session.eval(|inputs| DebugConstraintBuilder {
             main: RowWindow::from_two_rows(&main_current, &main_next),
             preprocessed: RowWindow::from_two_rows(
                 preprocessed_current.as_deref().unwrap_or(&[]),
@@ -236,22 +239,15 @@ fn check_single_trace<F, EF, A>(
                 aux_current.as_deref().unwrap_or(&dummy_aux_row),
                 aux_next.as_deref().unwrap_or(&dummy_aux_row),
             ),
-            randomness: challenges,
-            public_values,
+            inputs,
             periodic_values,
-            permutation_values: aux_values,
             is_first_row: F::from_bool(row == 0),
             is_last_row: F::from_bool(row == height - 1),
             is_transition: F::from_bool(row != height - 1),
             instance_index,
             row_index: row,
             check_extension_constraints: aux_trace.is_some(),
-        };
-
-        #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(air, &builder);
-
-        air.eval(&mut builder, &data);
+        });
     }
 }
 
@@ -269,10 +265,8 @@ struct DebugConstraintBuilder<'a, F: Field, EF: ExtensionField<F>> {
     main: RowWindow<'a, F>,
     preprocessed: RowWindow<'a, F>,
     permutation: RowWindow<'a, EF>,
-    randomness: &'a [EF],
-    public_values: &'a [F],
+    inputs: crate::air::EvalInputs<'a, F, EF>,
     periodic_values: &'a [F],
-    permutation_values: &'a [EF],
     is_first_row: F,
     is_last_row: F,
     is_transition: F,
@@ -325,7 +319,7 @@ where
     }
 
     fn public_values(&self) -> &[Self::PublicVar] {
-        self.public_values
+        self.inputs.public_values
     }
 
     fn periodic_values(&self) -> &[Self::PeriodicVar] {
@@ -372,10 +366,10 @@ where
     }
 
     fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        self.randomness
+        self.inputs.challenges
     }
 
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.permutation_values
+        self.inputs.aux_values
     }
 }

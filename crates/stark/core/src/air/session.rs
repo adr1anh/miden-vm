@@ -1,0 +1,58 @@
+//! Prepared execution for concrete constraint evaluation passes.
+
+use p3_field::{Algebra, Field};
+
+use super::{EvalInputs, LiftedAir, LiftedAirBuilder};
+
+/// One evaluation pass over an AIR with fixed public values, challenges and boundary values.
+///
+/// The row builder receives the same input slices as preparation. Neither a separately prepared
+/// value nor a second AIR is supplied when evaluating a row. Only the row and its assertion
+/// storage vary across the pass.
+pub(crate) struct EvaluationSession<'a, F, EF, A, B, E>
+where
+    F: Field,
+    A: LiftedAir<F, EF>,
+    B: Algebra<F>,
+    E: Algebra<B>,
+{
+    air: &'a A,
+    inputs: EvalInputs<'a, B, E>,
+    data: A::EvalData<B, E>,
+}
+
+impl<'a, F, EF, A, B, E> EvaluationSession<'a, F, EF, A, B, E>
+where
+    F: Field,
+    A: LiftedAir<F, EF>,
+    B: Algebra<F> + Copy,
+    E: Algebra<B> + Copy,
+{
+    pub(crate) fn bind(air: &'a A, inputs: EvalInputs<'a, B, E>) -> Self {
+        // Statements and witness construction already establish these dimensions. Check the
+        // per-AIR slices before preparation can index them, once per pass.
+        assert_eq!(inputs.public_values.len(), air.num_public_values());
+        assert_eq!(inputs.challenges.len(), air.num_randomness());
+        assert_eq!(inputs.aux_values.len(), air.num_aux_values());
+        Self { air, inputs, data: air.prepare(inputs) }
+    }
+
+    #[inline]
+    pub(crate) fn eval<AB>(&self, row: impl FnOnce(EvalInputs<'a, B, E>) -> AB) -> AB
+    where
+        AB: LiftedAirBuilder<
+                F = F,
+                Expr = B,
+                ExprEF = E,
+                PublicVar = B,
+                RandomVar = E,
+                PermutationVar = E,
+            >,
+    {
+        let mut builder = row(self.inputs);
+        #[cfg(debug_assertions)]
+        super::debug::check_builder_shape(self.air, &builder);
+        self.air.eval(&mut builder, &self.data);
+        builder
+    }
+}
