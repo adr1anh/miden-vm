@@ -9,7 +9,7 @@ use p3_field::{Algebra, ExtensionField, Field};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::air::{
-    LiftedAirBuilder,
+    AirSpec, LiftedAirBuilder, PreprocessedSpec,
     symbolic::{
         AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
     },
@@ -53,6 +53,25 @@ pub struct EvalInputs<'a, B, E> {
 pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     /// Data shared by row evaluations with the same inputs. Use `()` when no preparation is needed.
     type EvalData<B: Algebra<F>, E: Algebra<B>>: Default;
+
+    /// Describe the relation without building fixed matrices or auxiliary witnesses.
+    ///
+    /// Implementations must agree with the individual layout accessors. The default borrows
+    /// periodic definitions when available and requires a height for every fixed table.
+    fn spec(&self) -> AirSpec<'_, F> {
+        let width = self.preprocessed_width();
+        let log_height = self.log_preprocessed_height();
+        assert_eq!(width > 0, log_height.is_some(), "inconsistent preprocessed dimensions");
+        AirSpec {
+            main_width: self.width(),
+            aux_width: self.aux_width(),
+            num_public_values: self.num_public_values(),
+            num_challenges: self.num_randomness(),
+            num_exports: self.num_aux_values(),
+            preprocessed: log_height.map(|log_height| PreprocessedSpec { width, log_height }),
+            periodic_columns: self.periodic_columns(),
+        }
+    }
 
     /// Log2 of the fixed native height of this AIR's preprocessed matrix, or `None` if it has none.
     ///
@@ -139,15 +158,7 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     ///
     /// This is the single source of truth for building symbolic or layout builders.
     fn air_layout(&self) -> AirLayout {
-        AirLayout {
-            preprocessed_width: self.preprocessed_width(),
-            main_width: self.width(),
-            num_public_values: self.num_public_values(),
-            permutation_width: self.aux_width(),
-            num_permutation_challenges: self.num_randomness(),
-            num_permutation_values: self.num_aux_values(),
-            num_periodic_columns: self.periodic_columns().len(),
-        }
+        self.spec().layout()
     }
 
     /// Prepare data for a pass over this AIR's constraints.

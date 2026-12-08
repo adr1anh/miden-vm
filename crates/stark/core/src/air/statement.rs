@@ -295,7 +295,8 @@ where
         }
         for (idx, (air, trace)) in airs.iter().zip(traces.iter()).enumerate() {
             let trace_height = trace.height();
-            let max_period = air.max_periodic_length();
+            let spec = air.spec();
+            let max_period = spec.max_periodic_length();
             if trace_height < max_period {
                 return Err(InstanceError::TraceHeightBelowPeriod {
                     air: idx,
@@ -303,10 +304,10 @@ where
                     max_period,
                 });
             }
-            if trace.width() != air.width() {
+            if trace.width() != spec.main_width {
                 return Err(InstanceError::TraceWidthMismatch {
                     air: idx,
-                    expected: air.width(),
+                    expected: spec.main_width,
                     actual: trace.width(),
                 });
             }
