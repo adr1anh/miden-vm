@@ -11,12 +11,17 @@
 
 mod builder;
 mod contracts;
+mod frame;
+mod sink;
+
+pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
+pub use sink::{AssertionSink, Filtered};
 pub mod debug;
 mod encoding;
 mod statement;
 mod util;
 
-pub use builder::LiftedAirBuilder;
+pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
 pub use contracts::{
     AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees, EvalInputs, LiftedAir, MultiAir,
     ProverAir, ReductionError,
