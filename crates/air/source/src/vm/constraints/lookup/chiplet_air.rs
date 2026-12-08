@@ -62,6 +62,8 @@ where
     pub local: &'a ChipletCols<LB::Var>,
     /// Typed view of the next row (Chiplets half of the trace).
     pub next: &'a ChipletCols<LB::Var>,
+    /// Periodic values at the current row.
+    pub periodic: &'a [LB::PeriodicVar],
     /// Per-chiplet `is_active` flags, computed from `local`'s selector columns via the
     /// builder-provided hook.
     pub chiplet_active: ChipletActiveFlags<LB::Expr>,
@@ -76,9 +78,10 @@ where
         builder: &LB,
         local: &'a ChipletCols<LB::Var>,
         next: &'a ChipletCols<LB::Var>,
+        periodic: &'a [LB::PeriodicVar],
     ) -> Self {
         let chiplet_active = builder.build_chiplet_active(local);
-        Self { local, next, chiplet_active }
+        Self { local, next, periodic, chiplet_active }
     }
 }
 
@@ -100,8 +103,9 @@ pub(crate) fn emit_chiplet_lookup_columns<LB: ChipletLookupBuilder>(
     builder: &mut LB,
     local: &ChipletCols<LB::Var>,
     next: &ChipletCols<LB::Var>,
+    periodic: &[LB::PeriodicVar],
 ) {
-    let ctx = ChipletBusContext::new(&*builder, local, next);
+    let ctx = ChipletBusContext::new(&*builder, local, next, periodic);
     emit_chiplet_responses::<LB>(builder, &ctx);
     emit_hash_kernel_table::<LB>(builder, &ctx);
     emit_v_wiring::<LB>(builder, &ctx);

@@ -7,7 +7,7 @@ use miden_core::{Felt, field::ExtensionField};
 use miden_stark::{
     air,
     air::{ReductionError, WindowAccess},
-    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder},
+    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupFrame},
 };
 
 use super::{MidenAir, MidenAirBuilder};
@@ -89,9 +89,7 @@ impl EidosCompressionAir {
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
         crate::equations::evaluate(&self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::EidosCompression);
-        self.lookup_eval(&mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, &MidenAir::EidosCompression);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {
@@ -106,12 +104,16 @@ impl EidosCompressionAir {
         BusId::COUNT
     }
 
-    pub(super) fn lookup_eval<LB: EidosCompressionLookupBuilder>(self, builder: &mut LB) {
-        let main = builder.main();
+    pub(super) fn lookup_eval<LB: EidosCompressionLookupBuilder>(
+        self,
+        frame: &LookupFrame<'_, LB>,
+        builder: &mut LB,
+    ) {
+        let main = frame.main;
         let local: &EidosCompressionCols<_> = main.current_slice().borrow();
         let next: &EidosCompressionCols<_> = main.next_slice().borrow();
         let periodic_values: Vec<LB::Expr> =
-            builder.periodic_values().iter().map(|value| (*value).into()).collect();
+            frame.periodic.iter().map(|value| (*value).into()).collect();
         let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
 
         emit_lookup_columns(builder, local, next, &selectors);

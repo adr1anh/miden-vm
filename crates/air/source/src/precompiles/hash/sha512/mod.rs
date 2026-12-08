@@ -18,7 +18,10 @@ use miden_core::{
 };
 use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupMessage},
+    lookup::{
+        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame,
+        LookupMessage,
+    },
 };
 use miden_utils_sync::LazyLock;
 
@@ -165,9 +168,7 @@ impl LiftedAir<Felt, QuadFelt> for Sha512Air {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -190,13 +191,13 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512Air {
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
         let comp_local = core::array::from_fn(|i| local[i]);
         let io_local = IO_COLUMNS.map(|column| local[column]);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
+        let next: [LB::Var; NUM_MAIN_COLS] = next_main(frame.main, 0);
         let io_next = IO_COLUMNS.map(|column| next[column]);
-        let periods = builder.periodic_values();
+        let periods = frame.periodic;
         let comp_periods = core::array::from_fn(|i| periods[i].into());
         let io_periods: [LB::Expr; io::NUM_PERIODIC_COLS] =
             core::array::from_fn(|i| periods[IO_PERIODIC_OFFSET + i].into());
@@ -253,7 +254,7 @@ mod tests {
     fn validate_degrees<A>(air: A)
     where
         A: LiftedAir<Felt, QuadFelt>,
-        for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
+        for<'r> A: LookupAir<ValidationBuilder<'r>>,
     {
         let layout = air.air_layout();
         air.validate(ValidateLayout {

@@ -53,7 +53,7 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
 {
     let local = ctx.local;
     // Read the typed periodic column view used by AEAD stream rows.
-    let periodic: &PeriodicCols<LB::PeriodicVar> = builder.periodic_values().borrow();
+    let periodic: &PeriodicCols<LB::PeriodicVar> = ctx.periodic.borrow();
     let aead_phase: [LB::Expr; 8] = periodic.aead_stream.phases.map(Into::into);
 
     // Typed chiplet-data overlays.

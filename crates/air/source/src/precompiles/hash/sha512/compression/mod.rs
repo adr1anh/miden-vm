@@ -21,7 +21,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage, build_logup_aux_trace,
+        LookupFrame, LookupGroup, LookupMessage, build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -171,9 +171,7 @@ impl LiftedAir<Felt, QuadFelt> for Sha512CompressionAir {
     }
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        eval_lookups(&mut lb, 0, 0);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -772,12 +770,13 @@ pub(super) fn eval_lookup_batch<B, V>(
 }
 
 pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
+    frame: &LookupFrame<'_, LB>,
     builder: &mut LB,
     main_col_offset: usize,
     periodic_col_offset: usize,
 ) {
-    let local = current_main(builder.main(), main_col_offset);
-    let periodic = array::from_fn(|i| builder.periodic_values()[periodic_col_offset + i].into());
+    let local = current_main(frame.main, main_col_offset);
+    let periodic = array::from_fn(|i| frame.periodic[periodic_col_offset + i].into());
     let act: LB::Expr = local[COL_ACT].into();
     for index in 0..NUM_AUX_COLS {
         let degree = lookup_column_degree(index);
@@ -806,7 +805,7 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512CompressionAir {
     fn num_bus_ids(&self) -> usize {
         NUM_BUS_IDS
     }
-    fn eval(&self, builder: &mut LB) {
-        eval_lookups(builder, 0, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        eval_lookups(frame, builder, 0, 0);
     }
 }

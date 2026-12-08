@@ -9,7 +9,7 @@ use miden_stark::{
         ProverAir, ReductionError,
     },
     lookup::{
-        BoundaryBuilder, Challenges, LookupAir, build_logup_aux_trace,
+        BoundaryBuilder, Challenges, LookupAir, LookupFrame, build_logup_aux_trace,
         build_logup_aux_trace_with_width,
     },
 };
@@ -282,12 +282,12 @@ where
         }
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
         match self {
-            Self::Core => CoreAir.lookup_eval(builder),
-            Self::Chiplets => ChipletsAir.lookup_eval(builder),
-            Self::EidosCompression => EidosCompressionAir.lookup_eval(builder),
-            Self::And8Lookup => And8LookupAir.lookup_eval(builder),
+            Self::Core => CoreAir.lookup_eval(frame, builder),
+            Self::Chiplets => ChipletsAir.lookup_eval(frame, builder),
+            Self::EidosCompression => EidosCompressionAir.lookup_eval(frame, builder),
+            Self::And8Lookup => And8LookupAir.lookup_eval(frame, builder),
         }
     }
 

@@ -27,7 +27,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, build_logup_aux_trace,
+        LookupFrame, LookupGroup, build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -237,9 +237,7 @@ impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -315,10 +313,9 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let periodic: [LB::Expr; NUM_PERIODIC_COLS] =
-            array::from_fn(|i| builder.periodic_values()[i].into());
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+        let periodic: [LB::Expr; NUM_PERIODIC_COLS] = array::from_fn(|i| frame.periodic[i].into());
         // All lanes read the same periodic operation selectors, back-pointers, and multiplicities.
         let is_xor: LB::Expr = periodic[PCOL_IS_XOR].clone();
         let is_andnot: LB::Expr = periodic[PCOL_IS_ANDNOT].clone();

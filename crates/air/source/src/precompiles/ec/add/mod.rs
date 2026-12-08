@@ -104,7 +104,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        LookupColumn, LookupFrame, LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -415,9 +415,7 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupAddAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -446,12 +444,12 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+        let next: [LB::Var; NUM_MAIN_COLS] = next_main(frame.main, 0);
 
         let sel: [LB::Expr; NUM_PERIODIC] = {
-            let p = builder.periodic_values();
+            let p = frame.periodic;
             array::from_fn(|i| p[i].into())
         };
 

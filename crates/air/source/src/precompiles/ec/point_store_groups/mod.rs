@@ -11,7 +11,7 @@ use miden_core::{
 use miden_stark::{
     air,
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
+    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupFrame},
 };
 use p3_field::Algebra;
 
@@ -67,9 +67,7 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -95,9 +93,8 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; groups::NUM_MAIN_COLS] =
-            current_main(builder.main(), GROUPS_COL_OFFSET);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        let local: [LB::Var; groups::NUM_MAIN_COLS] = current_main(frame.main, GROUPS_COL_OFFSET);
         let provider = (
             LB::Expr::ZERO - local[groups::COL_MULT].into(),
             ec::EcGroupMsg {
@@ -110,6 +107,6 @@ where
                 lambda_ptr: local[groups::COL_LAMBDA_PTR].into(),
             },
         );
-        ec::eval_point_store_lookups(builder, 0, Some(provider));
+        ec::eval_point_store_lookups(frame, builder, 0, Some(provider));
     }
 }

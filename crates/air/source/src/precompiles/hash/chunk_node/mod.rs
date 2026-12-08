@@ -22,7 +22,7 @@ use miden_precompiles::Keccak256Precompile;
 use miden_stark::{
     air,
     air::AssertionSink as _,
-    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
 use p3_field::Dup;
 
@@ -175,11 +175,13 @@ pub(crate) fn eval_main<AB: air::AssertionSink<F = Felt>>(
     }
 }
 
-pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-    let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-    let p: [LB::Expr; 10] =
-        array::from_fn(|i| builder.periodic_values()[PERIODIC_OFFSET + i].into());
+pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
+    frame: &LookupFrame<'_, LB>,
+    builder: &mut LB,
+) {
+    let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+    let next: [LB::Var; NUM_MAIN_COLS] = next_main(frame.main, 0);
+    let p: [LB::Expr; 10] = array::from_fn(|i| frame.periodic[PERIODIC_OFFSET + i].into());
     for index in 0..NUM_AUX_COLS {
         let degree = Deg { v: 4 + index, u: 4 };
         builder.next_column(

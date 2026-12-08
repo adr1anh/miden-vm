@@ -2,9 +2,9 @@
 //!
 //! The trait stack sits on top of [`LookupAir`](super::LookupAir):
 //!
-//! - [`LookupBuilder`] — the top-level handle mirroring the subset of `LiftedAirBuilder` a lookup
-//!   author actually needs (trace access plus per-column scoping). It hides `assert_*` / `when_*` /
-//!   permutation-column details and does not expose the verifier challenges.
+//! - [`LookupFrame`] supplies the rows and periodic values shared by lookup declarations.
+//! - [`LookupBuilder`] scopes the emitted interactions by column. It hides assertions, permutation
+//!   columns and verifier challenges.
 //! - [`LookupColumn`] — per-column handle returned by [`LookupBuilder::next_column`]. It owns the
 //!   boundary between groups; its only job is to open a group (either the simple path or the
 //!   cached-encoding dual path).
@@ -25,7 +25,7 @@
 use miden_crypto::field::{Algebra, ExtensionField, Field, PrimeCharacteristicRing};
 
 use super::message::LookupMessage;
-use crate::air::WindowAccess;
+use crate::air::{RowWindow, WindowAccess};
 
 // DEGREE ANNOTATION
 // ================================================================================================
@@ -69,10 +69,17 @@ pub struct Deg {
 // LOOKUP BUILDER
 // ================================================================================================
 
-/// The trace-reading handle handed to a [`super::LookupAir`] implementation.
+/// Immutable values available to a lookup declaration on one row.
 ///
-/// `LookupBuilder` exposes trace access and per-column scoping. It hides constraint emission,
-/// permutation columns, and challenge access from lookup authors.
+/// Both windows include the cyclic next row. Fixed columns are separate from the main trace.
+/// Challenges, permutation columns and exports remain private to the adapters.
+pub struct LookupFrame<'a, LB: LookupBuilder> {
+    pub main: RowWindow<'a, LB::Var>,
+    pub preprocessed: LB::PreprocessedWindow,
+    pub periodic: &'a [LB::PeriodicVar],
+}
+
+/// The per-column interaction sink handed to a [`super::LookupAir`] implementation.
 ///
 /// Implementors must not shortcut the per-column scoping: a [`super::LookupAir`]
 /// author that opens `n` columns must issue exactly `n` calls to
@@ -119,13 +126,6 @@ pub trait LookupBuilder: Sized {
     /// Periodic column value at the current row.
     type PeriodicVar: Into<Self::Expr> + Copy;
 
-    /// Two-row window over the main trace, returned as-is from the
-    /// underlying builder. Pinned to [`WindowAccess`] + `Clone` so a
-    /// lookup author can split it into `current_slice()` / `next_slice()`
-    /// and pass either to `borrow`-based view types without re-reading
-    /// the handle.
-    type MainWindow: WindowAccess<Self::Var> + Clone;
-
     /// Two-row preprocessed trace window. Empty for AIRs without preprocessed columns.
     type PreprocessedWindow: WindowAccess<Self::Var> + Clone;
 
@@ -135,17 +135,6 @@ pub trait LookupBuilder: Sized {
     type Column<'a>: LookupColumn<Expr = Self::Expr, ExprEF = Self::ExprEF>
     where
         Self: 'a;
-
-    // ---- trace access ----
-
-    /// Two-row main trace window. Pass-through to the wrapped builder.
-    fn main(&self) -> Self::MainWindow;
-
-    /// Two-row preprocessed trace window.
-    fn preprocessed(&self) -> &Self::PreprocessedWindow;
-
-    /// Periodic column values at the current row.
-    fn periodic_values(&self) -> &[Self::PeriodicVar];
 
     // ---- per-column scoping ----
 

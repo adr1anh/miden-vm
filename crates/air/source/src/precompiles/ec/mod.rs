@@ -56,7 +56,7 @@ use miden_stark::{
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        LookupColumn, LookupFrame, LookupGroup, LookupMessage,
     },
 };
 
@@ -232,9 +232,7 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        ConstraintLookupBuilder::eval(builder, self);
     }
 }
 
@@ -327,20 +325,21 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        eval_point_store_lookups(builder, 0, None);
+    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        eval_point_store_lookups(frame, builder, 0, None);
     }
 }
 
 /// Evaluate the point lookups, optionally packing a group-table provide with the final MAC.
 pub(crate) fn eval_point_store_lookups<LB>(
+    frame: &LookupFrame<'_, LB>,
     builder: &mut LB,
     main_col_offset: usize,
     group_provider: Option<(LB::Expr, EcGroupMsg<LB::Expr>)>,
 ) where
     LB: LookupBuilder<F = Felt>,
 {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), main_col_offset);
+    let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, main_col_offset);
 
     let ptr: LB::Expr = local[COL_PTR].into();
     let group_ptr: LB::Expr = local[COL_GROUP_PTR].into();

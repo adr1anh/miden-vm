@@ -624,7 +624,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::lookup::{LookupAir, LookupBuilder};
+    use crate::lookup::{LookupAir, LookupBuilder, LookupFrame};
 
     type QuadFelt = BinomialExtensionField<Felt, 2>;
 
@@ -723,7 +723,7 @@ mod tests {
         fn num_bus_ids(&self) -> usize {
             0
         }
-        fn eval(&self, _builder: &mut LB) {}
+        fn eval(&self, _frame: &LookupFrame<'_, LB>, _builder: &mut LB) {}
     }
 
     fn fixture(shape: [usize; 2], num_rows: usize) -> LookupFractions<Felt, QuadFelt> {
