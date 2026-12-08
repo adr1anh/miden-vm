@@ -145,12 +145,12 @@ where
     fn num_bus_ids(&self) -> usize {
         <source::MidenAir as lookup::LookupAir<LB>>::num_bus_ids(&self.0)
     }
-    fn eval(&self, builder: &mut LB) {
-        <source::MidenAir as lookup::LookupAir<LB>>::eval(&self.0, builder)
+    fn eval(&self, frame: &lookup::LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        <source::MidenAir as lookup::LookupAir<LB>>::eval(&self.0, frame, builder)
     }
     fn eval_boundary<B>(&self, builder: &mut B)
     where
-        B: lookup::BoundaryBuilder<F = LB::F, EF = LB::EF>,
+        B: lookup::BoundaryBuilder<F = LB::F>,
     {
         <source::MidenAir as lookup::LookupAir<LB>>::eval_boundary(&self.0, builder)
     }

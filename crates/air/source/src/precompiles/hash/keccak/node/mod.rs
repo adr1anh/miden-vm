@@ -46,8 +46,8 @@ use miden_stark::{
         LiftedAirBuilder,
     },
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        eval_lookup_builder,
     },
 };
 use p3_field::Dup;
@@ -62,7 +62,6 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::current_main,
 };
 
 // MAIN COLUMN LAYOUT
@@ -336,9 +335,7 @@ impl AirKernel<Felt, QuadFelt> for KeccakNodeAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -397,34 +394,34 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
 
-        let act: LB::Expr = local[COL_ACT].into();
-        let sponge_seq_id_head: LB::Expr = local[COL_SPONGE_SEQ_ID_HEAD].into();
-        let n_sponge_perms: LB::Expr = local[COL_N_SPONGE_PERMS].into();
-        let chunk_seq_id_head: LB::Expr = local[COL_CHUNK_SEQ_ID_HEAD].into();
-        let n_chunks: LB::Expr = local[COL_N_CHUNKS].into();
-        let absorption_id_chunks: LB::Expr = local[COL_ABSORPTION_ID_CHUNKS].into();
-        let len_bytes: LB::Expr = local[COL_LEN_BYTES].into();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let sponge_seq_id_head: LB::Expr = local[COL_SPONGE_SEQ_ID_HEAD].dup();
+        let n_sponge_perms: LB::Expr = local[COL_N_SPONGE_PERMS].dup();
+        let chunk_seq_id_head: LB::Expr = local[COL_CHUNK_SEQ_ID_HEAD].dup();
+        let n_chunks: LB::Expr = local[COL_N_CHUNKS].dup();
+        let absorption_id_chunks: LB::Expr = local[COL_ABSORPTION_ID_CHUNKS].dup();
+        let len_bytes: LB::Expr = local[COL_LEN_BYTES].dup();
         let [last_block_remainder, last_block_rate_gap, full_blocks] =
             sponge_perm_count_messages(len_bytes.clone(), n_sponge_perms.clone());
-        let absorption_id_digest_chunks: LB::Expr = local[COL_ABSORPTION_ID_DIGEST_CHUNKS].into();
-        let absorption_id_keccak: LB::Expr = local[COL_ABSORPTION_ID_KECCAK].into();
+        let absorption_id_digest_chunks: LB::Expr = local[COL_ABSORPTION_ID_DIGEST_CHUNKS].dup();
+        let absorption_id_keccak: LB::Expr = local[COL_ABSORPTION_ID_KECCAK].dup();
 
-        let d: [LB::Expr; NUM_D] = array::from_fn(|i| local[COL_D_BEGIN + i].into());
+        let d: [LB::Expr; NUM_D] = array::from_fn(|i| local[COL_D_BEGIN + i].dup());
         let h_input_chunks: [LB::Expr; NUM_HASH] =
-            array::from_fn(|i| local[COL_H_INPUT_CHUNKS_BEGIN + i].into());
+            array::from_fn(|i| local[COL_H_INPUT_CHUNKS_BEGIN + i].dup());
         let h_digest_chunks: [LB::Expr; NUM_HASH] =
-            array::from_fn(|i| local[COL_H_DIGEST_CHUNKS_BEGIN + i].into());
+            array::from_fn(|i| local[COL_H_DIGEST_CHUNKS_BEGIN + i].dup());
         let h_keccak: [LB::Expr; NUM_HASH] =
-            array::from_fn(|i| local[COL_H_KECCAK_BEGIN + i].into());
+            array::from_fn(|i| local[COL_H_KECCAK_BEGIN + i].dup());
 
         // Multiplicities.
         let neg_act: LB::Expr = LB::Expr::ZERO - act.clone();
         let pos_act: LB::Expr = act.clone();
         let digest_mult: LB::Expr = act;
-        let out_mult: LB::Expr = local[COL_OUT_MULT].into();
+        let out_mult: LB::Expr = local[COL_OUT_MULT].dup();
         let neg_out_mult: LB::Expr = LB::Expr::ZERO - out_mult;
 
         // Derived addresses / cycles.
@@ -479,7 +476,7 @@ where
                 "ks-request",
                 neg_act.clone(),
                 KeccakSpongeMsg {
-                    sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].into(),
+                    sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].dup(),
                     chunk_ptr: chunk_ptr_head,
                     len_bytes: len_bytes.clone(),
                 },
@@ -611,7 +608,7 @@ where
                 interaction_deg
             ),
         );
-        let remainder: LB::Expr = local[COL_LAST_CHUNK_REM].into();
+        let remainder: LB::Expr = local[COL_LAST_CHUNK_REM].dup();
         frac_col!(
             builder,
             "digest-chunks-eidos",

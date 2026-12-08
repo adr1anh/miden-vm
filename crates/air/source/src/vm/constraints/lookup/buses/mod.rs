@@ -11,7 +11,7 @@
 //!
 //! A [`miden_stark::lookup::LookupColumn::group`] assumes its top-level entries are mutually
 //! exclusive, so the column degree is the max over active branches. Simultaneous fractions belong
-//! in a [`miden_stark::lookup::LookupGroup::batch`] with an explicit degree. If two interaction
+//! in a [`miden_stark::lookup::LookupGroup::batch`] in the same group. If two interaction
 //! families are not mutually exclusive, they must be emitted as sibling groups; sibling groups
 //! compose product-wise and increase the column degree accordingly.
 //!

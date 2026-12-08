@@ -51,8 +51,9 @@ macro_rules! frac_col {
 pub(crate) use frac_col;
 pub use miden_stark::lookup::{
     BoundaryBuilder, Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch,
-    LookupBuilder, LookupColumn, LookupFractions, LookupGroup, LookupMessage, ProverLookupBuilder,
-    accumulate, build_logup_aux_trace, build_lookup_fractions,
+    LookupBuilder, LookupColumn, LookupFractions, LookupFrame, LookupGroup, LookupMessage,
+    ProverLookupBuilder, accumulate, build_logup_aux_trace, build_lookup_fractions,
+    eval_lookup_builder,
 };
 
 // CHALLENGES
