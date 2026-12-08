@@ -25,7 +25,7 @@ use miden_crypto::field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use super::{Challenges, LookupAir, ProverLookupBuilder, prover::build_lookup_fraction_chunk};
-use crate::air::LiftedAir;
+use crate::air::{AuxTrace, AuxTraceInputs, LiftedAir};
 
 /// Rows per chunk for fraction accumulation and centered scanning.
 pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
@@ -35,45 +35,25 @@ pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
 
 /// Build the LogUp auxiliary columns and their normalized sum `sigma_prime = sigma / num_rows`.
 ///
-/// The matrix has `main.height()` rows and `air.column_shape().len()` columns.
-/// Returns `(aux_trace, vec![sigma_prime])`. The first two `challenges` are `alpha` and `beta`,
-/// in the same order as the constraint builder. Each task collects and accumulates one row
-/// chunk, releasing its fractions before the global centered prefix scan.
-pub fn build_logup_aux_trace<A, F, EF>(
-    air: &A,
-    main: &RowMajorMatrix<F>,
-    challenges: &[EF],
-) -> (RowMajorMatrix<EF>, Vec<EF>)
+/// The caller lends the fixed table declared by the AIR. The first two challenges are
+/// `alpha` and `beta`. Each row has one column per declared lookup column. The only export
+/// is the normalized sum over those columns.
+pub fn build_logup_aux_trace<A, F, EF>(air: &A, inputs: AuxTraceInputs<'_, F, EF>) -> AuxTrace<EF>
 where
     F: Field,
     EF: ExtensionField<F>,
     A: LiftedAir<F, EF>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
 {
-    let preprocessed = air.preprocessed_trace();
-    build_logup_aux_trace_with_preprocessed(air, main, preprocessed.as_ref(), challenges)
-}
-
-/// Build a LogUp auxiliary trace from a setup trace already held by the prover.
-///
-/// Returns the auxiliary trace and normalized sum described by [`build_logup_aux_trace`], using
-/// the same challenge ordering.
-/// `preprocessed` must be the trace declared by `air`, or `None` when the AIR
-/// has no preprocessed columns.
-pub fn build_logup_aux_trace_with_preprocessed<A, F, EF>(
-    air: &A,
-    main: &RowMajorMatrix<F>,
-    preprocessed: Option<&RowMajorMatrix<F>>,
-    challenges: &[EF],
-) -> (RowMajorMatrix<EF>, Vec<EF>)
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
-    for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
-{
-    let aux_width = air.column_shape().len();
-    build_logup_aux_trace_with_width(air, main, preprocessed, challenges, aux_width)
+    let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
+    let (columns, exports) = build_logup_aux_trace_with_width(
+        air,
+        main,
+        preprocessed,
+        challenges,
+        air.column_shape().len(),
+    );
+    AuxTrace { columns, exports }
 }
 
 /// Build a LogUp auxiliary trace with the requested final width.
@@ -81,8 +61,8 @@ where
 /// The matrix has `main.height()` rows and `aux_width` columns. LogUp columns occupy the prefix
 /// `0..air.column_shape().len()`. Any trailing columns are zero-filled and excluded from the
 /// LogUp recurrence and its normalized sum. The caller fills any trailing registers, and the
-/// owning AIR supplies their constraints. The return value, setup trace and challenges follow
-/// [`build_logup_aux_trace_with_preprocessed`].
+/// owning AIR supplies their constraints. The setup trace and challenges follow
+/// [`build_logup_aux_trace`].
 ///
 /// # Panics
 ///

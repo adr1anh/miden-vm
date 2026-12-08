@@ -15,11 +15,10 @@ use miden_core::{
     Felt,
     deferred::DEFERRED_CHUNKS_DOMAIN,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
 };
 use miden_precompiles::Sha512Precompile;
 use miden_stark::{
-    air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup, build_logup_aux_trace,
@@ -116,20 +115,17 @@ impl LiftedAir<Felt, QuadFelt> for Sha512IoAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _: &[Felt],
-        _: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        build_logup_aux_trace(self, main, challenges)
-    }
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         eval_main(builder, 0, 0);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         eval_lookups(&mut lb, 0, 0);
         lb.finish();
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for Sha512IoAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        build_logup_aux_trace(self, inputs)
     }
 }
 

@@ -10,8 +10,9 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     ProverInstance, VerifierInstance,
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
-        ProverStatement, ReductionError, Statement, WindowAccess,
+        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
+        LiftedAirBuilder, MultiAir, ProverAir, ProverStatement, ReductionError, Statement,
+        WindowAccess,
     },
     testing::configs::goldilocks_poseidon2::{
         Felt, QuadFelt, generate_pow4_trace, test_challenger, test_config,
@@ -55,19 +56,6 @@ impl LiftedAir<Felt, QuadFelt> for ExternalAir {
         1
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        // One constant column: challenge + input.
-        let value = QuadFelt::from(self.input) + challenges[0];
-        let values = vec![value; main.height()];
-        (RowMajorMatrix::new(values, 1), vec![value])
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let start = builder.public_values()[0];
 
@@ -92,6 +80,18 @@ impl LiftedAir<Felt, QuadFelt> for ExternalAir {
         builder
             .when_last_row()
             .assert_eq_ext::<AB::ExprEF, AB::ExprEF>(aux_local[0].into(), aux_value.into());
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for ExternalAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        // One constant column: challenge + input.
+        let value = QuadFelt::from(self.input) + inputs.challenges[0];
+        let values = vec![value; inputs.main.height()];
+        AuxTrace {
+            columns: RowMajorMatrix::new(values, 1),
+            exports: vec![value],
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 use alloc::{borrow::Cow, vec::Vec};
 
 use miden_core::{Felt, field::QuadFelt, utils::RowMajorMatrix};
-use miden_stark::air::{BaseAir, LiftedAir, LiftedAirBuilder};
+use miden_stark::air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir};
 use p3_field::Algebra;
 
 use crate::precompiles::{
@@ -133,33 +133,6 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
     fn num_aux_values(&self) -> usize {
         delegate!(self, num_aux_values)
     }
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        delegate!(self, build_aux_trace, main, air_inputs, aux_inputs, challenges)
-    }
-    fn build_aux_trace_with_preprocessed(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        preprocessed: Option<&RowMajorMatrix<Felt>>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        delegate!(
-            self,
-            build_aux_trace_with_preprocessed,
-            main,
-            preprocessed,
-            air_inputs,
-            aux_inputs,
-            challenges
-        )
-    }
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         match self {
             ChipletAir::ChunkNodeSponge => eval_lifted(&ChunkNodeSpongeAir, builder),
@@ -175,6 +148,12 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
             ChipletAir::Sha512 => eval_lifted(&Sha512Air, builder),
             ChipletAir::Sha256 => eval_lifted(&Sha256Air, builder),
         }
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for ChipletAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        delegate!(self, build_aux_trace, inputs)
     }
 }
 

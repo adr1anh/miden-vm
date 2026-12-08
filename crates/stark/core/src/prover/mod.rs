@@ -88,7 +88,8 @@ use tracing::{instrument, trace_span};
 use crate::{
     StarkConfig,
     air::{
-        BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
+        AuxTrace, AuxTraceInputs, BaseAir, InstanceError, LiftedAir, MultiAir, ProverAir,
+        ProverStatement, ReductionError, Statement,
     },
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
@@ -161,6 +162,7 @@ where
         challenger: SC::Challenger,
     ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
     where
+        MA::Air: ProverAir<F, EF>,
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
     {
         prove(self, challenger)
@@ -218,9 +220,8 @@ where
 ///
 /// ## Trusted (NOT validated)
 /// - AIR structural shape (positive `aux_width`, power-of-two periodic columns, window size 2)
-/// - [`crate::air::ProverStatement::build_aux_traces`] output dimensions — a malformed output is
-///   caught by the LDE/commit (panic) or by verification, since the verifier re-derives these
-///   shapes.
+/// - [`ProverAir::build_aux_trace`] output dimensions — a malformed output is caught by the
+///   LDE/commit (panic) or by verification, since the verifier re-derives these shapes.
 ///
 /// # Arguments
 /// - `instance`: the config, the validated prover statement (AIRs, per-AIR `air_inputs`, and
@@ -239,6 +240,7 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
     MA: MultiAir<F, EF>,
+    MA::Air: ProverAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
     let ProverInstance { config, statement, traces, preprocessed } = instance;
@@ -369,13 +371,14 @@ where
                     );
                     let preprocessed_trace =
                         preprocessed_traces.and_then(|traces| traces[air_index].as_ref());
-                    let (trace, values) = air.build_aux_trace_with_preprocessed(
-                        main,
-                        preprocessed_trace,
-                        &air_inputs[air_index],
-                        aux_inputs,
-                        &randomness[..num_randomness],
-                    );
+                    let AuxTrace { columns: trace, exports: values } =
+                        air.build_aux_trace(AuxTraceInputs {
+                            main,
+                            preprocessed: preprocessed_trace,
+                            public_values: &air_inputs[air_index],
+                            statement: aux_inputs,
+                            challenges: &randomness[..num_randomness],
+                        });
                     debug_assert_eq!(trace.height(), main.height(), "aux trace height mismatch");
                     debug_assert_eq!(trace.width(), air.aux_width(), "aux trace width mismatch");
                     debug_assert_eq!(

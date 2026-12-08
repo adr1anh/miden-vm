@@ -1,12 +1,13 @@
 //! VM lookup integration checks for the shared LogUp framework.
 
 use miden_core::field::{PrimeCharacteristicRing, QuadFelt};
-use miden_stark::lookup::{
-    Challenges, accumulate_slow, build_logup_aux_trace, build_logup_aux_trace_with_width,
+use miden_stark::{
+    air::{AuxTrace, AuxTraceInputs},
+    lookup::{Challenges, accumulate_slow, build_logup_aux_trace_with_width},
 };
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
-use crate::vm::{Felt, LiftedAir};
+use crate::vm::{Felt, ProverAir};
 
 /// The chunked driver, over an AIR whose lookup reads a separate preprocessed window, matches
 /// slow accumulation of the same fractions. The And8 lookup's 2^16-row trace spans many
@@ -41,11 +42,13 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
         &lookup_challenges,
     );
     let (expected, sigma_prime) = accumulate_slow(&fractions);
-    let (actual, aux_values) = build_logup_aux_trace(&air, &main, &challenges);
-    let borrowed =
-        air.build_aux_trace_with_preprocessed(&main, Some(&preprocessed), &[], &[], &challenges);
-    assert_eq!(borrowed.0.values, actual.values);
-    assert_eq!(borrowed.1, aux_values);
+    let AuxTrace { columns: actual, exports: aux_values } = air.build_aux_trace(AuxTraceInputs {
+        main: &main,
+        preprocessed: Some(&preprocessed),
+        public_values: &[],
+        statement: &[],
+        challenges: &challenges,
+    });
     assert_eq!(aux_values, [sigma_prime]);
     assert_eq!(actual.height(), num_rows);
     assert_eq!(actual.width(), expected.len());
@@ -96,7 +99,13 @@ fn borrowed_logup_rejects_missing_or_malformed_setup_windows() {
                            preprocessed: Option<&RowMajorMatrix<Felt>>,
                            expected: &str| {
         let error = std::panic::catch_unwind(|| {
-            air.build_aux_trace_with_preprocessed(main, preprocessed, &[], &[], &challenges)
+            air.build_aux_trace(AuxTraceInputs {
+                main,
+                preprocessed,
+                public_values: &[],
+                statement: &[],
+                challenges: &challenges,
+            })
         })
         .expect_err("invalid setup must fail before fraction accumulation");
         let message = error

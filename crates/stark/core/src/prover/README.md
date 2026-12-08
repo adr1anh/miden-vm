@@ -25,8 +25,9 @@ and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and
 and framed observation of the total public-input count, flattened `air_inputs`, `max_aux_inputs()`,
 `aux_inputs.len()`, then `aux_inputs`; the protocol observes instance count and
 `log_heights` after that hook). Each AIR builds its auxiliary trace via
-`LiftedAir::build_aux_trace_with_preprocessed`. The default delegates to
-`build_aux_trace` for AIRs that do not use the cached preprocessed trace.
+`ProverAir::build_aux_trace`. Its `AuxTraceInputs` borrow the main trace, the cached
+preprocessed trace when present, the per-AIR and statement inputs, and the challenges.
+The returned `AuxTrace` owns the columns and exported values.
 
 A `Statement` wraps a `MultiAir` with per-AIR `air_inputs` and optional `aux_inputs`.
 `Statement::new` accepts `(AIR instance index, public inputs)` entries, validates each

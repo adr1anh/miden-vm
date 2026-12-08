@@ -4,15 +4,12 @@
 //! constraints and LogUp interactions delegate to the same offset-aware
 //! evaluators used by the standalone component AIRs.
 
-use alloc::vec::Vec;
-
 use miden_core::{
     Felt,
     field::{PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
 };
 use p3_field::Algebra;
@@ -55,16 +52,6 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        miden_stark::lookup::build_logup_aux_trace(&EcPointStoreGroupsAir, main, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         ec::eval_point_store_main(builder, 0);
         groups::eval_main(builder, GROUPS_COL_OFFSET);
@@ -72,6 +59,12 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        miden_stark::lookup::build_logup_aux_trace(self, inputs)
     }
 }
 

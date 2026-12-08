@@ -6,7 +6,10 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix},
 };
-use miden_stark::lookup::build_logup_aux_trace;
+use miden_stark::{
+    air::{AuxTrace, AuxTraceInputs},
+    lookup::build_logup_aux_trace,
+};
 
 use super::{
     AUX_WIDTH, COL_ACT, COL_BORROW, COL_KAPPA_A, GAMMA_OFFSET, GAMMA_SLOTS, NUM_GAMMA,
@@ -14,12 +17,10 @@ use super::{
     TERM_CELL_KAPPA_C_SIGNED, UintMulAir,
 };
 
-pub(crate) fn build_aux(
-    main: &RowMajorMatrix<Felt>,
-    challenges: &[QuadFelt],
-) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+pub(crate) fn build_aux(inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+    let AuxTraceInputs { main, challenges, .. } = inputs;
     // Cols 0–2: LogUp running sum + the two fraction columns.
-    let (logup, sigma) = build_logup_aux_trace(&UintMulAir, main, challenges);
+    let AuxTrace { columns: logup, exports } = build_logup_aux_trace(&UintMulAir, inputs);
     let logup_width = logup.width();
     let n = main.height();
     let beta = challenges[1];
@@ -99,5 +100,8 @@ pub(crate) fn build_aux(
         s_reg = s_reg * keep + build;
     }
 
-    (RowMajorMatrix::new(data, AUX_WIDTH), sigma)
+    AuxTrace {
+        columns: RowMajorMatrix::new(data, AUX_WIDTH),
+        exports,
+    }
 }

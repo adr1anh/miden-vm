@@ -3,8 +3,9 @@ use alloc::vec::Vec;
 use miden_core::{
     Felt,
     field::{PrimeCharacteristicRing, QuadFelt},
-    utils::{Matrix, RowMajorMatrix},
+    utils::Matrix,
 };
+use miden_stark::air::{AuxTrace, AuxTraceInputs};
 
 use super::{
     AUX_WIDTH, CARRY_HI_BEGIN, CARRY_LO_BEGIN, MUL_COL_OFFSET, NUM_LOGUP_COLS, NUM_MAIN_COLS,
@@ -16,14 +17,12 @@ use crate::precompiles::uint::mul::{
     ROW_R, S_KEEP, TERM_CELL_KAPPA_C_SIGNED,
 };
 
-pub(crate) fn build_aux(
-    main: &RowMajorMatrix<Felt>,
-    challenges: &[QuadFelt],
-) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+pub(crate) fn build_aux(inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+    let AuxTraceInputs { main, challenges, .. } = inputs;
     let (mut aux, sigma) = miden_stark::lookup::build_logup_aux_trace_with_width(
         &UintStoreMulAir,
         main,
-        None,
+        inputs.preprocessed,
         challenges,
         AUX_WIDTH,
     );
@@ -203,5 +202,5 @@ pub(crate) fn build_aux(
             }
         });
 
-    (aux, sigma)
+    AuxTrace { columns: aux, exports: sigma }
 }

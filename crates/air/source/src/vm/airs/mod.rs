@@ -4,9 +4,12 @@ use alloc::{borrow::Cow, vec::Vec};
 
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
-    air::{BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder, ReductionError},
+    air::{
+        AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder,
+        ProverAir, ReductionError,
+    },
     lookup::{
-        BoundaryBuilder, Challenges, LookupAir, build_logup_aux_trace_with_preprocessed,
+        BoundaryBuilder, Challenges, LookupAir, build_logup_aux_trace,
         build_logup_aux_trace_with_width,
     },
 };
@@ -208,57 +211,6 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
         1
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        let preprocessed = self.preprocessed_trace();
-        self.build_aux_trace_with_preprocessed(
-            main,
-            preprocessed.as_ref(),
-            air_inputs,
-            aux_inputs,
-            challenges,
-        )
-    }
-
-    fn build_aux_trace_with_preprocessed(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        preprocessed: Option<&RowMajorMatrix<Felt>>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        let (aux, sums) = if *self == Self::EidosCompression {
-            let (mut aux, sums) = build_logup_aux_trace_with_width(
-                self,
-                main,
-                preprocessed,
-                challenges,
-                crate::vm::constraints::eidos_compression::layout::AUX_COLS,
-            );
-            crate::shared::eidos::fill_aux_register(
-                main,
-                &mut aux,
-                crate::vm::constraints::eidos_compression::layout::AUX_REGISTER_COL,
-                challenges[1],
-            );
-            (aux, sums)
-        } else {
-            build_logup_aux_trace_with_preprocessed(self, main, preprocessed, challenges)
-        };
-        debug_assert_eq!(
-            sums.len(),
-            1,
-            "build_logup_aux_trace returns one normalized LogUp sum per AIR"
-        );
-        (aux, sums)
-    }
-
     fn constraint_degree(&self) -> ConstraintDegrees {
         ConstraintDegrees::from_air::<Felt, EF, _>(self)
     }
@@ -269,6 +221,30 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
             Self::Chiplets => ChipletsAir.eval(builder),
             Self::EidosCompression => EidosCompressionAir.eval(builder),
             Self::And8Lookup => And8LookupAir.eval(builder),
+        }
+    }
+}
+
+impl<EF: ExtensionField<Felt>> ProverAir<Felt, EF> for MidenAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, EF>) -> AuxTrace<EF> {
+        if *self == Self::EidosCompression {
+            let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
+            let (mut columns, exports) = build_logup_aux_trace_with_width(
+                self,
+                main,
+                preprocessed,
+                challenges,
+                crate::vm::constraints::eidos_compression::layout::AUX_COLS,
+            );
+            crate::shared::eidos::fill_aux_register(
+                main,
+                &mut columns,
+                crate::vm::constraints::eidos_compression::layout::AUX_REGISTER_COL,
+                challenges[1],
+            );
+            AuxTrace { columns, exports }
+        } else {
+            build_logup_aux_trace(self, inputs)
         }
     }
 }
