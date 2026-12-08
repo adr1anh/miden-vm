@@ -15,11 +15,12 @@ use std::{collections::HashMap, sync::Arc};
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::BasedVectorSpace;
 use miden_stark::air::{
-    AirKernel,
-    symbolic::{
-        BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpression,
-        SymbolicExpressionExt, eval_air,
+    self, AirDescriptor, AirKernel, DescriptorError,
+    native::{
+        AuxInput, BaseInput, BaseLeaf as AirBaseLeaf, ExtLeaf as AirExtLeaf,
+        SymbolicExpression as AirExpression, SymbolicExpressionExt as AirExpressionExt,
     },
+    symbolic::SymbolicAirBuilder,
 };
 
 use super::{
@@ -90,9 +91,17 @@ pub fn capture<A>(air: &A) -> (Graph, CapturedConstraints)
 where
     A: AirKernel<Felt, EF>,
 {
+    let (graph, constraints, _) = capture_checked(air).expect("invalid authored relation");
+    (graph, constraints)
+}
+
+/// Derive compiler input and checked metadata from the same ordered assertions.
+pub fn capture_checked<A: AirKernel<Felt, EF>>(
+    air: &A,
+) -> Result<(Graph, CapturedConstraints, AirDescriptor<Felt>), DescriptorError> {
     let mut builder = GraphBuilder::new();
-    let captured = capture_into(air, &mut builder);
-    (builder.freeze(), captured)
+    let (constraints, descriptor) = lower_native(air.capture::<EF>()?, &mut builder);
+    Ok((builder.freeze(), constraints, descriptor))
 }
 
 /// Capture `air`'s constraints into an existing [`GraphBuilder`].
@@ -109,7 +118,7 @@ pub fn capture_into<A>(air: &A, builder: &mut GraphBuilder) -> CapturedConstrain
 where
     A: AirKernel<Felt, EF>,
 {
-    capture_into_with(air, builder, |symbolic| eval_air(air, symbolic))
+    lower_native(air.capture::<EF>().expect("invalid authored relation"), builder).0
 }
 
 /// Capture a selected part of an AIR into an existing graph using the AIR's input layout.
@@ -125,29 +134,66 @@ pub fn capture_into_with<A>(
 where
     A: AirKernel<Felt, EF>,
 {
-    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(air.air_layout());
+    record(air, builder, eval).expect("invalid authored relation").0
+}
+
+fn record<A: AirKernel<Felt, EF>>(
+    air: &A,
+    builder: &mut GraphBuilder,
+    eval: impl FnOnce(&mut SymbolicAirBuilder<Felt, EF>),
+) -> Result<(CapturedConstraints, AirDescriptor<Felt>), DescriptorError> {
+    let spec = air.spec();
+    spec.validate()?;
+    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(spec.layout());
     eval(&mut symbolic);
-    let base_constraints = symbolic.base_constraints();
-    let ext_constraints = symbolic.extension_constraints();
-    let layout = symbolic.constraint_layout();
+    let capture = air::capture_recording(spec, &symbolic)?;
+    Ok(lower_native(capture, builder))
+}
 
-    let mut w = Walker::new(builder);
-    let base_roots = base_constraints.iter().map(|c| w.base_node(c)).collect();
-    let ext_roots = ext_constraints.iter().map(|c| w.ext_node(c)).collect();
-
-    CapturedConstraints {
+fn lower_native(
+    captured: air::Capture<Felt, EF>,
+    builder: &mut GraphBuilder,
+) -> (CapturedConstraints, AirDescriptor<Felt>) {
+    let air::Capture { descriptor, assertions } = captured;
+    let layout = descriptor.analysis().layout();
+    let mut walker = Walker::new(builder);
+    // Preserve the legacy graph's discovery convention separately from assertion emission order.
+    // Repeated and zero roots retain their individual global positions through this layout.
+    let base_roots = layout
+        .base_indices()
+        .iter()
+        .map(|&index| {
+            let air::Assertion::Base(expression) = &assertions[index] else {
+                unreachable!("validated capture class/layout mismatch")
+            };
+            walker.native_base_node(expression)
+        })
+        .collect();
+    let ext_roots = layout
+        .ext_indices()
+        .iter()
+        .map(|&index| {
+            let air::Assertion::Extension(expression) = &assertions[index] else {
+                unreachable!("validated capture class/layout mismatch")
+            };
+            walker.native_ext_node(expression)
+        })
+        .collect();
+    let constraints = CapturedConstraints {
         base_roots,
         ext_roots,
-        base_global_indices: layout.base_indices,
-        ext_global_indices: layout.ext_indices,
-        naive_base: w.naive_base,
-        naive_ext: w.naive_ext,
-    }
+        base_global_indices: layout.base_indices().to_vec(),
+        ext_global_indices: layout.ext_indices().to_vec(),
+        naive_base: walker.naive_base,
+        naive_ext: walker.naive_ext,
+    };
+    (constraints, descriptor)
 }
 
 /// Walks symbolic expression trees into the graph builder.
 struct Walker<'a> {
     builder: &'a mut GraphBuilder,
+    // Pointer memoization is scoped to one capture; graph interning defines structural identity.
     base_memo: HashMap<usize, NodeId>,
     ext_memo: HashMap<usize, NodeId>,
     naive_base: OpCounts,
@@ -173,113 +219,106 @@ impl<'a> Walker<'a> {
         self.builder.op(class, op, x, y).0
     }
 
-    fn base_child(&mut self, c: &Arc<SymbolicExpression<Felt>>) -> NodeId {
-        let ptr = Arc::as_ptr(c) as usize;
-        if let Some(&id) = self.base_memo.get(&ptr) {
+    fn native_base_child(&mut self, expression: &Arc<AirExpression<Felt>>) -> NodeId {
+        let pointer = Arc::as_ptr(expression) as usize;
+        if let Some(&id) = self.base_memo.get(&pointer) {
             return id;
         }
-        let id = self.base_node(c);
-        self.base_memo.insert(ptr, id);
+        let id = self.native_base_node(expression);
+        self.base_memo.insert(pointer, id);
         id
     }
 
-    fn base_node(&mut self, e: &SymbolicExpression<Felt>) -> NodeId {
-        match e {
-            SymbolicExpression::Leaf(leaf) => {
+    fn native_base_node(&mut self, expression: &AirExpression<Felt>) -> NodeId {
+        match expression {
+            AirExpression::Leaf(leaf) => {
                 let leaf = match leaf {
-                    BaseLeaf::Variable(v) => match v.entry {
-                        BaseEntry::Main { offset } if offset <= 1 => {
-                            Leaf::Main { offset, index: v.index }
+                    AirBaseLeaf::Input(input) => match *input {
+                        BaseInput::Main { offset, index } => {
+                            Leaf::Main { offset: offset.index(), index }
                         },
-                        BaseEntry::Main { offset } => {
-                            panic!("unsupported main row offset {offset}")
+                        BaseInput::Preprocessed { offset, index } => {
+                            Leaf::Preprocessed { offset: offset.index(), index }
                         },
-                        BaseEntry::Public => Leaf::Public(v.index),
-                        BaseEntry::Periodic => Leaf::Periodic(v.index),
-                        BaseEntry::Preprocessed { offset } if offset <= 1 => {
-                            Leaf::Preprocessed { offset, index: v.index }
-                        },
-                        BaseEntry::Preprocessed { offset } => {
-                            panic!("unsupported preprocessed row offset {offset}")
-                        },
+                        BaseInput::Public(index) => Leaf::Public(index),
+                        BaseInput::Periodic(index) => Leaf::Periodic(index),
                     },
-                    BaseLeaf::IsFirstRow => Leaf::IsFirst,
-                    BaseLeaf::IsLastRow => Leaf::IsLast,
-                    BaseLeaf::IsTransition => Leaf::IsTransition,
-                    BaseLeaf::Constant(c) => Leaf::BaseConst(c.as_canonical_u64()),
+                    AirBaseLeaf::IsFirstRow => Leaf::IsFirst,
+                    AirBaseLeaf::IsLastRow => Leaf::IsLast,
+                    AirBaseLeaf::IsTransition => Leaf::IsTransition,
+                    AirBaseLeaf::Constant(value) => Leaf::BaseConst(value.as_canonical_u64()),
                 };
                 self.builder.leaf(leaf)
             },
-            SymbolicExpression::Add { x, y, .. } => {
-                let (xi, yi) = (self.base_child(x), self.base_child(y));
-                self.op(Class::Base, OpKind::Add, xi, Some(yi))
+            AirExpression::Add { x, y, .. } => {
+                let (left, right) = (self.native_base_child(x), self.native_base_child(y));
+                self.op(Class::Base, OpKind::Add, left, Some(right))
             },
-            SymbolicExpression::Sub { x, y, .. } => {
-                let (xi, yi) = (self.base_child(x), self.base_child(y));
-                self.op(Class::Base, OpKind::Sub, xi, Some(yi))
+            AirExpression::Sub { x, y, .. } => {
+                let (left, right) = (self.native_base_child(x), self.native_base_child(y));
+                self.op(Class::Base, OpKind::Sub, left, Some(right))
             },
-            SymbolicExpression::Mul { x, y, .. } => {
-                let (xi, yi) = (self.base_child(x), self.base_child(y));
-                self.op(Class::Base, OpKind::Mul, xi, Some(yi))
+            AirExpression::Mul { x, y, .. } => {
+                let (left, right) = (self.native_base_child(x), self.native_base_child(y));
+                self.op(Class::Base, OpKind::Mul, left, Some(right))
             },
-            SymbolicExpression::Neg { x, .. } => {
-                let xi = self.base_child(x);
-                self.op(Class::Base, OpKind::Neg, xi, None)
+            AirExpression::Neg { x, .. } => {
+                let inner = self.native_base_child(x);
+                self.op(Class::Base, OpKind::Neg, inner, None)
             },
         }
     }
 
-    fn ext_child(&mut self, c: &Arc<SymbolicExpressionExt<Felt, EF>>) -> NodeId {
-        let ptr = Arc::as_ptr(c) as usize;
-        if let Some(&id) = self.ext_memo.get(&ptr) {
+    fn native_ext_child(&mut self, expression: &Arc<AirExpressionExt<Felt, EF>>) -> NodeId {
+        let pointer = Arc::as_ptr(expression) as usize;
+        if let Some(&id) = self.ext_memo.get(&pointer) {
             return id;
         }
-        let id = self.ext_node(c);
-        self.ext_memo.insert(ptr, id);
+        let id = self.native_ext_node(expression);
+        self.ext_memo.insert(pointer, id);
         id
     }
 
-    fn ext_node(&mut self, e: &SymbolicExpressionExt<Felt, EF>) -> NodeId {
-        match e {
-            SymbolicExpressionExt::Leaf(leaf) => match leaf {
-                ExtLeaf::Base(base) => {
-                    let bid = self.base_node(base);
-                    self.builder.leaf(Leaf::ExtBase(bid))
+    fn native_ext_node(&mut self, expression: &AirExpressionExt<Felt, EF>) -> NodeId {
+        match expression {
+            AirExpressionExt::Leaf(leaf) => match leaf {
+                AirExtLeaf::Base(base) => {
+                    let id = self.native_base_node(base);
+                    self.builder.leaf(Leaf::ExtBase(id))
                 },
-                ExtLeaf::ExtVariable(v) => {
-                    let leaf = match v.entry {
-                        ExtEntry::Permutation { offset } if offset <= 1 => {
-                            Leaf::Aux { offset, index: v.index }
+                AirExtLeaf::Input(input) => {
+                    let leaf = match *input {
+                        AuxInput::Trace { offset, index } => {
+                            Leaf::Aux { offset: offset.index(), index }
                         },
-                        ExtEntry::Permutation { offset } => {
-                            panic!("unsupported aux row offset {offset}")
-                        },
-                        ExtEntry::Challenge => Leaf::Challenge(v.index),
-                        ExtEntry::PermutationValue => Leaf::PermValue(v.index),
+                        AuxInput::Challenge(index) => Leaf::Challenge(index),
+                        AuxInput::Export(index) => Leaf::PermValue(index),
                     };
                     self.builder.leaf(leaf)
                 },
-                ExtLeaf::ExtConstant(c) => {
-                    let coeffs: &[Felt] = c.as_basis_coefficients_slice();
-                    let key = [coeffs[0].as_canonical_u64(), coeffs[1].as_canonical_u64()];
-                    self.builder.leaf(Leaf::ExtConst(key))
+                AirExtLeaf::ExtConstant(value) => {
+                    let coefficients: &[Felt] = value.as_basis_coefficients_slice();
+                    self.builder.leaf(Leaf::ExtConst([
+                        coefficients[0].as_canonical_u64(),
+                        coefficients[1].as_canonical_u64(),
+                    ]))
                 },
             },
-            SymbolicExpressionExt::Add { x, y, .. } => {
-                let (xi, yi) = (self.ext_child(x), self.ext_child(y));
-                self.op(Class::Ext, OpKind::Add, xi, Some(yi))
+            AirExpressionExt::Add { x, y, .. } => {
+                let (left, right) = (self.native_ext_child(x), self.native_ext_child(y));
+                self.op(Class::Ext, OpKind::Add, left, Some(right))
             },
-            SymbolicExpressionExt::Sub { x, y, .. } => {
-                let (xi, yi) = (self.ext_child(x), self.ext_child(y));
-                self.op(Class::Ext, OpKind::Sub, xi, Some(yi))
+            AirExpressionExt::Sub { x, y, .. } => {
+                let (left, right) = (self.native_ext_child(x), self.native_ext_child(y));
+                self.op(Class::Ext, OpKind::Sub, left, Some(right))
             },
-            SymbolicExpressionExt::Mul { x, y, .. } => {
-                let (xi, yi) = (self.ext_child(x), self.ext_child(y));
-                self.op(Class::Ext, OpKind::Mul, xi, Some(yi))
+            AirExpressionExt::Mul { x, y, .. } => {
+                let (left, right) = (self.native_ext_child(x), self.native_ext_child(y));
+                self.op(Class::Ext, OpKind::Mul, left, Some(right))
             },
-            SymbolicExpressionExt::Neg { x, .. } => {
-                let xi = self.ext_child(x);
-                self.op(Class::Ext, OpKind::Neg, xi, None)
+            AirExpressionExt::Neg { x, .. } => {
+                let inner = self.native_ext_child(x);
+                self.op(Class::Ext, OpKind::Neg, inner, None)
             },
         }
     }

@@ -2,15 +2,16 @@
 //! constructs its auxiliary witness, and [`MultiAir`] describes a collection of relations and their
 //! cross-AIR behavior.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 
 use p3_air::BaseAir;
 use p3_challenger::CanObserve;
-use p3_field::{Algebra, ExtensionField, Field};
+use p3_field::{Algebra, ExtensionField, Field, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::air::{
-    AirSpec, AssertionSink, Frame, Inputs, LiftedAirBuilder, PreprocessedSpec, UniformInputs,
+    AirDescriptor, AirSpec, AssertionSink, Frame, Inputs, LiftedAirBuilder, PreprocessedSpec,
+    UniformInputs,
     symbolic::{
         AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
     },
@@ -119,6 +120,41 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
 pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
     /// Data shared by row evaluations with the same inputs. Use `()` when no preparation is needed.
     type Prepared<B: Algebra<F>, E: Algebra<B>>;
+
+    /// Checked assertion layout and quotient degree bounds for this kernel's immutable
+    /// configuration.
+    ///
+    /// Generated kernels may borrow the descriptor emitted alongside their evaluator. An
+    /// override must preserve the exact input addresses, assertion order and arithmetic of
+    /// [`Self::eval`]. The default records a symbolic pass over the base field.
+    fn descriptor(&self) -> Cow<'_, AirDescriptor<F>>
+    where
+        Self: Sized,
+        F: TwoAdicField,
+    {
+        let recording =
+            self.capture::<F>().expect("trusted AIR must have a valid symbolic recording");
+        Cow::Owned(recording.descriptor)
+    }
+
+    /// Record a relation once for compilation or structural comparisons.
+    ///
+    /// Frame-based sources can emit symbolic expressions directly. Custom builder-based
+    /// kernels retain the same input addressing and assertion order through the importer.
+    fn capture<SEF: ExtensionField<F>>(
+        &self,
+    ) -> Result<super::Capture<F, SEF>, super::DescriptorError>
+    where
+        Self: Sized,
+        F: TwoAdicField,
+        SymbolicExpressionExt<F, SEF>: Algebra<SEF>,
+    {
+        let spec = self.spec();
+        spec.validate()?;
+        let mut builder = SymbolicAirBuilder::<F, SEF>::new(spec.layout());
+        eval_air(self, &mut builder);
+        super::capture_recording(spec, &builder)
+    }
 
     /// Prepare data for a pass over this AIR's constraints.
     ///
