@@ -19,3 +19,6 @@ pub use contracts::{LookupAir, LookupBuilder, LookupFrame, LookupShapeError};
 pub use debug::{ValidationBuilder, validate_lookup};
 pub use message::LookupMessage;
 pub use prover::{ProverLookupBuilder, build_lookup_fractions};
+
+#[cfg(test)]
+mod tests;
