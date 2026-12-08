@@ -118,7 +118,11 @@ impl TraceOrder {
             let width = air.preprocessed_width();
             let log_height = air.log_preprocessed_height();
             if (width > 0) != log_height.is_some() {
-                return Err(ShapeError::InvalidPreprocessedDimensions { air: idx, width, log_height });
+                return Err(ShapeError::InvalidPreprocessedDimensions {
+                    air: idx,
+                    width,
+                    log_height,
+                });
             }
             let spec = air.spec();
             if let Some(fixed) = spec.preprocessed

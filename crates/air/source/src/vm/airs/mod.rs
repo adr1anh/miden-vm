@@ -8,10 +8,7 @@ use miden_stark::{
         AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
         ReductionError,
     },
-    lookup::{
-        BoundaryBuilder, Challenges, LookupAir, LookupFrame, build_logup_aux_trace,
-        build_logup_aux_trace_with_width,
-    },
+    lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame, build_logup_aux_trace},
 };
 use p3_field::Algebra;
 
@@ -232,21 +229,11 @@ impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
 impl<EF: ExtensionField<Felt>> ProverAir<Felt, EF> for MidenAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, EF>) -> AuxTrace<EF> {
         if *self == Self::EidosCompression {
-            let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
-            let (mut columns, exports) = build_logup_aux_trace_with_width(
+            crate::shared::eidos::witness::build_aux_trace(
                 self,
-                main,
-                preprocessed,
-                challenges,
-                crate::vm::constraints::eidos_compression::layout::AUX_COLS,
-            );
-            crate::shared::eidos::fill_aux_register(
-                main,
-                &mut columns,
+                inputs,
                 crate::vm::constraints::eidos_compression::layout::AUX_REGISTER_COL,
-                challenges[1],
-            );
-            AuxTrace { columns, exports }
+            )
         } else {
             build_logup_aux_trace(self, inputs)
         }

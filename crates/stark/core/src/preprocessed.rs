@@ -1,8 +1,8 @@
 //! Preprocessed data: the fixed per-AIR matrices and their committed LDE tree.
 //!
 //! Preprocessed columns are *fixed circuit data* (lookup tables, selectors)
-//! declared by [`LiftedAir::spec`], materialized by [`BaseAir::preprocessed_trace`] and committed at
-//! setup. The prover holds the raw matrices plus their LDE tree (the
+//! declared by [`LiftedAir::spec`], materialized by [`BaseAir::preprocessed_trace`] and committed
+//! at setup. The prover holds the raw matrices plus their LDE tree (the
 //! [`Preprocessed`] bundle, which can be borrowed across proofs); the
 //! verifier holds the commitment together with AIR definitions that declare each table's
 //! width and native height. Both the root and the AIR definitions are trusted setup inputs.

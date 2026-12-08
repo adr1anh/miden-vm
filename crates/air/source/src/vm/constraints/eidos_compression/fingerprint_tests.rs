@@ -120,9 +120,13 @@ fn native_aux_preserves_lookup_prefix_and_closes_each_cycle() {
         MidenAir::EidosCompression.build_aux_trace(inputs);
     let prefix = miden_stark::lookup::build_logup_aux_trace(&MidenAir::EidosCompression, inputs);
     assert_eq!(sums, prefix.exports);
-    assert_eq!(prefix.columns.width, NUM_LOGUP_COLS);
-    for (row, lookup) in prefix.columns.values.chunks_exact(NUM_LOGUP_COLS).enumerate() {
-        assert_eq!(&aux.values[row * AUX_COLS..row * AUX_COLS + NUM_LOGUP_COLS], lookup);
+    assert_eq!(prefix.columns.width, AUX_COLS);
+    for (row, lookup) in prefix.columns.values.chunks_exact(AUX_COLS).enumerate() {
+        assert_eq!(
+            &aux.values[row * AUX_COLS..row * AUX_COLS + NUM_LOGUP_COLS],
+            &lookup[..NUM_LOGUP_COLS]
+        );
+        assert_eq!(lookup[AUX_REGISTER_COL], QuadFelt::ZERO);
     }
     // The register's position is independent of the matrix stride. Its writer preserves both
     // the lookup prefix and any columns that follow the register.

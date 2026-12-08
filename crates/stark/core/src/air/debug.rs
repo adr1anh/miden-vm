@@ -25,8 +25,8 @@ use crate::air::{LiftedAir, LiftedAirBuilder, MultiAir, WindowAccess};
 /// This checks the structural invariants that prover/verifier hot paths trust:
 /// - [`MultiAir::airs`] is non-empty.
 /// - Each AIR has positive auxiliary width.
-/// - Each declared [`crate::air::AirSpec`] has valid dimensions and periodic columns.
-///   Only [`crate::Preprocessed::build`] materializes and checks the fixed matrices.
+/// - Each declared [`crate::air::AirSpec`] has valid dimensions and periodic columns. Only
+///   [`crate::Preprocessed::build`] materializes and checks the fixed matrices.
 /// - [`LiftedAir::max_periodic_length`] agrees with the raw periodic columns.
 ///
 /// Panics on any violation. An empty [`MultiAir`] is a malformed trusted AIR
