@@ -201,10 +201,9 @@ pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
     /// Symbolic constraint degree multiples, split into base-field and
     /// extension-field maxima (see [`ConstraintDegrees`]).
     ///
-    /// The split lets callers report base and extension constraint degree maxima
-    /// separately; STARK prover/verifier code derives quotient degrees from these
-    /// raw symbolic bounds later. Override this when the split is known statically
-    /// so a per-AIR bound can be sharp without redoing the symbolic pass.
+    /// These raw multiples are useful for security analysis and diagnostics. Quotient
+    /// sizing uses [`AirAnalysis::max_quotient_chunks`](super::AirAnalysis::max_quotient_chunks)
+    /// because transition selectors can raise the degree without changing the raw multiple.
     fn constraint_degree(&self) -> ConstraintDegrees
     where
         Self: Sized,
@@ -368,6 +367,21 @@ where
 
     /// The AIRs in instance order — the single source of that ordering.
     fn airs(&self) -> &[Self::Air];
+
+    /// Combined quotient width for memory budgeting across all supported trace heights.
+    ///
+    /// Compiled relations can return this maximum directly from their static geometry to
+    /// avoid initializing every descriptor during a budget query. An override must agree
+    /// with the maximum of the individual AIRs. Returns zero for an empty relation and
+    /// `None` if any AIR lacks a representable capacity.
+    fn max_quotient_chunks(&self) -> Option<usize>
+    where
+        F: TwoAdicField,
+    {
+        self.airs().iter().try_fold(0, |max, air| {
+            Some(max.max(air.descriptor().analysis().max_quotient_chunks()?))
+        })
+    }
 
     /// Upper bound on the extra statement inputs accepted by
     /// [`Self::eval_external`].

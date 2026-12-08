@@ -263,3 +263,74 @@ fn upsample_fires_with_periodic_columns() {
     let prover_statement = ProverStatement::new(statement, vec![t_low, t_high]).unwrap();
     prove_and_verify_statement(prover_statement);
 }
+
+#[test]
+fn repeated_transition_selectors_increase_the_quotient_width() {
+    struct TransitionAir {
+        repeat_selector: bool,
+    }
+
+    impl BaseAir<Felt> for TransitionAir {
+        fn width(&self) -> usize {
+            1
+        }
+    }
+
+    impl LiftedAir<Felt, QuadFelt> for TransitionAir {
+        fn num_randomness(&self) -> usize {
+            0
+        }
+        fn aux_width(&self) -> usize {
+            1
+        }
+        fn num_aux_values(&self) -> usize {
+            0
+        }
+    }
+
+    impl AirKernel<Felt, QuadFelt> for TransitionAir {
+        type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+        fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
+
+        fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _: &()) {
+            let x: AB::Expr = builder.main().current_slice()[0].into();
+            let mut equation = x.square() * builder.is_transition();
+            if self.repeat_selector {
+                equation *= builder.is_transition();
+            }
+            builder.assert_zero(equation);
+        }
+    }
+
+    impl ProverAir<Felt, QuadFelt> for TransitionAir {
+        fn build_aux_trace(
+            &self,
+            inputs: AuxTraceInputs<'_, Felt, QuadFelt>,
+        ) -> AuxTrace<QuadFelt> {
+            AuxTrace {
+                columns: RowMajorMatrix::new(vec![QuadFelt::ZERO; inputs.main.height()], 1),
+                exports: vec![],
+            }
+        }
+    }
+
+    // The extra selector raises the quotient degree from n - 1 to n even though both
+    // raw degree multiples are two. The shorter second trace comes first in proof order.
+    let airs = [
+        TransitionAir { repeat_selector: false },
+        TransitionAir { repeat_selector: true },
+    ];
+    assert_eq!(airs.each_ref().map(log_quotient_degree), [0, 1]);
+    let statement = Statement::new(TwoTraceMultiAir::new(Vec::from(airs)), vec![], vec![]).unwrap();
+
+    // The last Lagrange basis polynomial has degree n - 1. It vanishes everywhere
+    // except on the last row, where the transition selector vanishes instead.
+    let traces = [8, 4].map(|n| {
+        let mut values = vec![Felt::ZERO; n];
+        values[n - 1] = Felt::ONE;
+        RowMajorMatrix::new(values, 1)
+    });
+    let prover = ProverStatement::new(statement, Vec::from(traces)).unwrap();
+    prove_and_verify_statement(prover);
+}

@@ -2,10 +2,8 @@
 //!
 //! - `evaluate_constraints_into`: SIMD-parallel constraint evaluation on the quotient domain
 //! - `folder`: SIMD-optimized constraint folder and finalization
-//! - `layout`: Constraint layout discovery (base vs extension) and alpha decomposition
 
 mod folder;
-pub(crate) mod layout;
 mod packed_row_bitrev;
 
 use alloc::vec::Vec;
@@ -21,7 +19,7 @@ use p3_maybe_rayon::prelude::*;
 use packed_row_bitrev::collect_vertically_packed_row_pair_bitrev_into;
 
 use crate::{
-    air::{AirFrame, AirKernel, Rows, symbolic::ConstraintLayout},
+    air::{AirFrame, AirKernel, ConstraintLayout, Rows},
     domain::{Coset, EvaluationDomain},
     prover::periodic::PeriodicLde,
 };
@@ -129,9 +127,9 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     // ─── Decompose alpha powers by constraint layout ───
     let aux_ef_width = air.aux_width();
     let constraint_count = layout.total_constraints();
-    let base_count = layout.base_indices.len();
-    let ext_count = layout.ext_indices.len();
-    let (base_alpha_powers, ext_alpha_powers) = layout.decompose_alpha(alpha);
+    let base_count = layout.base_indices().len();
+    let ext_count = layout.ext_indices().len();
+    let (base_alpha_powers, ext_alpha_powers) = layout.decompose_alpha::<F, EF>(alpha);
 
     // Main trace width
     let main_width = main_on_gj.width();

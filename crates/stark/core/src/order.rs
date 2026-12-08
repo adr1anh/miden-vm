@@ -185,12 +185,7 @@ impl TraceOrder {
         }
     }
 
-    /// Log trace heights in proof order (ascending by construction).
-    pub(crate) fn log_heights_proof(&self) -> Vec<u8> {
-        self.instance_indices.iter().map(|&i| self.log_heights[i as usize]).collect()
-    }
-
-    /// The largest log trace height (= last entry of [`Self::log_heights_proof`]).
+    /// The largest log trace height.
     pub(crate) fn max_log_height(&self) -> u8 {
         // `instance_indices` is non-empty (constructor rejects empty input).
         let last = *self.instance_indices.last().expect("TraceOrder is non-empty");
@@ -436,7 +431,7 @@ mod tests {
         let order = TraceOrder::from_trace_heights::<TF, TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
         assert_eq!(order.instance_indices(), &[1, 3, 0, 2]);
         assert_eq!(order.log_heights(), &[3, 1, 3, 2]);
-        assert_eq!(order.log_heights_proof(), vec![1, 2, 3, 3]);
+        assert_eq!(order.to_proof_order(order.log_heights()), vec![1, 2, 3, 3]);
         assert_eq!(order.max_log_height(), 3);
     }
 

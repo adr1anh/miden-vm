@@ -29,7 +29,8 @@
 //!
 //! - **Shape well-formedness** — ≤ 256 instances, with the maximum LDE order `log_trace_height +
 //!   log_blowup` bounded by the field's two-adicity and the host's `usize` width.
-//! - **Compat** — `log_quotient_degree(air) ≤ log_blowup`, per AIR.
+//! - **Quotient capacity** — each AIR's allocation covers its analyzed degree at the actual trace
+//!   height and fits the PCS blowup.
 //! - **Per-AIR instance dimensions** — public values length matches `num_public_values()`, trace
 //!   height is at least 2 rows, trace height ≥ max periodic column length, trace width matches
 //!   `width()` (prover-only), raw height is a power of two (prover-only), `aux_inputs.len() ≤
@@ -77,6 +78,7 @@ pub mod lookup;
 pub mod memory;
 mod order;
 pub mod pcs;
+mod plan;
 mod preprocessed;
 pub mod proof;
 pub mod prover;

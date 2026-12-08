@@ -26,10 +26,11 @@ pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptErro
 use crate::{
     StarkConfig,
     air::{BaseAir, LiftedAir, MultiAir},
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    domain::Coset,
     lmcs::Lmcs,
     order::TraceOrder,
     pcs::{proof::PcsProof, verifier::CommitmentGroup},
+    plan::ExecutionPlan,
     transcript::{Channel, VerifierChannel, VerifierTranscript},
     util::align::aligned_len,
     verifier::{VerifierError, VerifierInstance},
@@ -246,18 +247,16 @@ where
             data.log_trace_heights.clone(),
         )?;
 
-        let preprocessed_trace_to_air = if preprocessed_commitment.is_some() {
-            trace_order.preprocessed_air_for_trace_index::<L::F, EF, _>(statement.airs())
-        } else {
-            Vec::new()
-        };
-
-        let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
-        let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
-
         let log_blowup = config.pcs().log_blowup();
         let log_max_trace_height = trace_order.max_log_height();
-        let max_lde_domain = LiftedDomain::<L::F>::try_canonical(log_max_trace_height, log_blowup)?;
+        let ExecutionPlan {
+            preprocessed_trace_to_air,
+            max_log_quotient_degree,
+            max_lde_domain,
+            ..
+        } = ExecutionPlan::new::<EF, _>(statement.airs(), &trace_order, log_blowup)?;
+        let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
+        let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
 
         // The preprocessed commitment is a trusted statement input and must be bound
         // before the rest of the instance data, matching the prover/verifier transcript.
@@ -274,19 +273,6 @@ where
 
         let alignment = config.lmcs().alignment();
 
-        // Infer quotient degree from symbolic AIR analysis (max across all AIRs)
-        let max_log_quotient_degree = proof_ordered_airs
-            .iter()
-            .map(|&air| log_quotient_degree::<L::F, EF, _>(air))
-            .max()
-            .expect("TraceOrder construction rejects empty AIR sets");
-        if max_log_quotient_degree > log_blowup {
-            return Err(DomainError::ConstraintDegreeTooHigh {
-                log_quotient: max_log_quotient_degree,
-                log_blowup,
-            }
-            .into());
-        }
         let quotient_degree = 1usize << max_log_quotient_degree as usize;
 
         // 1. Receive main trace commitment

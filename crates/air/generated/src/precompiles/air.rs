@@ -200,6 +200,9 @@ impl MultiAir<Felt, QuadFelt> for ChipletMultiAir {
     fn airs(&self) -> &[ChipletAir] {
         &self.airs
     }
+    fn max_quotient_chunks(&self) -> Option<usize> {
+        Some(super::protocol::PROTOCOL.num_quotient_chunks)
+    }
     fn eval_external(
         &self,
         challenges: &[QuadFelt],
