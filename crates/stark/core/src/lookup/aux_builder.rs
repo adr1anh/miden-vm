@@ -698,7 +698,7 @@ mod tests {
         fn num_bus_ids(&self) -> usize {
             0
         }
-        fn eval(&self, _frame: &LookupFrame<'_, LB>, _builder: &mut LB) {}
+        fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, _builder: &mut LB) {}
     }
 
     impl crate::air::BaseAir<Felt> for FakeAir {

@@ -55,10 +55,8 @@ pub fn halves_le<E: Algebra<Felt>, V: Dup + Into<E>>(items: &[V], base: u64) -> 
 /// starting at column `start`.
 ///
 /// Generic over any [`WindowAccess`]-bearing window so it works against
-/// `AirBuilder::main()` (returns a constraint-side window),
-/// `LookupFrame::main` (the immutable lookup window), or
-/// any other source that exposes the same trait. Pass `start = 0` for
-/// the full row.
+/// `AirBuilder::main()` and `PermutationAirBuilder::permutation()`.
+/// Pass `start = 0` for the full row.
 ///
 /// Consuming the window by value lets the caller write the typical
 /// terse form `current_main(builder.main(), 0)` — the helper produces

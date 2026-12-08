@@ -55,8 +55,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupFrame, LookupGroup, LookupMessage,
+        Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, eval_lookup_builder,
     },
 };
 
@@ -64,7 +64,6 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::mul::UintMulMsg,
-    utils::current_main,
 };
 
 // MESSAGES
@@ -236,7 +235,7 @@ impl AirKernel<Felt, QuadFelt> for EcPointStoreAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -329,43 +328,46 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         eval_point_store_lookups(frame, builder, 0, None);
     }
 }
 
 /// Evaluate the point lookups, optionally packing a group-table provide with the final MAC.
 pub(crate) fn eval_point_store_lookups<LB>(
-    frame: &LookupFrame<'_, LB>,
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
     main_col_offset: usize,
     group_provider: Option<(LB::Expr, EcGroupMsg<LB::Expr>)>,
 ) where
     LB: LookupBuilder<F = Felt>,
 {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, main_col_offset);
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("EC store lookup main row band");
 
-    let ptr: LB::Expr = local[COL_PTR].into();
-    let group_ptr: LB::Expr = local[COL_GROUP_PTR].into();
-    let a_ptr: LB::Expr = local[COL_A_PTR].into();
-    let b_ptr: LB::Expr = local[COL_B_PTR].into();
-    let bound_ptr: LB::Expr = local[COL_BOUND_PTR].into();
-    let sbound_ptr: LB::Expr = local[COL_SBOUND_PTR].into();
-    let x_ptr: LB::Expr = local[COL_X_PTR].into();
-    let y_ptr: LB::Expr = local[COL_Y_PTR].into();
-    let u_ptr: LB::Expr = local[COL_U_PTR].into();
-    let w_ptr: LB::Expr = local[COL_W_PTR].into();
-    let is_pai: LB::Expr = local[COL_IS_PAI].into();
-    let is_cert: LB::Expr = local[COL_IS_CERT].into();
-    let act: LB::Expr = local[COL_ACT].into();
-    let beta_ptr: LB::Expr = local[COL_BETA_PTR].into();
-    let lambda_ptr: LB::Expr = local[COL_LAMBDA_PTR].into();
+    let ptr: LB::Expr = local[COL_PTR].dup();
+    let group_ptr: LB::Expr = local[COL_GROUP_PTR].dup();
+    let a_ptr: LB::Expr = local[COL_A_PTR].dup();
+    let b_ptr: LB::Expr = local[COL_B_PTR].dup();
+    let bound_ptr: LB::Expr = local[COL_BOUND_PTR].dup();
+    let sbound_ptr: LB::Expr = local[COL_SBOUND_PTR].dup();
+    let x_ptr: LB::Expr = local[COL_X_PTR].dup();
+    let y_ptr: LB::Expr = local[COL_Y_PTR].dup();
+    let u_ptr: LB::Expr = local[COL_U_PTR].dup();
+    let w_ptr: LB::Expr = local[COL_W_PTR].dup();
+    let is_pai: LB::Expr = local[COL_IS_PAI].dup();
+    let is_cert: LB::Expr = local[COL_IS_CERT].dup();
+    let act: LB::Expr = local[COL_ACT].dup();
+    let beta_ptr: LB::Expr = local[COL_BETA_PTR].dup();
+    let lambda_ptr: LB::Expr = local[COL_LAMBDA_PTR].dup();
 
     // Pads zero the mult cell, so the provide needs no act gate; the
     // consumes do (an all-zero pad row must touch no bus). The trio fires
     // on finite, non-cert rows; the cert consume on finite cert rows —
     // disjoint, partitioning a finite point's one membership obligation.
-    let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_ECPOINT_MULT].into();
+    let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_ECPOINT_MULT].dup();
     let member_flag: LB::Expr = act.clone() - is_pai.clone() - is_cert.clone();
     let cert_flag: LB::Expr = is_cert;
 

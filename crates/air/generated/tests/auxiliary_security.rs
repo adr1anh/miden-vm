@@ -17,7 +17,7 @@ use miden_constraint_compiler::ir::{GraphBuilder, auxiliary, capture_into, captu
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     air::{BaseAir, LiftedAir},
-    lookup::ConstraintLookupBuilder,
+    lookup::eval_lookup_builder,
 };
 
 #[test]
@@ -31,7 +31,7 @@ fn auxiliary_identities_fit_the_lookup_budget() {
         let mut builder = GraphBuilder::new();
         let full = capture_into(&air, &mut builder);
         let lookup = capture_into_with(&air, &mut builder, |b| {
-            ConstraintLookupBuilder::eval(b, &air);
+            eval_lookup_builder(b, &air);
         });
         let degree = auxiliary::beta_degree_bound(
             &builder.freeze(),

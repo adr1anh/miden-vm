@@ -103,8 +103,8 @@ use miden_stark::{
     air,
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupFrame, LookupGroup, LookupMessage,
+        Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -116,7 +116,6 @@ use crate::precompiles::{
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{add::UintAddMsg, mul::UintMulMsg},
-    utils::{current_main, next_main},
 };
 
 // MESSAGES
@@ -419,7 +418,7 @@ impl AirKernel<Felt, QuadFelt> for EcGroupAddAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -448,33 +447,33 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(frame.main, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current[..NUM_MAIN_COLS]
+            .try_into()
+            .expect("EC addition lookup current main row");
+        let next: &[LB::Expr; NUM_MAIN_COLS] = frame.main.next[..NUM_MAIN_COLS]
+            .try_into()
+            .expect("EC addition lookup next main row");
+        let sel: [LB::Expr; NUM_PERIODIC] = array::from_fn(|i| frame.periodic[i].dup());
 
-        let sel: [LB::Expr; NUM_PERIODIC] = {
-            let p = frame.periodic;
-            array::from_fn(|i| p[i].into())
-        };
-
-        let px: LB::Expr = local[COL_PX].into();
-        let py: LB::Expr = local[COL_PY].into();
-        let qx: LB::Expr = local[COL_QX].into();
-        let qy: LB::Expr = local[COL_QY].into();
-        let a_ptr: LB::Expr = local[COL_A_PTR].into();
-        let b_ptr: LB::Expr = local[COL_B_PTR].into();
-        let bound: LB::Expr = local[COL_BOUND_PTR].into();
-        let beta_ptr: LB::Expr = local[COL_BETA_PTR].into();
-        let lambda_ptr: LB::Expr = local[COL_LAMBDA_PTR].into();
-        let pai_p: LB::Expr = local[COL_PAI_P].into();
-        let pai_q: LB::Expr = local[COL_PAI_Q].into();
-        let cancel: LB::Expr = local[COL_CANCEL].into();
-        let dbl: LB::Expr = local[COL_DBL].into();
-        let generic: LB::Expr = local[COL_GEN].into();
-        let act: LB::Expr = local[COL_ACT].into();
-        let mints: LB::Expr = local[COL_MINTS].into();
-        let rp_lo: LB::Expr = local[COL_RP_LO].into();
-        let rp_hi: LB::Expr = local[COL_RP_HI].into();
+        let px: LB::Expr = local[COL_PX].dup();
+        let py: LB::Expr = local[COL_PY].dup();
+        let qx: LB::Expr = local[COL_QX].dup();
+        let qy: LB::Expr = local[COL_QY].dup();
+        let a_ptr: LB::Expr = local[COL_A_PTR].dup();
+        let b_ptr: LB::Expr = local[COL_B_PTR].dup();
+        let bound: LB::Expr = local[COL_BOUND_PTR].dup();
+        let beta_ptr: LB::Expr = local[COL_BETA_PTR].dup();
+        let lambda_ptr: LB::Expr = local[COL_LAMBDA_PTR].dup();
+        let pai_p: LB::Expr = local[COL_PAI_P].dup();
+        let pai_q: LB::Expr = local[COL_PAI_Q].dup();
+        let cancel: LB::Expr = local[COL_CANCEL].dup();
+        let dbl: LB::Expr = local[COL_DBL].dup();
+        let generic: LB::Expr = local[COL_GEN].dup();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let mints: LB::Expr = local[COL_MINTS].dup();
+        let rp_lo: LB::Expr = local[COL_RP_LO].dup();
+        let rp_hi: LB::Expr = local[COL_RP_HI].dup();
         let live: LB::Expr = cancel.clone() + dbl.clone() + generic.clone();
         let tail: LB::Expr = dbl.clone() + generic.clone();
 
@@ -485,25 +484,25 @@ where
         // Row-0 (slope) window: the slope transients (local) + the tail
         // transients (next). e / x₃ / y₃ all sit on the tail row, so both
         // fused mul-subtracts read their result here in one window.
-        let slope_aux: LB::Expr = local[CELL_SLOPE_AUX].into();
-        let lambda: LB::Expr = local[CELL_LAMBDA].into();
-        let t: LB::Expr = local[CELL_T].into();
-        let e: LB::Expr = next[CELL_E].into();
-        let x3_next: LB::Expr = next[CELL_X3].into();
-        let y3_next: LB::Expr = next[CELL_Y3].into();
+        let slope_aux: LB::Expr = local[CELL_SLOPE_AUX].dup();
+        let lambda: LB::Expr = local[CELL_LAMBDA].dup();
+        let t: LB::Expr = local[CELL_T].dup();
+        let e: LB::Expr = next[CELL_E].dup();
+        let x3_next: LB::Expr = next[CELL_X3].dup();
+        let y3_next: LB::Expr = next[CELL_Y3].dup();
         // Row-1 (tail) window: the tail transients (local) + the result
         // cells (next).
-        let x3_local: LB::Expr = local[CELL_X3].into();
-        let y3_local: LB::Expr = local[CELL_Y3].into();
-        let r_next: LB::Expr = next[CELL_R].into();
-        let group_next: LB::Expr = next[CELL_GROUP].into();
+        let x3_local: LB::Expr = local[CELL_X3].dup();
+        let y3_local: LB::Expr = local[CELL_Y3].dup();
+        let r_next: LB::Expr = next[CELL_R].dup();
+        let group_next: LB::Expr = next[CELL_GROUP].dup();
         // Row-2 window: the result cells (local) + the term cells (next).
-        let r_local: LB::Expr = local[CELL_R].into();
-        let sbound: LB::Expr = local[CELL_SBOUND].into();
-        let group_local: LB::Expr = local[CELL_GROUP].into();
-        let neg_mult: LB::Expr = LB::Expr::ZERO - next[TERM_CELL_MULT].into();
-        let p_ptr: LB::Expr = next[TERM_CELL_P].into();
-        let q_ptr: LB::Expr = next[TERM_CELL_Q].into();
+        let r_local: LB::Expr = local[CELL_R].dup();
+        let sbound: LB::Expr = local[CELL_SBOUND].dup();
+        let group_local: LB::Expr = local[CELL_GROUP].dup();
+        let neg_mult: LB::Expr = LB::Expr::ZERO - next[TERM_CELL_MULT].dup();
+        let p_ptr: LB::Expr = next[TERM_CELL_P].dup();
+        let q_ptr: LB::Expr = next[TERM_CELL_Q].dup();
 
         let one: LB::Expr = LB::Expr::ONE;
         let zero: LB::Expr = LB::Expr::ZERO;
@@ -513,8 +512,8 @@ where
         let f2 = Deg { v: 2, u: 1 };
         let group_deg = Deg { v: 2, u: 2 };
         let pair_deg = Deg { v: 3, u: 2 };
-        let cert_group: LB::Expr = local[CELL_GROUP].into();
-        let cert_r: LB::Expr = local[CELL_R].into();
+        let cert_group: LB::Expr = local[CELL_GROUP].dup();
+        let cert_r: LB::Expr = local[CELL_R].dup();
         let cert_gate = sel[PCOL_RES].clone() * mints.clone();
         let gate = (sel[PCOL_RES].clone() + sel[PCOL_TERM].clone()) * mints;
 

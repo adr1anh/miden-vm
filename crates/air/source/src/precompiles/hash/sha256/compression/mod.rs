@@ -14,8 +14,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupFrame, LookupGroup, LookupMessage, build_logup_aux_trace,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        LookupMessage, build_logup_aux_trace, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -28,7 +28,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::{BytePairLutMsg, Range16Msg},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, pack_le},
+    utils::pack_le,
 };
 
 pub const NUM_MAIN_COLS: usize = 39;
@@ -161,7 +161,7 @@ impl AirKernel<Felt, QuadFelt> for Sha256CompressionAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -353,10 +353,10 @@ pub(super) fn eval_main_with_io<AB: air::AssertionSink<F = Felt>>(
 
 /// The 32-bit left rotation encoded by a ROL row's limbs of `(x + 2^32) * k`: the low word
 /// `x << s` plus the high word `(x >> (32 - s)) + k`, less the offset's contribution `k`.
-fn rotated_word<E: Algebra<Felt>, V: Copy + Into<E>>(limbs: &[V; 4], k: E) -> E {
-    let x: [E; 4] = array::from_fn(|i| limbs[i].into());
+fn rotated_word<E: Algebra<Felt>>(limbs: &[E; 4], k: E) -> E {
+    let x: [E; 4] = array::from_fn(|i| limbs[i].dup());
     let two16 = E::from(Felt::from(1u32 << 16));
-    x[0].clone() + x[2].clone() + two16 * (x[1].clone() + x[3].clone()) - k
+    x[0].dup() + x[2].dup() + two16 * (x[1].dup() + x[3].dup()) - k
 }
 
 #[derive(Copy, Clone)]
@@ -382,29 +382,25 @@ pub(super) const fn lookup_column_degree(index: usize) -> Deg {
 
 /// Select metadata on a NOP word-round row. The hold equations bind the same metadata
 /// across all sixteen word-round rows, so authentication on lane fourteen covers the whole round.
-fn metadata_gate<E: Algebra<Felt>, V: Copy + Into<E>>(
-    local: &[V; NUM_MAIN_COLS],
-    p: &[E; NUM_PERIODIC_COLS],
-) -> E {
+fn metadata_gate<E: Algebra<Felt>>(local: &[E; NUM_MAIN_COLS], p: &[E; NUM_PERIODIC_COLS]) -> E {
     let word_template = program::TEMPLATE_BEGIN + program::PHASE_WORDS * program::TEMPLATE_COLS;
-    let word_nop = E::ONE - (0..7).map(|i| p[word_template + i].clone()).sum::<E>();
-    let word: E = local[COL_PHASE_BEGIN + program::PHASE_WORDS].into();
-    let hash: E = local[COL_PHASE_BEGIN + program::PHASE_HASH].into();
-    word * word_nop + hash * p[program::COL_HASH_FIRST].clone()
+    let word_nop = E::ONE - (0..7).map(|i| p[word_template + i].dup()).sum::<E>();
+    let word: E = local[COL_PHASE_BEGIN + program::PHASE_WORDS].dup();
+    let hash: E = local[COL_PHASE_BEGIN + program::PHASE_HASH].dup();
+    word * word_nop + hash * p[program::COL_HASH_FIRST].dup()
 }
 
-pub(super) fn eval_lookup_group<G, V>(
+pub(super) fn eval_lookup_group<G>(
     group: &mut G,
     index: usize,
-    local: &[V; NUM_MAIN_COLS],
+    local: &[G::Expr; NUM_MAIN_COLS],
     periodic: &[G::Expr; NUM_PERIODIC_COLS],
     act: G::Expr,
 ) where
     G: LookupGroup,
     G::Expr: Algebra<Felt>,
-    V: Copy + Into<G::Expr>,
 {
-    let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].into() };
+    let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].dup() };
     let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind], degree| {
         group.batch(
             "compression",
@@ -430,10 +426,10 @@ pub(super) fn eval_lookup_group<G, V>(
                 + opcode(program::T_IS_ANDNOT)
                 + opcode(program::T_IS_ADD)
                 + opcode(program::T_IS_ROL);
-            emit(group, act.clone() * reads, &[LookupKind::Sources], Deg { v: 4, u: 4 });
+            emit(group, act.dup() * reads, &[LookupKind::Sources], Deg { v: 4, u: 4 });
             emit(
                 group,
-                act.clone() * opcode(program::T_IS_INPUT),
+                act.dup() * opcode(program::T_IS_INPUT),
                 &[LookupKind::Input],
                 Deg { v: 2, u: 3 },
             );
@@ -451,14 +447,14 @@ pub(super) fn eval_lookup_group<G, V>(
                 + opcode(program::T_IS_ANDNOT);
             emit(
                 group,
-                act.clone() * logic,
+                act.dup() * logic,
                 &[LookupKind::LogicPair(pair)],
                 lookup_column_degree(index),
             );
             if pair == 0 {
                 emit(
                     group,
-                    act.clone() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
+                    act.dup() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
                     &[LookupKind::ValuePair],
                     lookup_column_degree(index),
                 );
@@ -475,18 +471,17 @@ pub(super) fn eval_lookup_group<G, V>(
 }
 
 /// Emit one compression lookup batch into an already-opened lookup batch.
-pub(super) fn eval_lookup_batch<B, V>(
+pub(super) fn eval_lookup_batch<B>(
     batch: &mut B,
     kind: LookupKind,
-    local: &[V; NUM_MAIN_COLS],
+    local: &[B::Expr; NUM_MAIN_COLS],
     periodic: &[B::Expr; NUM_PERIODIC_COLS],
 ) where
     B: LookupBatch,
     B::Expr: Algebra<Felt>,
-    V: Copy + Into<B::Expr>,
 {
-    let v = |index: usize| -> B::Expr { local[index].into() };
-    let p = |index: usize| -> B::Expr { periodic[index].clone() };
+    let v = |index: usize| -> B::Expr { local[index].dup() };
+    let p = |index: usize| -> B::Expr { periodic[index].dup() };
     let act = B::Expr::ONE;
     let entry_degree = match kind {
         LookupKind::Destination => Deg { v: 3, u: 2 },
@@ -509,7 +504,7 @@ pub(super) fn eval_lookup_batch<B, V>(
                     } else {
                         p(template + program::T_DST_CONST)
                     };
-                    selector.clone()
+                    selector.dup()
                         * (constant
                             + p(template + program::T_DST_W) * v(COL_META_W_MULT)
                             + p(template + program::T_DST_A) * v(COL_META_A_MULT)
@@ -519,25 +514,27 @@ pub(super) fn eval_lookup_batch<B, V>(
             let slot = phases
                 .iter()
                 .zip(program::PHASE_BASES)
-                .map(|(phase, base)| phase.clone() * Felt::from(base))
+                .map(|(phase, base)| phase.dup() * Felt::from(base))
                 .sum::<B::Expr>()
                 + v(COL_CYCLE) * Felt::from(32u8)
                 + p(program::COL_LANE);
             let r: B::Expr = pack_le(&local[COL_R_BEGIN..COL_R_BEGIN + 2], 1 << 16);
-            let limbs: [V; 4] = array::from_fn(|i| local[COL_ROT_BEGIN + i]);
-            let rotated = rotated_word(&limbs, v(COL_ROL_K));
+            let limbs: &[B::Expr; 4] = local[COL_ROT_BEGIN..COL_ROT_BEGIN + 4]
+                .try_into()
+                .expect("SHA-256 rotation limb band");
+            let rotated = rotated_word(limbs, v(COL_ROL_K));
             let is_rol = v(COL_PROG_BEGIN + program::T_IS_ROL);
             let x: B::Expr = pack_le(&local[COL_R_BEGIN..COL_R_BEGIN + 4], 256);
             let a: B::Expr = pack_le(&local[COL_A_BEGIN..COL_A_BEGIN + 4], 256);
             let b: B::Expr = pack_le(&local[COL_B_BEGIN..COL_B_BEGIN + 4], 256);
             let is_and = v(COL_PROG_BEGIN + program::T_IS_AND);
             let is_andnot = v(COL_PROG_BEGIN + program::T_IS_ANDNOT);
-            let logic = v(COL_PROG_BEGIN + program::T_IS_XOR) + is_and.clone() + is_andnot.clone();
+            let logic = v(COL_PROG_BEGIN + program::T_IS_XOR) + is_and.dup() + is_andnot.dup();
             let half = B::Expr::from(Felt::new_unchecked(0x7fff_ffff_8000_0001));
             // With X = A xor B, the semantic words are AND=(A+B-X)/2 and ANDNOT=(X-A+B)/2.
-            let out = r.clone()
-                + logic * (x.clone() - r.clone())
-                + is_and * (a.clone() + b.clone() - x.clone() * Felt::from_u8(3)) * half.clone()
+            let out = r.dup()
+                + logic * (x.dup() - r.dup())
+                + is_and * (a.dup() + b.dup() - x.dup() * Felt::from_u8(3)) * half.dup()
                 + is_andnot * (b - a - x) * half
                 + is_rol * (rotated - r);
             batch.insert(
@@ -558,9 +555,9 @@ pub(super) fn eval_lookup_batch<B, V>(
             let reads_b = is_xor + is_and + is_andnot + is_add;
             batch.insert(
                 "src_a",
-                act.clone(),
+                act.dup(),
                 Sha256WordMsg {
-                    block_id: bid.clone(),
+                    block_id: bid.dup(),
                     addr: v(COL_SRC_A),
                     value: a,
                 },
@@ -617,7 +614,7 @@ pub(super) fn eval_lookup_batch<B, V>(
             let phases: [B::Expr; program::NUM_PHASES] = array::from_fn(|i| v(COL_PHASE_BEGIN + i));
             let provider = -B::Expr::from(Felt::from(2u8))
                 * act
-                * phases[program::PHASE_BOOTSTRAP].clone()
+                * phases[program::PHASE_BOOTSTRAP].dup()
                 * p(program::COL_META_VALID);
             batch.insert(
                 "provider",
@@ -655,14 +652,20 @@ pub(super) fn eval_lookup_batch<B, V>(
 }
 
 pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
-    frame: &LookupFrame<'_, LB>,
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
     main_col_offset: usize,
     periodic_col_offset: usize,
 ) {
-    let local = current_main(frame.main, main_col_offset);
-    let periodic = array::from_fn(|i| frame.periodic[periodic_col_offset + i].into());
-    let act: LB::Expr = local[COL_ACT].into();
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-256 compression lookup row band");
+    let periodic: &[LB::Expr; NUM_PERIODIC_COLS] = frame.periodic
+        [periodic_col_offset..periodic_col_offset + NUM_PERIODIC_COLS]
+        .try_into()
+        .expect("SHA-256 compression lookup periodic band");
+    let act = local[COL_ACT].dup();
     for index in 0..NUM_AUX_COLS {
         let degree = lookup_column_degree(index);
         builder.next_column(
@@ -670,7 +673,7 @@ pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
                 column.group(
                     "sha256",
                     |group| {
-                        eval_lookup_group(group, index, &local, &periodic, act.clone());
+                        eval_lookup_group(group, index, local, periodic, act.dup());
                     },
                     degree,
                 );
@@ -690,7 +693,7 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha256CompressionAir {
     fn num_bus_ids(&self) -> usize {
         NUM_BUS_IDS
     }
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         eval_lookups(frame, builder, 0, 0);
     }
 }

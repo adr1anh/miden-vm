@@ -94,8 +94,8 @@ use miden_stark::{
     air,
     air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupFrame, LookupGroup, LookupMessage,
+        Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -105,7 +105,6 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::UintValMsg,
-    utils::current_main,
 };
 
 // MESSAGES
@@ -473,7 +472,7 @@ impl AirKernel<Felt, QuadFelt> for UintAddAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -546,35 +545,36 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; NUM_MAIN_COLS] =
+            frame.main.current[..NUM_MAIN_COLS].try_into().expect("uint lookup row band");
 
-        let ab_sel: LB::Expr = frame.periodic[0].into();
+        let ab_sel: LB::Expr = frame.periodic[0].dup();
         let cp_sel: LB::Expr = LB::Expr::ONE - ab_sel.clone();
 
-        let a_ptr: LB::Expr = local[COL_A_PTR].into();
-        let b_ptr: LB::Expr = local[COL_B_PTR].into();
-        let c_ptr: LB::Expr = local[COL_C_PTR].into();
-        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].into();
-        let act: LB::Expr = local[COL_ACT].into();
-        let nz: LB::Expr = local[COL_NZ].into();
-        let neg_mult: LB::Expr = LB::Expr::ZERO - local[TERM_CELL_MULT].into();
+        let a_ptr: LB::Expr = local[COL_A_PTR].dup();
+        let b_ptr: LB::Expr = local[COL_B_PTR].dup();
+        let c_ptr: LB::Expr = local[COL_C_PTR].dup();
+        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].dup();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let nz: LB::Expr = local[COL_NZ].dup();
+        let neg_mult: LB::Expr = LB::Expr::ZERO - local[TERM_CELL_MULT].dup();
 
         // The row's two full 8×32 views: `lo` is the a / c value (cells
         // 0–7 on the open / closing row), `hi` the b / p value (cells
         // 8–15). Which interpretation is live is decided by the
         // multiplicity's row gate; everything is local — no next-row
         // reads anywhere on the lookup path.
-        let lo: [LB::Expr; NUM_LIMBS] = array::from_fn(|j| local[j].into());
-        let hi: [LB::Expr; NUM_LIMBS] = array::from_fn(|j| local[CELL_HI + j].into());
+        let lo: [LB::Expr; NUM_LIMBS] = array::from_fn(|j| local[j].dup());
+        let hi: [LB::Expr; NUM_LIMBS] = array::from_fn(|j| local[CELL_HI + j].dup());
 
         // The gated b/c consumes read their witnessed activity gate
         // `on = act·(1 − is_zero)` locally on their firing row. `sel·on`
         // is degree 2 (the pinned `on` folds the act gate in), so the two
         // gated consumes pair per fraction column instead of sitting alone
         // at degree 3 (`sel·(1−is_zero)·act`).
-        let b_on: LB::Expr = local[CELL_B_ON].into();
-        let c_on: LB::Expr = local[CELL_C_ON].into();
+        let b_on: LB::Expr = local[CELL_B_ON].dup();
+        let c_on: LB::Expr = local[CELL_C_ON].dup();
 
         let consume_deg = Deg { v: 2, u: 1 };
         let provide_deg = Deg { v: 2, u: 1 };

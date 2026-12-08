@@ -27,8 +27,8 @@ use miden_stark::{
         LiftedAirBuilder, ProverAir,
     },
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupFrame, LookupGroup,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        eval_lookup_builder,
     },
 };
 use p3_field::{Algebra, Dup};
@@ -37,7 +37,6 @@ use crate::precompiles::{
     ec::EcGroupMsg,
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::current_main,
 };
 
 // COLUMN LAYOUT
@@ -113,7 +112,7 @@ impl AirKernel<Felt, QuadFelt> for EcGroupsAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -169,23 +168,26 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         eval_lookups(frame, builder, 0);
     }
 }
 
 /// Evaluate this component's LogUp columns in a main-trace column band.
 pub(crate) fn eval_lookups<LB>(
-    frame: &LookupFrame<'_, LB>,
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
     main_col_offset: usize,
 ) where
     LB: LookupBuilder<F = Felt>,
 {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(frame.main, main_col_offset);
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("EC store lookup main row band");
 
     // Pads zero the mult cell, so the provide needs no act gate.
-    let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].into();
+    let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].dup();
 
     let provide_deg = Deg { v: 1, u: 1 };
     let col_deg = Deg { v: 1, u: 1 };
@@ -203,13 +205,13 @@ pub(crate) fn eval_lookups<LB>(
                                 "provide-ecgroup",
                                 neg_mult,
                                 EcGroupMsg {
-                                    group_ptr: local[COL_PTR].into(),
-                                    a_ptr: local[COL_A_PTR].into(),
-                                    b_ptr: local[COL_B_PTR].into(),
-                                    bound_ptr: local[COL_BOUND_PTR].into(),
-                                    scalar_bound_ptr: local[COL_SBOUND_PTR].into(),
-                                    beta_ptr: local[COL_BETA_PTR].into(),
-                                    lambda_ptr: local[COL_LAMBDA_PTR].into(),
+                                    group_ptr: local[COL_PTR].dup(),
+                                    a_ptr: local[COL_A_PTR].dup(),
+                                    b_ptr: local[COL_B_PTR].dup(),
+                                    bound_ptr: local[COL_BOUND_PTR].dup(),
+                                    scalar_bound_ptr: local[COL_SBOUND_PTR].dup(),
+                                    beta_ptr: local[COL_BETA_PTR].dup(),
+                                    lambda_ptr: local[COL_LAMBDA_PTR].dup(),
                                 },
                                 provide_deg,
                             );

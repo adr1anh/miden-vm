@@ -1,7 +1,7 @@
 //! Tests for an extension-field register that shares the auxiliary trace with LogUp columns.
 //!
 //! A beta-dependent accumulator must be committed after the Fiat-Shamir challenge is sampled, so
-//! it belongs in the auxiliary trace. [`ConstraintLookupBuilder`] uses the declared lookup-column
+//! it belongs in the auxiliary trace. [`eval_lookup_builder`] uses the declared lookup-column
 //! prefix to keep such registers out of the LogUp sum while preserving their AIR constraints.
 
 use std::{vec, vec::Vec};
@@ -19,8 +19,8 @@ use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::prover::{
     logup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupFrame, NUM_LOGUP_VALUES,
-        NUM_RANDOMNESS, build_logup_aux_trace,
+        Deg, LookupAir, LookupBuilder, LookupFrame, NUM_LOGUP_VALUES, NUM_RANDOMNESS,
+        build_logup_aux_trace, eval_lookup_builder,
     },
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     utils::{current_main, next_main},
@@ -83,7 +83,7 @@ impl AirKernel<Felt, QuadFelt> for AuxRegisterAir {
         builder.when_transition().assert_zero_ext(acc_next - acc * beta - x_expr);
 
         // Phase 2: LogUp over one empty column, so the normalized sum is zero.
-        ConstraintLookupBuilder::eval(builder, self);
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -118,7 +118,7 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, _frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         // Auxiliary column 1 follows the declared LogUp prefix and is excluded from its sum.
         builder.next_column(|_col| {}, Deg { v: 1, u: 1 });
     }

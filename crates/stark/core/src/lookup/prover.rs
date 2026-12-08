@@ -15,7 +15,7 @@ use super::{
     Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFractions,
     LookupFrame, LookupGroup, LookupMessage,
 };
-use crate::air::RowWindow;
+use crate::air::Rows;
 
 // PROVER LOOKUP BUILDER
 // ================================================================================================
@@ -257,14 +257,14 @@ where
         let curr = &flat[r * width..(r + 1) * width];
         let nxt_idx = (r + 1) % num_rows;
         let next = &flat[nxt_idx * width..(nxt_idx + 1) * width];
-        let window = RowWindow::from_two_rows(curr, next);
+        let window = Rows { current: curr, next };
         let preprocessed_window = if preprocessed_width == 0 {
-            RowWindow::from_two_rows(empty_row, empty_row)
+            Rows { current: empty_row, next: empty_row }
         } else {
             let curr = &preprocessed_flat[r * preprocessed_width..(r + 1) * preprocessed_width];
             let next = &preprocessed_flat
                 [nxt_idx * preprocessed_width..(nxt_idx + 1) * preprocessed_width];
-            RowWindow::from_two_rows(curr, next)
+            Rows { current: curr, next }
         };
         for (i, col) in periodic_columns.iter().enumerate() {
             periodic_row[i] = col[r % col.len()];
@@ -288,15 +288,8 @@ where
 {
     type F = F;
     type Expr = F;
-    type Var = F;
 
-    type EF = EF;
     type ExprEF = EF;
-    type VarEF = EF;
-
-    type PeriodicVar = F;
-
-    type PreprocessedWindow = RowWindow<'a, F>;
 
     type Column<'c>
         = ProverColumn<'c, F, EF>
@@ -576,7 +569,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        air::{RowWindow, WindowAccess},
+        air::{Rows, WindowAccess},
         lookup::{Deg, LookupAir, LookupFrame, accumulate_slow, message::LookupMessage},
     };
 
@@ -606,7 +599,7 @@ mod tests {
 
     impl<LB> LookupAir<LB> for SmokeAir
     where
-        LB: LookupBuilder<F = Felt, EF = QuadFelt, Expr = Felt, ExprEF = QuadFelt>,
+        LB: LookupBuilder<F = Felt, Expr = Felt, ExprEF = QuadFelt>,
     {
         fn column_shape(&self) -> &[usize] {
             &SMOKE_SHAPE
@@ -617,7 +610,7 @@ mod tests {
         fn num_bus_ids(&self) -> usize {
             1
         }
-        fn eval(&self, _frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
             builder.next_column(
                 |col| {
                     col.group(
@@ -697,8 +690,8 @@ mod tests {
         let mut fractions = LookupFractions::<Felt, QuadFelt>::from_shape(shape, NUM_ROWS);
 
         for _row in 0..NUM_ROWS {
-            let window = RowWindow::from_two_rows(&empty_row, &empty_row);
-            let preprocessed = RowWindow::from_two_rows(&empty_row, &empty_row);
+            let window = Rows { current: &empty_row, next: &empty_row };
+            let preprocessed = Rows { current: &empty_row, next: &empty_row };
             let frame = LookupFrame {
                 main: window,
                 preprocessed,
@@ -762,7 +755,7 @@ mod tests {
 
     impl<LB> LookupAir<LB> for RowTaggedAir
     where
-        LB: LookupBuilder<F = Felt, EF = QuadFelt, Expr = Felt, Var = Felt, ExprEF = QuadFelt>,
+        LB: LookupBuilder<F = Felt, Expr = Felt, ExprEF = QuadFelt>,
     {
         fn column_shape(&self) -> &[usize] {
             &ROW_TAGGED_SHAPE
@@ -776,7 +769,7 @@ mod tests {
             1
         }
 
-        fn eval(&self, frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+        fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
             let row_tag = frame.main.current_slice()[0];
             let active = frame.main.current_slice()[1];
             builder.next_column(
@@ -820,7 +813,7 @@ mod tests {
 
         fn eval(
             &self,
-            frame: &LookupFrame<'_, ProverLookupBuilder<'a, Felt, QuadFelt>>,
+            frame: &LookupFrame<'_, Felt>,
             builder: &mut ProverLookupBuilder<'a, Felt, QuadFelt>,
         ) {
             let main = frame.main;

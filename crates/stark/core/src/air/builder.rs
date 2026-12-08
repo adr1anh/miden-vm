@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 use p3_field::Field;
 
 use crate::air::{
-    AirBuilder, AirFrame, AssertionSink, ExtensionBuilder, PermutationAirBuilder, Rows,
-    Selectors, UniformInputs, WindowAccess,
+    AirBuilder, AirFrame, AssertionSink, ExtensionBuilder, PermutationAirBuilder, Rows, Selectors,
+    UniformInputs, WindowAccess,
 };
 
 /// Super-trait bundling all builder capabilities needed by the lifted STARK system.
