@@ -36,7 +36,7 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupGroup, LookupMessage, build_logup_aux_trace,
@@ -274,8 +274,6 @@ impl BaseAir<Felt> for BytePairLutAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for BytePairLutAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         Some(LOG_TRACE_HEIGHT)
     }
@@ -293,6 +291,12 @@ impl LiftedAir<Felt, QuadFelt> for BytePairLutAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for BytePairLutAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let mut lb = ConstraintLookupBuilder::new(builder, self);

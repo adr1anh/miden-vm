@@ -10,11 +10,11 @@ use miden_core::{
     field::{ExtensionField, QuadFelt},
 };
 use miden_stark::{
-    air::{AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air,
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
 };
 use miden_utils_sync::LazyLock;
-use p3_field::Algebra;
 
 use crate::precompiles::{
     hash::{
@@ -66,9 +66,19 @@ impl BaseAir<Felt> for ChunkNodeSpongeAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for ChunkNodeSpongeAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        chunk_node::eval_main(frame, builder);
+        sponge::eval_main_with_shared_capacity(frame, builder, SPONGE_COL_OFFSET);
+    }
+}
 
+impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     fn max_periodic_length(&self) -> usize {
         sponge::SPONGE_PERIOD
     }
@@ -84,11 +94,15 @@ impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for ChunkNodeSpongeAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        chunk_node::eval_main(builder);
-        sponge::eval_main_with_shared_capacity(builder, SPONGE_COL_OFFSET);
-
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();

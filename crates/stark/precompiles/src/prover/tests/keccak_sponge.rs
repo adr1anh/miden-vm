@@ -10,11 +10,11 @@ use std::{borrow::Cow, vec, vec::Vec};
 
 use miden_core::{
     Felt,
-    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_crypto::hash::keccak::Keccak256;
 use miden_stark::{
-    air::{BaseAir, ConstraintDegrees, LiftedAir},
+    air::{AirKernel, BaseAir, ConstraintDegrees, LiftedAir},
     lookup::debug::{ValidateLayout, ValidateLookupAir},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -486,8 +486,6 @@ fn corruption_aux_cell_breaks_logup_recurrence() {
     }
 
     impl LiftedAir<Felt, QuadFelt> for AuxCorruptAir {
-        type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
         fn num_randomness(&self) -> usize {
             <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::num_randomness(&KeccakSpongeAir)
         }
@@ -499,9 +497,15 @@ fn corruption_aux_cell_breaks_logup_recurrence() {
         fn num_aux_values(&self) -> usize {
             <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::num_aux_values(&KeccakSpongeAir)
         }
+    }
+
+    impl AirKernel<Felt, QuadFelt> for AuxCorruptAir {
+        type Prepared<E> = ();
+
+        fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
         fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-            <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::eval(&KeccakSpongeAir, builder, &());
+            <KeccakSpongeAir as AirKernel<Felt, QuadFelt>>::eval(&KeccakSpongeAir, builder, &());
         }
     }
 
