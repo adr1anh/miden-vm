@@ -344,7 +344,7 @@ mod tests {
     use p3_goldilocks::Goldilocks;
 
     use super::*;
-    use crate::air::{BaseAir, LiftedAirBuilder};
+    use crate::air::{AirKernel, BaseAir, LiftedAirBuilder};
 
     type TF = Goldilocks;
 
@@ -365,7 +365,6 @@ mod tests {
     }
 
     impl LiftedAir<TF, TF> for OrderTestAir {
-        type EvalData<B: p3_field::Algebra<TF>, E: p3_field::Algebra<B>> = ();
         fn log_preprocessed_height(&self) -> Option<u8> {
             self.log_preprocessed_height
         }
@@ -379,6 +378,11 @@ mod tests {
         fn num_aux_values(&self) -> usize {
             0
         }
+    }
+
+    impl AirKernel<TF, TF> for OrderTestAir {
+        type Prepared<B: p3_field::Algebra<TF>, E: p3_field::Algebra<B>> = ();
+
         fn eval<AB: LiftedAirBuilder<F = TF>>(&self, _builder: &mut AB, _data: &()) {}
     }
 

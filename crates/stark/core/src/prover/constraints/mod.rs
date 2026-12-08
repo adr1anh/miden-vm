@@ -22,7 +22,7 @@ use p3_maybe_rayon::prelude::*;
 use packed_row_bitrev::collect_vertically_packed_row_pair_bitrev_into;
 
 use crate::{
-    air::{LiftedAir, RowWindow, symbolic::ConstraintLayout},
+    air::{AirKernel, RowWindow, symbolic::ConstraintLayout},
     domain::{Coset, EvaluationDomain},
     prover::periodic::PeriodicLde,
 };
@@ -98,8 +98,8 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     F: TwoAdicField,
     EF: ExtensionField<F>,
     PackedExt<F, EF>: Algebra<EF> + Algebra<PackedVal<F>> + BasedVectorSpace<PackedVal<F>>,
-    A: LiftedAir<F, EF>,
-    A::EvalData<PackedVal<F>, PackedExt<F, EF>>: Sync,
+    A: AirKernel<F, EF>,
+    A::Prepared<PackedVal<F>, PackedExt<F, EF>>: Sync,
 {
     type P<F> = PackedVal<F>;
     type PE<F, EF> = PackedExt<F, EF>;
@@ -153,10 +153,10 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     let packed_public_values: Vec<P<F>> = public_values.iter().copied().map(Into::into).collect();
     let session = crate::air::EvaluationSession::bind(
         air,
-        crate::air::EvalInputs {
+        crate::air::UniformInputs {
             public_values: &packed_public_values,
             challenges: &packed_randomness,
-            aux_values: &packed_perm_values,
+            exports: &packed_perm_values,
         },
     );
 

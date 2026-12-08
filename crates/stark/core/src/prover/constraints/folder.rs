@@ -44,7 +44,7 @@ where
     /// Aux/permutation trace two-row window (packed extension field)
     pub aux: RowWindow<'a, PE>,
     /// The public inputs, challenges and boundary values used to prepare this pass.
-    pub inputs: crate::air::EvalInputs<'a, P, PE>,
+    pub inputs: crate::air::UniformInputs<'a, P, PE>,
     /// Periodic column values (packed base field)
     pub periodic_values: &'a [P],
     /// Constraint selectors (packed base field)
@@ -211,6 +211,6 @@ where
 
     #[inline]
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.inputs.aux_values
+        self.inputs.exports
     }
 }

@@ -2,7 +2,7 @@
 
 use p3_field::{Algebra, Field};
 
-use super::{EvalInputs, LiftedAir, LiftedAirBuilder};
+use super::{AirKernel, LiftedAirBuilder, UniformInputs};
 
 /// One evaluation pass over an AIR with fixed public values, challenges and boundary values.
 ///
@@ -12,33 +12,33 @@ use super::{EvalInputs, LiftedAir, LiftedAirBuilder};
 pub(crate) struct EvaluationSession<'a, F, EF, A, B, E>
 where
     F: Field,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
     B: Algebra<F>,
     E: Algebra<B>,
 {
     air: &'a A,
-    inputs: EvalInputs<'a, B, E>,
-    data: A::EvalData<B, E>,
+    inputs: UniformInputs<'a, B, E>,
+    data: A::Prepared<B, E>,
 }
 
 impl<'a, F, EF, A, B, E> EvaluationSession<'a, F, EF, A, B, E>
 where
     F: Field,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
     B: Algebra<F> + Copy,
     E: Algebra<B> + Copy,
 {
-    pub(crate) fn bind(air: &'a A, inputs: EvalInputs<'a, B, E>) -> Self {
+    pub(crate) fn bind(air: &'a A, inputs: UniformInputs<'a, B, E>) -> Self {
         // Statements and witness construction already establish these dimensions. Check the
         // per-AIR slices before preparation can index them, once per pass.
         assert_eq!(inputs.public_values.len(), air.num_public_values());
         assert_eq!(inputs.challenges.len(), air.num_randomness());
-        assert_eq!(inputs.aux_values.len(), air.num_aux_values());
+        assert_eq!(inputs.exports.len(), air.num_aux_values());
         Self { air, inputs, data: air.prepare(inputs) }
     }
 
     #[inline]
-    pub(crate) fn eval<AB>(&self, row: impl FnOnce(EvalInputs<'a, B, E>) -> AB) -> AB
+    pub(crate) fn eval<AB>(&self, row: impl FnOnce(UniformInputs<'a, B, E>) -> AB) -> AB
     where
         AB: LiftedAirBuilder<
                 F = F,

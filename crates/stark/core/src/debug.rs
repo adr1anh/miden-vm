@@ -19,7 +19,7 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, MultiAir,
+        AirBuilder, AirKernel, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, MultiAir,
         PermutationAirBuilder, ProverAir, ProverStatement, RowWindow,
         debug::assert_multi_air_valid,
     },
@@ -60,7 +60,7 @@ where
 /// assume valid selectors. The full constraint check then uses the constructed auxiliary traces.
 /// Each AIR sees its own public-input slice from the [`ProverStatement`].
 ///
-/// Uses [`LiftedAir::prepare`], [`LiftedAir::eval`], and
+/// Uses [`AirKernel::prepare`], [`AirKernel::eval`], and
 /// [`ProverAir::build_aux_trace`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
 ///
@@ -189,7 +189,7 @@ fn check_single_trace<F, EF, A>(
 ) where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
 {
     let height = main.height();
 
@@ -208,7 +208,11 @@ fn check_single_trace<F, EF, A>(
     let challenges = &challenges[..air.num_randomness()];
     let session = crate::air::EvaluationSession::bind(
         air,
-        crate::air::EvalInputs { public_values, challenges, aux_values },
+        crate::air::UniformInputs {
+            public_values,
+            challenges,
+            exports: aux_values,
+        },
     );
     for row in 0..height {
         let next_row = (row + 1) % height;
@@ -265,7 +269,7 @@ struct DebugConstraintBuilder<'a, F: Field, EF: ExtensionField<F>> {
     main: RowWindow<'a, F>,
     preprocessed: RowWindow<'a, F>,
     permutation: RowWindow<'a, EF>,
-    inputs: crate::air::EvalInputs<'a, F, EF>,
+    inputs: crate::air::UniformInputs<'a, F, EF>,
     periodic_values: &'a [F],
     is_first_row: F,
     is_last_row: F,
@@ -370,6 +374,6 @@ where
     }
 
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.inputs.aux_values
+        self.inputs.exports
     }
 }

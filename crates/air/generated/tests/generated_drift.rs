@@ -107,10 +107,10 @@ fn evaluator_timing() {
 
 #[test]
 fn generated_degrees_match_handwritten() {
-    use miden_stark::air::{ConstraintDegrees, LiftedAir};
+    use miden_stark::air::{AirKernel, ConstraintDegrees};
     for air in AIRS {
         assert_eq!(
-            <miden_air::vm::MidenAir as LiftedAir<Felt, QuadFelt>>::constraint_degree(&air),
+            <miden_air::vm::MidenAir as AirKernel<Felt, QuadFelt>>::constraint_degree(&air),
             ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air.0)
         );
     }

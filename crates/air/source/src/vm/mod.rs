@@ -48,8 +48,9 @@ pub use miden_core::{
 pub use miden_stark::{
     StarkConfig,
     air::{
-        AirBuilder, BaseAir, ConstraintCounts, ConstraintDegrees, ExtensionBuilder, LiftedAir,
-        LiftedAirBuilder, MultiAir, PermutationAirBuilder, ProverAir, ProverStatement, Statement,
+        AirBuilder, AirKernel, BaseAir, ConstraintCounts, ConstraintDegrees, ExtensionBuilder,
+        LiftedAir, LiftedAirBuilder, MultiAir, PermutationAirBuilder, ProverAir, ProverStatement,
+        Statement,
     },
     debug,
     pcs::PcsParams,

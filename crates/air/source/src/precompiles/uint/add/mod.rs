@@ -92,7 +92,7 @@ use miden_core::{
 };
 use miden_stark::{
     air,
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupFrame, LookupGroup, LookupMessage,
@@ -449,8 +449,6 @@ impl crate::equations::Equations for UintAddAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for UintAddAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn max_periodic_length(&self) -> usize {
         PERIOD
     }
@@ -466,6 +464,10 @@ impl LiftedAir<Felt, QuadFelt> for UintAddAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for UintAddAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

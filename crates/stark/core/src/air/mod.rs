@@ -1,7 +1,8 @@
 //! AIR traits for the Miden lifted STARK protocol.
 //!
 //! This module provides:
-//! - [`LiftedAir`]: trace layout and constraint evaluation
+//! - [`LiftedAir`]: trace layout
+//! - [`AirKernel`]: preparation and row evaluation
 //! - [`ProverAir`]: concrete auxiliary witness construction
 //! - [`LiftedAirBuilder`]: super-trait for constraint builders
 //! - [`MultiAir`]: trusted statement definition for a multi-AIR proof
@@ -11,23 +12,21 @@
 
 mod builder;
 mod contracts;
-mod frame;
-mod sink;
-
-pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
-pub use sink::{AssertionSink, Filtered};
 pub mod debug;
 mod encoding;
+mod frame;
 mod session;
+mod sink;
 mod statement;
 mod util;
 
 pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
 pub use contracts::{
-    AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees, EvalInputs, LiftedAir, MultiAir,
+    AirKernel, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees, LiftedAir, MultiAir,
     ProverAir, ReductionError,
 };
 pub use encoding::StatementEncoding;
+pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
 // Re-export upstream p3-air types so downstream crates never need to depend on p3-air
 // directly.
 pub use p3_air::{
@@ -35,6 +34,7 @@ pub use p3_air::{
     PermutationAirBuilder, RowWindow, WindowAccess,
 };
 pub(crate) use session::EvaluationSession;
+pub use sink::{AssertionSink, Filtered};
 pub use statement::{InstanceError, ProverStatement, Statement};
 pub use util::{log2_ceil_u8, log2_strict_u8};
 
@@ -45,13 +45,13 @@ pub mod symbolic {
     pub use p3_air::symbolic::*;
     use p3_field::{Algebra, ExtensionField, Field};
 
-    use super::{AirBuilder, EvalInputs, LiftedAir, PermutationAirBuilder};
+    use super::{AirBuilder, AirKernel, PermutationAirBuilder, UniformInputs};
 
     /// Prepare and evaluate an AIR using the builder's symbolic inputs.
     ///
-    /// The builder must have the layout declared by [`LiftedAir::air_layout`].
+    /// The builder must have the layout declared by [`super::LiftedAir::air_layout`].
     pub fn eval_air<F, EF, SEF>(
-        air: &impl LiftedAir<F, EF>,
+        air: &impl AirKernel<F, EF>,
         builder: &mut SymbolicAirBuilder<F, SEF>,
     ) where
         F: Field,
@@ -69,10 +69,10 @@ pub mod symbolic {
         let aux_values =
             builder.permutation_values().iter().cloned().map(Into::into).collect::<Vec<_>>();
         let data =
-            air.prepare::<SymbolicExpression<F>, SymbolicExpressionExt<F, SEF>>(EvalInputs {
+            air.prepare::<SymbolicExpression<F>, SymbolicExpressionExt<F, SEF>>(UniformInputs {
                 public_values: &public_values,
                 challenges: &challenges,
-                aux_values: &aux_values,
+                exports: &aux_values,
             });
         air.eval(builder, &data);
     }

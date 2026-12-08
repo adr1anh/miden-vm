@@ -468,10 +468,10 @@ where
             air_inputs[instance_idx].iter().copied().map(EF::from).collect();
         let session = crate::air::EvaluationSession::bind(
             *air,
-            crate::air::EvalInputs {
+            crate::air::UniformInputs {
                 public_values: &public_values,
                 challenges: &randomness[..num_rand],
-                aux_values: aux_values_j,
+                exports: aux_values_j,
             },
         );
         let folder = session.eval(|inputs| ConstraintFolder::<F, EF> {

@@ -6,7 +6,9 @@ pub use p3_blake3_air::{Blake3Air, NUM_BLAKE3_COLS};
 use p3_field::{Algebra, Field, PrimeField64};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
-use crate::air::{Air, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir};
+use crate::air::{
+    Air, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+};
 
 /// [`Blake3Air`] adapted for the lifted STARK prover.
 ///
@@ -27,8 +29,6 @@ impl<F> BaseAir<F> for LiftedBlake3Air {
 }
 
 impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedBlake3Air {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -40,6 +40,10 @@ impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedBlake3Air {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl<F: PrimeField64, EF: Field> AirKernel<F, EF> for LiftedBlake3Air {
+    type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         Air::eval(&Blake3Air {}, builder);

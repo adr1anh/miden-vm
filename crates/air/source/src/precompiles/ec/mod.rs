@@ -53,7 +53,7 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupFrame, LookupGroup, LookupMessage,
@@ -216,8 +216,6 @@ impl crate::equations::Equations for EcPointStoreAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -229,6 +227,10 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for EcPointStoreAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

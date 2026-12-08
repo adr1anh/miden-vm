@@ -6,7 +6,9 @@
 use alloc::{borrow::Cow, vec::Vec};
 
 use miden_core::{Felt, field::QuadFelt, utils::RowMajorMatrix};
-use miden_stark::air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir};
+use miden_stark::air::{
+    AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+};
 use p3_field::Algebra;
 
 use crate::precompiles::{
@@ -62,10 +64,10 @@ macro_rules! delegate {
 
 fn eval_lifted<A, AB>(air: &A, builder: &mut AB)
 where
-    A: LiftedAir<Felt, QuadFelt, EvalData<AB::Expr, AB::ExprEF> = ()>,
+    A: AirKernel<Felt, QuadFelt, Prepared<AB::Expr, AB::ExprEF> = ()>,
     AB: LiftedAirBuilder<F = Felt>,
 {
-    <A as LiftedAir<Felt, QuadFelt>>::eval::<AB>(air, builder, &());
+    <A as AirKernel<Felt, QuadFelt>>::eval::<AB>(air, builder, &());
 }
 
 impl ChipletAir {
@@ -114,8 +116,6 @@ impl BaseAir<Felt> for ChipletAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for ChipletAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         delegate!(self, log_preprocessed_height)
     }
@@ -133,6 +133,11 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
     fn num_aux_values(&self) -> usize {
         delegate!(self, num_aux_values)
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for ChipletAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         match self {
             ChipletAir::ChunkNodeSponge => eval_lifted(&ChunkNodeSpongeAir, builder),

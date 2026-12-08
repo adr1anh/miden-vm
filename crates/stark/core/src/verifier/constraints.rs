@@ -38,7 +38,7 @@ where
     pub main: RowWindow<'a, EF>,
     pub preprocessed: RowWindow<'a, EF>,
     pub aux: RowWindow<'a, EF>,
-    pub inputs: crate::air::EvalInputs<'a, EF, EF>,
+    pub inputs: crate::air::UniformInputs<'a, EF, EF>,
     pub periodic_values: &'a [EF],
     pub selectors: Selectors<EF>,
     pub alpha: EF,
@@ -127,6 +127,6 @@ where
     }
 
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.inputs.aux_values
+        self.inputs.exports
     }
 }

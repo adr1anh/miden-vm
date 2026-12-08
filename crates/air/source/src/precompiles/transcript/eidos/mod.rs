@@ -30,7 +30,8 @@ use miden_core::{
 };
 use miden_stark::{
     air::{
-        AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir, WindowAccess,
+        AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+        WindowAccess,
     },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame,
@@ -134,8 +135,6 @@ impl crate::equations::Equations for EidosCompressionAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -147,6 +146,10 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for EidosCompressionAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
@@ -239,8 +242,6 @@ impl crate::equations::Equations for EidosCompressionInterfaceAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -252,6 +253,10 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for EidosCompressionInterfaceAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
@@ -517,7 +522,7 @@ mod tests {
     };
     use miden_stark::{
         air::{
-            AirBuilder, AuxTrace, AuxTraceInputs, ExtensionBuilder, LiftedAir,
+            AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, ExtensionBuilder,
             PermutationAirBuilder, ProverAir, RowWindow,
         },
         lookup::{Challenges, ConstraintLookupBuilder, LookupMessage},
@@ -674,7 +679,7 @@ mod tests {
                 .copy_from_slice(&aux.values[next * PVM_AUX_COLS..(next + 1) * PVM_AUX_COLS]);
             builder.randomness = challenges.to_vec();
             builder.permutation_values = sums.clone();
-            LiftedAir::eval(&air, &mut builder, &());
+            AirKernel::eval(&air, &mut builder, &());
             assert!(builder.base_evaluations.iter().all(|v| *v == Felt::ZERO), "row {row}");
             assert!(
                 builder.extension_evaluations.iter().all(|v| *v == QuadFelt::ZERO),
@@ -700,7 +705,7 @@ mod tests {
         builder.aux = RowMajorMatrix::new(vec![QuadFelt::ZERO; 2 * NUM_AUX_COLS], NUM_AUX_COLS);
         builder.aux.values[INTERFACE_AUX_BEGIN] = QuadFelt::ONE;
         builder.aux.values[INTERFACE_AUX_BEGIN + 2] = QuadFelt::ONE;
-        <EidosCompressionAir as LiftedAir<Felt, QuadFelt>>::eval(
+        <EidosCompressionAir as AirKernel<Felt, QuadFelt>>::eval(
             &EidosCompressionAir,
             &mut builder,
             &(),

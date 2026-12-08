@@ -10,7 +10,7 @@ use miden_core::{
 };
 use miden_stark::{
     air,
-    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupFrame},
 };
 use p3_field::Algebra;
@@ -51,8 +51,6 @@ impl crate::equations::Equations for EcPointStoreGroupsAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -64,6 +62,10 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for EcPointStoreGroupsAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

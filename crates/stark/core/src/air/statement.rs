@@ -140,7 +140,7 @@ where
     ///
     /// ```
     /// use miden_crypto::Felt;
-    /// use miden_stark::air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement};
+    /// use miden_stark::air::{AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement};
     /// use p3_challenger::CanObserve;
     ///
     /// #[derive(Clone)]
@@ -157,8 +157,6 @@ where
     /// }
     ///
     /// impl LiftedAir<Felt, Felt> for ExampleAir {
-    ///     type EvalData<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
-    ///
     ///     fn num_randomness(&self) -> usize {
     ///         0
     ///     }
@@ -170,6 +168,10 @@ where
     ///     fn num_aux_values(&self) -> usize {
     ///         0
     ///     }
+    /// }
+    ///
+    /// impl AirKernel<Felt, Felt> for ExampleAir {
+    ///     type Prepared<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
     ///
     ///     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, _builder: &mut AB, _data: &()) {}
     /// }

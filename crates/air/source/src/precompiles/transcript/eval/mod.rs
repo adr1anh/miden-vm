@@ -67,8 +67,8 @@ use miden_precompiles::{CurveId, CurvePrecompile, UintDomain, UintPrecompile};
 use miden_stark::{
     air,
     air::{
-        AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-        ProverAir,
+        AirKernel, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+        LiftedAirBuilder, ProverAir,
     },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
@@ -687,8 +687,6 @@ impl crate::equations::Equations for TranscriptEvalAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -700,6 +698,10 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for TranscriptEvalAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);

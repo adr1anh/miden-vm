@@ -10,7 +10,9 @@ use p3_goldilocks::{GenericPoseidon2LinearLayersGoldilocks, Goldilocks};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_poseidon2_air::{Poseidon2Air, RoundConstants, num_cols};
 
-use crate::air::{Air, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir};
+use crate::air::{
+    Air, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+};
 
 /// Goldilocks Poseidon2 configuration constants.
 pub const WIDTH: usize = 12;
@@ -56,8 +58,6 @@ impl<F> BaseAir<F> for LiftedPoseidon2Air {
 }
 
 impl<EF: Field> LiftedAir<Goldilocks, EF> for LiftedPoseidon2Air {
-    type EvalData<B: Algebra<Goldilocks>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -69,6 +69,10 @@ impl<EF: Field> LiftedAir<Goldilocks, EF> for LiftedPoseidon2Air {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl<EF: Field> AirKernel<Goldilocks, EF> for LiftedPoseidon2Air {
+    type Prepared<B: Algebra<Goldilocks>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Goldilocks>>(&self, builder: &mut AB, _data: &()) {
         Air::eval(&self.inner, builder);

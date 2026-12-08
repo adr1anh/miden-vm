@@ -9,8 +9,8 @@
 //!   power-of-two periodic columns. This also cross-checks the overridable
 //!   [`LiftedAir::max_periodic_length`] against the raw periodic columns.
 //! - [`check_builder_shape`]: verify a concrete builder's accessor dimensions match an AIR before
-//!   calling [`LiftedAir::eval`]. Used as a `cfg(debug_assertions)` belt-and-suspenders inside the
-//!   prover and verifier loops.
+//!   calling [`super::AirKernel::eval`]. Used as a `cfg(debug_assertions)` belt-and-suspenders
+//!   inside the prover and verifier loops.
 //!
 //! Runtime checks on caller-supplied data live on the constructors
 //! [`Statement::new`](crate::air::Statement::new) /
@@ -117,7 +117,7 @@ where
 ///
 /// Under the [`LiftedAir`] evaluation contract, successful symbolic evaluation and this shape
 /// check establish that `eval`'s input accesses are in bounds. Prepared data must also satisfy
-/// [`LiftedAir::eval`]'s contract.
+/// [`super::AirKernel::eval`]'s contract.
 pub fn check_builder_shape<F, EF, A, AB>(air: &A, builder: &AB)
 where
     F: Field,

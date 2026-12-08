@@ -5,8 +5,8 @@ use alloc::{borrow::Cow, vec::Vec};
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
     air::{
-        AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder,
-        ProverAir, ReductionError,
+        AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+        ReductionError,
     },
     lookup::{
         BoundaryBuilder, Challenges, LookupAir, LookupFrame, build_logup_aux_trace,
@@ -187,8 +187,6 @@ impl BaseAir<Felt> for MidenAir {
 }
 
 impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         match self {
             Self::And8Lookup => Some(trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT),
@@ -214,10 +212,10 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
         // One committed normalized LogUp sum `sigma_prime = sigma / n` per AIR instance.
         1
     }
+}
 
-    fn constraint_degree(&self) -> ConstraintDegrees {
-        ConstraintDegrees::from_air::<Felt, EF, _>(self)
-    }
+impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         match self {

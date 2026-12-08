@@ -31,7 +31,7 @@ use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
     GenericStarkConfig, ProverInstance,
     air::{
-        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
+        AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
         LiftedAirBuilder, ProverAir, WindowAccess,
     },
     testing::{MultiAir, PcsParams, ProverStatement, Statement},
@@ -88,8 +88,6 @@ impl BaseAir<Felt> for BenchAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for BenchAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -101,6 +99,10 @@ impl LiftedAir<Felt, QuadFelt> for BenchAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for BenchAir {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -138,7 +140,7 @@ impl ProverAir<Felt, QuadFelt> for BenchAir {
     }
 }
 
-/// Test wrapper that forces [`LiftedAir::constraint_degree`] to a chosen value
+/// Test wrapper that forces [`AirKernel::constraint_degree`] to a chosen value
 /// (quotient chunking — and hence `log_quotient_degree` — is derived from it).
 ///
 /// Delegates everything else to the inner AIR. Used by this bench to toggle between
@@ -173,8 +175,6 @@ impl<A: BaseAir<Felt>> BaseAir<Felt> for OverrideConstraintDegree<A> {
 }
 
 impl<A: LiftedAir<Felt, QuadFelt>> LiftedAir<Felt, QuadFelt> for OverrideConstraintDegree<A> {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = A::EvalData<B, E>;
-
     fn num_randomness(&self) -> usize {
         self.inner.num_randomness()
     }
@@ -184,19 +184,26 @@ impl<A: LiftedAir<Felt, QuadFelt>> LiftedAir<Felt, QuadFelt> for OverrideConstra
     fn num_aux_values(&self) -> usize {
         self.inner.num_aux_values()
     }
+}
+
+impl<A: AirKernel<Felt, QuadFelt>> AirKernel<Felt, QuadFelt> for OverrideConstraintDegree<A> {
+    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = A::Prepared<B, E>;
+
     fn prepare<B: Algebra<Felt>, E: Algebra<B>>(
         &self,
-        inputs: miden_stark::air::EvalInputs<'_, B, E>,
-    ) -> Self::EvalData<B, E> {
+        inputs: miden_stark::air::UniformInputs<'_, B, E>,
+    ) -> Self::Prepared<B, E> {
         self.inner.prepare(inputs)
     }
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(
         &self,
         builder: &mut AB,
-        data: &Self::EvalData<AB::Expr, AB::ExprEF>,
+        data: &Self::Prepared<AB::Expr, AB::ExprEF>,
     ) {
         self.inner.eval(builder, data)
     }
+
     fn constraint_degree(&self) -> ConstraintDegrees
     where
         Self: Sized,
