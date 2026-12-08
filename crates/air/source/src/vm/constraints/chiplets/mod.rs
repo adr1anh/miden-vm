@@ -12,9 +12,9 @@
 //! [`crate::vm::EidosCompressionAir`], with byte-table relations supplied by
 //! [`crate::vm::And8LookupAir`].
 //!
-//! Chiplet LogUp lookup-argument constraints are emitted by
-//! [`crate::vm::constraints::lookup::chiplet_air::emit_chiplet_lookup_columns`] and wired
-//! through [`crate::vm::ChipletsAir`]'s `LookupAir` impl from `ChipletsAir::eval`.
+//! The Chiplets variant of [`crate::vm::MidenAir`] emits its LogUp constraints after the
+//! ordinary equations using
+//! [`crate::vm::constraints::lookup::chiplet_air::emit_chiplet_lookup_columns`].
 
 pub mod ace;
 pub mod aead_stream;

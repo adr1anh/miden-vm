@@ -2,6 +2,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::chiplet_spec;
 pub mod program;
 
 use alloc::{borrow::Cow, vec::Vec};
@@ -10,14 +12,14 @@ use core::array;
 use miden_core::{
     Felt,
     deferred::DEFERRED_CHUNKS_DOMAIN,
-    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing},
 };
 use miden_precompiles::Sha256Precompile;
 use miden_stark::{
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
     lookup::{
         Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        build_logup_aux_trace, eval_lookup_builder,
+        build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -25,7 +27,6 @@ pub use program::{IO_PERIOD, NUM_PERIODIC_COLS, io_program};
 
 use crate::precompiles::{
     hash::sha256::compression::{INPUT_ADDR_BASE, OUTPUT_SLOTS, Sha256WordMsg},
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::{BytePairLutMsg, Range16Msg},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     transcript::{
@@ -77,50 +78,22 @@ pub struct Sha256IoAir;
 
 static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC_COLS]> = LazyLock::new(io_program);
 
-impl BaseAir<Felt> for Sha256IoAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for Sha256IoAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
-    }
-}
 
-impl crate::equations::Equations for Sha256IoAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         eval_main(frame, builder, 0, 0);
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for Sha256IoAir {
-    fn max_periodic_length(&self) -> usize {
-        IO_PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for Sha256IoAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 

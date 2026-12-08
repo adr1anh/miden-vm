@@ -82,6 +82,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::chiplet_spec;
 mod aux;
 
 use alloc::{borrow::Cow, vec, vec::Vec};
@@ -89,19 +91,18 @@ use core::array;
 
 use miden_core::{
     Felt,
-    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing},
 };
 use miden_stark::{
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, eval_lookup_builder,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
 
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{UintLimbsMsg, UintValMsg},
@@ -353,18 +354,15 @@ static PERIODIC_COLUMNS: LazyLock<Vec<Vec<Felt>>> = LazyLock::new(|| {
         .collect()
 });
 
-impl BaseAir<Felt> for UintMulAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for UintMulAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
+        }
     }
 
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
-    }
-}
-
-impl crate::equations::Equations for UintMulAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
         inputs: air::Inputs<'_, AB>,
@@ -537,35 +535,7 @@ impl crate::equations::Equations for UintMulAir {
 
         // Phase 2: LogUp — the UintMul provide + Range16 + the
         // operand consumes.
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for UintMulAir {
-    fn max_periodic_length(&self) -> usize {
-        PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for UintMulAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 

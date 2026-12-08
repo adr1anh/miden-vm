@@ -14,6 +14,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::chiplet_spec;
 pub mod program;
 
 use alloc::{borrow::Cow, vec::Vec};
@@ -21,13 +23,13 @@ use core::{array, ops::Range};
 
 use miden_core::{
     Felt,
-    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing},
 };
 use miden_stark::{
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
     lookup::{
         Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        build_logup_aux_trace, eval_lookup_builder,
+        build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -35,7 +37,7 @@ pub use program::{NUM_PERIODIC_COLS, Op, ROUND_PERIOD, Slot, round_program, slot
 
 use crate::precompiles::{
     hash::memory64::Memory64Msg,
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     primitives::byte_pair_lut::{BytePairLutMsg, andnot_result_from_xor},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     utils::{halves_le, pack_le},
@@ -130,21 +132,18 @@ pub struct KeccakRoundAir;
 
 static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC_COLS]> = LazyLock::new(round_program);
 
-impl BaseAir<Felt> for KeccakRoundAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for KeccakRoundAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
-    }
-}
-
-impl crate::equations::Equations for KeccakRoundAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         // Phase 1: local row constraints, replicated per lane over its
@@ -213,35 +212,7 @@ impl crate::equations::Equations for KeccakRoundAir {
         }
 
         // Phase 2: LogUp argument via the LogUp adapter.
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
-    fn max_periodic_length(&self) -> usize {
-        ROUND_PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for KeccakRoundAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 

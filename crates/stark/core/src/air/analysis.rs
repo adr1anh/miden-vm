@@ -140,6 +140,10 @@ impl AirAnalysis {
         }
     }
 
+    pub(super) fn into_layout(self) -> ConstraintLayout {
+        self.layout
+    }
+
     pub fn layout(&self) -> &ConstraintLayout {
         &self.layout
     }

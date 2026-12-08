@@ -1,10 +1,7 @@
 use alloc::vec::Vec;
 
 use miden_core::field::{Field, PrimeCharacteristicRing, QuadFelt};
-use miden_stark::{
-    air::{AirBuilder, ConstraintDegrees, ExtensionBuilder, PermutationAirBuilder, RowWindow},
-    lookup::eval_lookup_builder,
-};
+use miden_stark::{air::ConstraintDegrees, lookup::eval_lookup};
 use p3_matrix::dense::RowMajorMatrix;
 
 use super::{
@@ -15,7 +12,6 @@ use super::{
     layout::*,
     lookup::{FOOTER_INPUT_COLUMN, FOOTER_OUTPUT_COLUMN},
     model::initial_working_state,
-    periodic::get_periodic_column_values,
     schedule::{EIDOS_COMPRESSION_IV, G_IDX_DIAG, fused_step_at},
     selectors::EidosCompressionSelectors,
     test_support::{
@@ -26,25 +22,15 @@ use super::{
         generate_felt_trace_block_with_cycle_id,
     },
 };
-use crate::vm::{Felt, MidenAir, constraints::and8_lookup::eidos::normalize};
-
-struct ConstraintEvalBuilder {
-    main: RowMajorMatrix<Felt>,
-    aux: RowMajorMatrix<QuadFelt>,
-    randomness: Vec<QuadFelt>,
-    permutation_values: Vec<QuadFelt>,
-    periodic_values: Vec<Felt>,
-    evaluations: Vec<Felt>,
-    extension_evaluations: Vec<QuadFelt>,
-    preprocessed_window: RowWindow<'static, Felt>,
-    is_first_row: Felt,
-    is_last_row: Felt,
-}
+use crate::{
+    shared::eidos::test_utils::EidosRowEvaluator,
+    vm::{Felt, MidenAir, constraints::and8_lookup::eidos::normalize},
+};
 
 #[test]
 fn handwritten_constraint_degree_remains_three() {
     let air = MidenAir::EidosCompression;
-    let degree = ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air);
+    let degree = ConstraintDegrees::from_air::<Felt, _>(&air);
     assert_eq!(degree, ConstraintDegrees { base: 3, ext: 3 });
 }
 
@@ -129,14 +115,12 @@ fn footer_input_aux_is_pinned_outside_footer_three() {
     let row = [Felt::ZERO; NUM_COLS];
 
     for row_idx in 0..BLOCK_PERIOD {
-        let mut builder =
-            ConstraintEvalBuilder::new(&row, &row, periodic_row(row_idx), row_idx, BLOCK_PERIOD);
+        let mut builder = EidosRowEvaluator::new(&row, &row, row_idx, BLOCK_PERIOD, AUX_COLS);
         builder.aux.values[FOOTER_INPUT_COLUMN] = QuadFelt::ONE;
         let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
 
-        crate::equations::with_frame(&mut builder, |frame, _, sink| {
-            enforce_inactive_footer_input_aux(frame, sink, &selectors)
-        });
+        builder
+            .eval_with(|frame, _, sink| enforce_inactive_footer_input_aux(frame, sink, &selectors));
 
         assert_eq!(builder.extension_evaluations.len(), 1);
         let expected = if row_idx == BLOCK_PERIOD - 1 {
@@ -154,17 +138,11 @@ fn footer_output_aux_is_pinned_outside_aead_footers() {
         for row_idx in 0..BLOCK_PERIOD {
             let mut row = [Felt::ZERO; NUM_COLS];
             row[F_MODE_COL] = mode;
-            let mut builder = ConstraintEvalBuilder::new(
-                &row,
-                &row,
-                periodic_row(row_idx),
-                row_idx,
-                BLOCK_PERIOD,
-            );
+            let mut builder = EidosRowEvaluator::new(&row, &row, row_idx, BLOCK_PERIOD, AUX_COLS);
             builder.aux.values[FOOTER_OUTPUT_COLUMN] = QuadFelt::ONE;
             let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
 
-            crate::equations::with_frame(&mut builder, |frame, _, sink| {
+            builder.eval_with(|frame, _, sink| {
                 enforce_inactive_footer_output_aux(frame, sink, &row, &selectors)
             });
 
@@ -182,12 +160,12 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
     // Their zero multiplicities therefore make the generic cross-multiplied constraints vacuous.
     // The handwritten inactive-row pins must still reject nonzero auxiliary cells.
     let row = [Felt::ZERO; NUM_COLS];
-    let mut builder = ConstraintEvalBuilder::new(&row, &row, periodic_row(1), 1, BLOCK_PERIOD);
+    let mut builder = EidosRowEvaluator::new(&row, &row, 1, BLOCK_PERIOD, AUX_COLS);
     builder.aux.values[FOOTER_INPUT_COLUMN] = QuadFelt::ONE;
     builder.aux.values[FOOTER_OUTPUT_COLUMN] = QuadFelt::ONE;
 
     let air = MidenAir::EidosCompression;
-    eval_lookup_builder(&mut builder, &air);
+    builder.eval_with(|frame, inputs, sink| eval_lookup(&air, frame, inputs, sink));
 
     // Column zero emits its anchor and recurrence; every later column emits one constraint.
     assert_eq!(builder.extension_evaluations.len(), NUM_LOGUP_COLS + 1);
@@ -195,10 +173,8 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
     assert_eq!(builder.extension_evaluations[FOOTER_OUTPUT_COLUMN + 1], QuadFelt::ZERO);
 
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    crate::equations::with_frame(&mut builder, |frame, _, sink| {
-        enforce_inactive_footer_input_aux(frame, sink, &selectors)
-    });
-    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+    builder.eval_with(|frame, _, sink| enforce_inactive_footer_input_aux(frame, sink, &selectors));
+    builder.eval_with(|frame, _, sink| {
         enforce_inactive_footer_output_aux(frame, sink, &row, &selectors)
     });
 
@@ -206,119 +182,6 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
         &builder.extension_evaluations[NUM_LOGUP_COLS + 1..],
         &[QuadFelt::ONE, QuadFelt::ONE]
     );
-}
-
-impl ConstraintEvalBuilder {
-    fn new(
-        local: &[Felt; NUM_COLS],
-        next: &[Felt; NUM_COLS],
-        periodic_values: Vec<Felt>,
-        row_idx: usize,
-        trace_len: usize,
-    ) -> Self {
-        let mut main = Felt::zero_vec(2 * NUM_COLS);
-        main[..NUM_COLS].copy_from_slice(local);
-        main[NUM_COLS..].copy_from_slice(next);
-
-        Self {
-            main: RowMajorMatrix::new(main, NUM_COLS),
-            aux: RowMajorMatrix::new(vec![QuadFelt::ZERO; 2 * AUX_COLS], AUX_COLS),
-            randomness: vec![QuadFelt::ZERO; 2],
-            permutation_values: vec![QuadFelt::ZERO],
-            periodic_values,
-            evaluations: Vec::new(),
-            extension_evaluations: Vec::new(),
-            preprocessed_window: RowWindow::from_two_rows(&[], &[]),
-            is_first_row: Felt::from_bool(row_idx == 0),
-            is_last_row: Felt::from_bool(row_idx + 1 == trace_len),
-        }
-    }
-
-    fn into_base_evaluations(self) -> Vec<Felt> {
-        assert!(
-            self.extension_evaluations.is_empty(),
-            "EidosCompression base-constraint tests must not emit extension-field constraints",
-        );
-        self.evaluations
-    }
-}
-
-impl AirBuilder for ConstraintEvalBuilder {
-    type F = Felt;
-    type Expr = Felt;
-    type Var = Felt;
-    type PreprocessedWindow = RowWindow<'static, Felt>;
-    type MainWindow = RowMajorMatrix<Felt>;
-    type PublicVar = Felt;
-    type PeriodicVar = Felt;
-
-    fn main(&self) -> Self::MainWindow {
-        self.main.clone()
-    }
-
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        &self.preprocessed_window
-    }
-
-    fn is_first_row(&self) -> Self::Expr {
-        self.is_first_row
-    }
-
-    fn is_last_row(&self) -> Self::Expr {
-        self.is_last_row
-    }
-
-    fn is_transition(&self) -> Self::Expr {
-        Felt::ONE - self.is_last_row
-    }
-
-    fn is_transition_window(&self, size: usize) -> Self::Expr {
-        assert_eq!(size, 2, "EidosCompression 32-row tests use two-row transition windows");
-        self.is_transition()
-    }
-
-    fn assert_zero<I: Into<Self::Expr>>(&mut self, x: I) {
-        self.evaluations.push(x.into());
-    }
-
-    fn public_values(&self) -> &[Self::PublicVar] {
-        &[]
-    }
-
-    fn periodic_values(&self) -> &[Self::PeriodicVar] {
-        &self.periodic_values
-    }
-}
-
-impl ExtensionBuilder for ConstraintEvalBuilder {
-    type EF = QuadFelt;
-    type ExprEF = QuadFelt;
-    type VarEF = QuadFelt;
-
-    fn assert_zero_ext<I>(&mut self, x: I)
-    where
-        I: Into<Self::ExprEF>,
-    {
-        self.extension_evaluations.push(x.into());
-    }
-}
-
-impl PermutationAirBuilder for ConstraintEvalBuilder {
-    type MP = RowMajorMatrix<QuadFelt>;
-    type RandomVar = QuadFelt;
-    type PermutationVar = QuadFelt;
-
-    fn permutation(&self) -> Self::MP {
-        self.aux.clone()
-    }
-
-    fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        &self.randomness
-    }
-
-    fn permutation_values(&self) -> &[Self::PermutationVar] {
-        &self.permutation_values
-    }
 }
 
 fn test_block() -> [u32; 16] {
@@ -363,30 +226,17 @@ fn alternate_test_h() -> [u32; 8] {
     test_h().map(|word| word.wrapping_add(0x0010_0010))
 }
 
-fn periodic_row(row_idx: usize) -> Vec<Felt> {
-    get_periodic_column_values()
-        .iter()
-        .map(|column| column[row_idx % column.len()])
-        .collect()
-}
-
 fn eval_fused_row(local: &[Felt; NUM_COLS], next: &[Felt; NUM_COLS], row_idx: usize) -> Vec<Felt> {
-    let mut builder =
-        ConstraintEvalBuilder::new(local, next, periodic_row(row_idx), row_idx, BLOCK_PERIOD);
+    let mut builder = EidosRowEvaluator::new(local, next, row_idx, BLOCK_PERIOD, AUX_COLS);
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    crate::equations::with_frame(&mut builder, |frame, _, sink| {
-        enforce_fused_rows(frame, sink, local, next, &selectors)
-    });
+    builder.eval_with(|frame, _, sink| enforce_fused_rows(frame, sink, local, next, &selectors));
     builder.into_base_evaluations()
 }
 
 fn eval_footer_row(local: &[Felt; NUM_COLS], next: &[Felt; NUM_COLS], row_idx: usize) -> Vec<Felt> {
-    let mut builder =
-        ConstraintEvalBuilder::new(local, next, periodic_row(row_idx), row_idx, BLOCK_PERIOD);
+    let mut builder = EidosRowEvaluator::new(local, next, row_idx, BLOCK_PERIOD, AUX_COLS);
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    crate::equations::with_frame(&mut builder, |frame, _, sink| {
-        enforce_footer_rows(frame, sink, local, next, &selectors)
-    });
+    builder.eval_with(|frame, _, sink| enforce_footer_rows(frame, sink, local, next, &selectors));
     builder.into_base_evaluations()
 }
 
@@ -394,15 +244,10 @@ pub(super) fn eval_main_row(trace: &[EidosCompressionFeltRow], row_idx: usize) -
     let next_idx = (row_idx + 1).min(trace.len() - 1);
     let local = &trace[row_idx];
     let next = &trace[next_idx];
-    let mut builder =
-        ConstraintEvalBuilder::new(local, next, periodic_row(row_idx), row_idx, trace.len());
+    let mut builder = EidosRowEvaluator::new(local, next, row_idx, trace.len(), AUX_COLS);
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    crate::equations::with_frame(&mut builder, |frame, _, sink| {
-        enforce_fused_rows(frame, sink, local, next, &selectors)
-    });
-    crate::equations::with_frame(&mut builder, |frame, _, sink| {
-        enforce_footer_rows(frame, sink, local, next, &selectors)
-    });
+    builder.eval_with(|frame, _, sink| enforce_fused_rows(frame, sink, local, next, &selectors));
+    builder.eval_with(|frame, _, sink| enforce_footer_rows(frame, sink, local, next, &selectors));
     builder.into_base_evaluations()
 }
 
@@ -1212,19 +1057,14 @@ pub(super) fn fingerprint_evaluations(
     (0..rows.len())
         .map(|row| {
             let next = (row + 1) % rows.len();
-            let mut builder = ConstraintEvalBuilder::new(
-                &rows[row],
-                &rows[next],
-                periodic_row(row),
-                row,
-                rows.len(),
-            );
+            let mut builder =
+                EidosRowEvaluator::new(&rows[row], &rows[next], row, rows.len(), AUX_COLS);
             builder.aux.values[..AUX_COLS]
                 .copy_from_slice(&aux.values[row * AUX_COLS..(row + 1) * AUX_COLS]);
             builder.aux.values[AUX_COLS..]
                 .copy_from_slice(&aux.values[next * AUX_COLS..(next + 1) * AUX_COLS]);
-            builder.randomness[1] = rho;
-            crate::equations::with_frame(&mut builder, |frame, inputs, sink| {
+            builder.challenges[1] = rho;
+            builder.eval_with(|frame, inputs, sink| {
                 super::fingerprint::enforce_register_constraints(
                     frame,
                     inputs,

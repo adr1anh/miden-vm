@@ -36,8 +36,8 @@ mod test_utils;
 // ================================================================================================
 //
 // Main trace constraints are partitioned by AIR: `enforce_core` runs the Core half (system, stack,
-// decoder) and `enforce_chiplets` runs the Chiplets half. The per-AIR
-// `LiftedAir` impls (`CoreAir`, `ChipletsAir`) each call only their share.
+// decoder) and `enforce_chiplets` runs the Chiplets half. Each VM variant calls its own
+// constraints.
 
 /// Enforces the Core-trace main constraints: system, stack, decoder.
 ///

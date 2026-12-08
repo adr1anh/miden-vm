@@ -256,12 +256,9 @@ fn lookup_air_emits_expected_aead_fraction_counts() {
 #[test]
 #[cfg(feature = "std")]
 fn lookup_degree_annotations_match_air_expressions() {
-    use miden_stark::air::LiftedAir;
-    validate_lookup(
-        &EidosCompressionLookupAir,
-        &LiftedAir::<Felt, QuadFelt>::spec(&crate::vm::MidenAir::EIDOS_COMPRESSION),
-    )
-    .unwrap_or_else(|err| panic!("EidosCompression lookup validation failed: {err}"));
+    use miden_stark::air::Air;
+    validate_lookup(&EidosCompressionLookupAir, &crate::vm::MidenAir::EIDOS_COMPRESSION.spec())
+        .unwrap_or_else(|err| panic!("EidosCompression lookup validation failed: {err}"));
 }
 
 #[test]

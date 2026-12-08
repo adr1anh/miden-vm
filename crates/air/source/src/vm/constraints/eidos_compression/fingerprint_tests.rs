@@ -118,10 +118,7 @@ fn native_aux_preserves_lookup_prefix_and_closes_each_cycle() {
     };
     let AuxTrace { columns: aux, exports: sums } =
         MidenAir::EidosCompression.build_aux_trace(inputs);
-    let prefix = miden_stark::lookup::build_logup_aux_trace::<_, _, _, QuadFelt>(
-        &MidenAir::EidosCompression,
-        inputs,
-    );
+    let prefix = miden_stark::lookup::build_logup_aux_trace(&MidenAir::EidosCompression, inputs);
     assert_eq!(sums, prefix.exports);
     assert_eq!(prefix.columns.width, AUX_COLS);
     for (row, lookup) in prefix.columns.values.as_chunks::<AUX_COLS>().0.iter().enumerate() {
