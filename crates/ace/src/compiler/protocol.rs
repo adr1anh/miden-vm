@@ -1,8 +1,8 @@
 //! Captured AIRs and the geometry shared by relation artifact generators.
 
-use miden_constraint_compiler::ir::{CapturedConstraints, Graph, Leaf, Node, OpKind, capture};
+use miden_constraint_compiler::ir::capture::{CheckedAir, capture_checked};
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::air::{AirKernel, ConstraintCounts, ConstraintDegrees};
+use miden_stark::air::{Air, AirDescriptor, ConstraintCounts, ConstraintDegrees};
 
 use crate::{
     AceError, EXT_DEGREE, InputCounts, InputKey, InputLayout, MAX_ORDER_AIRS,
@@ -16,116 +16,53 @@ fn invalid(message: impl Into<String>) -> AceError {
 /// An AIR captured once for both native evaluator and ACE generation.
 #[derive(Debug)]
 pub struct CapturedAir {
-    pub(crate) graph: Graph,
-    pub(crate) constraints: CapturedConstraints,
-    /// Raw AIR widths; the quotient chunk count is derived from this AIR's degree.
+    capture: CheckedAir,
+    /// Raw AIR widths and the quotient allocation derived from the raw degree multiple.
     pub(crate) counts: InputCounts,
-    pub(crate) degrees: ConstraintDegrees,
-    pub(crate) periodic_columns: Vec<Vec<Felt>>,
-    /// Minimum trace height imposed by periodic columns, or zero when absent.
-    pub(crate) max_periodic_length: usize,
 }
 
 impl CapturedAir {
-    pub fn new<A: AirKernel<Felt, QuadFelt>>(air: &A) -> Result<Self, AceError> {
-        if air.num_randomness() != 2 {
+    pub fn new<A: Air<Felt>>(air: &A) -> Result<Self, AceError> {
+        let capture = capture_checked(air).map_err(|error| invalid(error.to_string()))?;
+        let descriptor = capture.descriptor();
+        let spec = descriptor.spec();
+        if spec.num_challenges != 2 {
             return Err(invalid(format!(
                 "AIR must declare exactly 2 randomness challenges (alpha, beta), got {}",
-                air.num_randomness()
+                spec.num_challenges
             )));
         }
-        let periodic_columns = air.periodic_columns().into_owned();
-        if periodic_columns.iter().any(|column| !column.len().is_power_of_two()) {
-            return Err(invalid("periodic column lengths must be positive powers of two"));
-        }
-        let max_periodic_length = periodic_columns.iter().map(Vec::len).max().unwrap_or(0);
-        if max_periodic_length != air.max_periodic_length() {
-            return Err(invalid("AIR periodic length hint disagrees with its periodic columns"));
-        }
-        let (graph, constraints) = capture(air);
-        let degrees = constraint_degrees(&graph, &constraints)?;
         let counts = InputCounts {
-            preprocessed_width: air.preprocessed_width(),
-            width: air.width(),
-            aux_width: air.aux_width(),
-            num_aux_boundary: air.num_aux_values(),
-            num_public: air.num_public_values(),
-            num_randomness: air.num_randomness(),
-            num_quotient_chunks: quotient_chunks(degrees.max())?,
+            preprocessed_width: spec.preprocessed_width(),
+            width: spec.main_width,
+            aux_width: spec.aux_width,
+            num_aux_boundary: spec.num_exports,
+            num_public: spec.num_public_values,
+            num_randomness: spec.num_challenges,
+            num_quotient_chunks: descriptor
+                .analysis()
+                .raw_degrees()
+                .quotient_chunks()
+                .ok_or_else(|| invalid("no representable quotient capacity for this AIR"))?,
         };
-        Ok(Self {
-            graph,
-            constraints,
-            counts,
-            degrees,
-            periodic_columns,
-            max_periodic_length,
-        })
+        Ok(Self { capture, counts })
     }
 
-    pub fn graph(&self) -> &Graph {
-        &self.graph
+    pub fn descriptor(&self) -> &AirDescriptor<Felt> {
+        self.capture.descriptor()
     }
 
-    pub fn constraints(&self) -> &CapturedConstraints {
-        &self.constraints
+    pub fn capture(&self) -> &CheckedAir {
+        &self.capture
     }
 
     pub fn degrees(&self) -> ConstraintDegrees {
-        self.degrees
+        self.descriptor().analysis().raw_degrees()
     }
 
     pub(crate) fn constraint_counts(&self) -> ConstraintCounts {
-        ConstraintCounts {
-            base: self.constraints.base_roots.len(),
-            ext: self.constraints.ext_roots.len(),
-        }
+        self.descriptor().analysis().counts()
     }
-}
-
-// Match SymbolicExpression::degree_multiple without evaluating the AIR a second time.
-fn constraint_degrees(
-    graph: &Graph,
-    constraints: &CapturedConstraints,
-) -> Result<ConstraintDegrees, AceError> {
-    let mut degrees: Vec<usize> = Vec::with_capacity(graph.len());
-    for (_, node) in graph.iter() {
-        let degree = match node {
-            Node::Leaf(
-                Leaf::Preprocessed { .. }
-                | Leaf::Main { .. }
-                | Leaf::Periodic(_)
-                | Leaf::IsFirst
-                | Leaf::IsLast
-                | Leaf::Aux { .. },
-            ) => 1,
-            Node::Leaf(Leaf::ExtBase(inner)) => degrees[inner.index()],
-            Node::Leaf(_) => 0,
-            Node::Op { op, x, y, .. } => {
-                let x = degrees[x.index()];
-                match op {
-                    OpKind::Neg => x,
-                    OpKind::Add | OpKind::Sub => x.max(degrees[y.unwrap().index()]),
-                    OpKind::Mul => x
-                        .checked_add(degrees[y.unwrap().index()])
-                        .ok_or_else(|| invalid("constraint degree overflow"))?,
-                }
-            },
-        };
-        degrees.push(degree);
-    }
-    Ok(ConstraintDegrees {
-        base: constraints.base_roots.iter().map(|id| degrees[id.index()]).max().unwrap_or(0),
-        ext: constraints.ext_roots.iter().map(|id| degrees[id.index()]).max().unwrap_or(0),
-    })
-}
-
-fn quotient_chunks(degree: usize) -> Result<usize, AceError> {
-    degree
-        .saturating_sub(1)
-        .max(1)
-        .checked_next_power_of_two()
-        .ok_or_else(|| invalid("quotient chunk count overflow"))
 }
 
 /// A segment of a concatenated committed row, measured in base-field coordinates.
@@ -221,6 +158,8 @@ impl RelationGeometry {
                 ));
             }
             let constraint_counts = air.constraint_counts();
+            let degrees = air.degrees();
+            let period = air.descriptor().spec().max_periodic_length().max(1);
             result.airs.push(AirGeometry {
                 public_offset: result.num_public,
                 num_public: counts.num_public,
@@ -230,8 +169,8 @@ impl RelationGeometry {
                 aux_boundary_offset: result.num_aux_boundary,
                 num_aux_boundary: counts.num_aux_boundary,
                 constraint_counts,
-                degrees: air.degrees,
-                period: air.max_periodic_length.max(1),
+                degrees,
+                period,
             });
             result.num_public = result
                 .num_public
@@ -245,11 +184,11 @@ impl RelationGeometry {
                 .num_constraints
                 .checked_add(constraint_counts.total())
                 .ok_or_else(|| invalid("constraint count overflow"))?;
-            result.max_constraint_degree = result.max_constraint_degree.max(air.degrees.max());
-            result.shared_period = result.shared_period.max(air.max_periodic_length);
+            result.max_constraint_degree = result.max_constraint_degree.max(degrees.max());
+            result.num_quotient_chunks = result.num_quotient_chunks.max(counts.num_quotient_chunks);
+            result.shared_period = result.shared_period.max(period);
         }
-        result.num_quotient_chunks =
-            chunks.unwrap_or(quotient_chunks(result.max_constraint_degree)?);
+        result.num_quotient_chunks = chunks.unwrap_or(result.num_quotient_chunks);
         if result.num_quotient_chunks == 0 {
             return Err(invalid("num_quotient_chunks must be > 0"));
         }
