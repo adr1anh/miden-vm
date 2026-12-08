@@ -13,22 +13,26 @@ mod builder;
 mod contracts;
 pub mod debug;
 mod encoding;
+mod frame;
+mod sink;
 mod spec;
 mod statement;
 mod util;
 
-pub use builder::LiftedAirBuilder;
+pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
 pub use contracts::{
     AirWitness, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees, EvalInputs,
     LiftedAir, MultiAir, ReductionError,
 };
 pub use encoding::StatementEncoding;
+pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
 // Re-export upstream p3-air types so downstream crates never need to depend on p3-air
 // directly.
 pub use p3_air::{
     Air, AirBuilder, AirBuilderWithContext, BaseAir, ExtensionBuilder, FilteredAirBuilder,
     PermutationAirBuilder, RowWindow, WindowAccess,
 };
+pub use sink::{AssertionSink, Filtered};
 pub use spec::{AirSpec, PreprocessedSpec, SpecError};
 pub use statement::{InstanceError, ProverStatement, Statement};
 pub use util::{log2_ceil_u8, log2_strict_u8};
@@ -53,8 +57,8 @@ pub mod symbolic {
         SEF: ExtensionField<F>,
         SymbolicExpressionExt<F, SEF>: Algebra<SEF>,
     {
-        let public_values =
-            builder.public_values().iter().copied().map(Into::into).collect::<Vec<_>>();
+        let public_values: Vec<SymbolicExpression<F>> =
+            builder.public_values().iter().copied().map(Into::into).collect();
         let challenges = builder
             .permutation_randomness()
             .iter()

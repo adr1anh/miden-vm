@@ -33,7 +33,8 @@ malformed fixed and auxiliary dimensions even if the equations ignore a column.
 ## 3. Evaluate borrowed rows (`air-v2/03-rows`)
 
 Separate `Frame`, `UniformInputs` and `AssertionSink`. Bind preparation to the
-exact inputs of a pass. Check that packed batches share one preparation and
+exact inputs of a pass. Store shared terms in `Prepared<E>`, where `E` is the
+extension expression type. Check that packed batches share one preparation and
 that local checking prepares once for each of its two passes. Port ordinary
 equations first. Keep the existing builder entry point only where a remaining
 consumer still needs it.
