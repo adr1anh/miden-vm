@@ -6,7 +6,7 @@ use core::borrow::Borrow;
 use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
-    air::{ReductionError, WindowAccess},
+    air::ReductionError,
     lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupFrame},
 };
 
@@ -108,19 +108,10 @@ impl ChipletsAir {
 
     pub(super) fn lookup_eval<LB: ChipletLookupBuilder>(
         self,
-        frame: &LookupFrame<'_, LB>,
+        frame: &LookupFrame<'_, LB::Expr>,
         builder: &mut LB,
     ) {
-        let main = frame.main;
-        let local: &ChipletCols<_> = main.current_slice().borrow();
-        let next: &ChipletCols<_> = main.next_slice().borrow();
-
-        constraints::lookup::chiplet_air::emit_chiplet_lookup_columns(
-            builder,
-            local,
-            next,
-            frame.periodic,
-        );
+        constraints::lookup::chiplet_air::emit_chiplet_lookup_columns(frame, builder);
     }
 
     pub(super) fn lookup_eval_boundary<B: BoundaryBuilder>(self, boundary: &mut B) {

@@ -112,7 +112,7 @@ impl CoreAir {
 
     pub(super) fn lookup_eval<LB: MainLookupBuilder>(
         self,
-        frame: &LookupFrame<'_, LB>,
+        frame: &LookupFrame<'_, LB::Expr>,
         builder: &mut LB,
     ) {
         MainLookupAir.eval(frame, builder);
