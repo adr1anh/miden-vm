@@ -96,15 +96,7 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     ///
     /// This is the single source of truth for building symbolic or layout builders.
     fn air_layout(&self) -> AirLayout {
-        AirLayout {
-            preprocessed_width: self.preprocessed_width(),
-            main_width: self.width(),
-            num_public_values: self.num_public_values(),
-            permutation_width: self.aux_width(),
-            num_permutation_challenges: self.num_randomness(),
-            num_permutation_values: self.num_aux_values(),
-            num_periodic_columns: self.periodic_columns().len(),
-        }
+        self.spec().layout()
     }
 }
 

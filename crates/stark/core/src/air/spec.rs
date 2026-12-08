@@ -45,6 +45,19 @@ pub enum SpecError {
 }
 
 impl<F: Field> AirSpec<'_, F> {
+    /// Project the declaration onto the recording builder's input layout.
+    pub fn layout(&self) -> super::symbolic::AirLayout {
+        super::symbolic::AirLayout {
+            preprocessed_width: self.preprocessed_width(),
+            main_width: self.main_width,
+            num_public_values: self.num_public_values,
+            permutation_width: self.aux_width,
+            num_permutation_challenges: self.num_challenges,
+            num_permutation_values: self.num_exports,
+            num_periodic_columns: self.periodic_columns.len(),
+        }
+    }
+
     /// Borrow this configuration, including periodic definitions, without cloning their data.
     pub fn as_borrowed(&self) -> AirSpec<'_, F> {
         AirSpec {
