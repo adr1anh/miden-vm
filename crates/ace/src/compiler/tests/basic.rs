@@ -34,6 +34,7 @@ enum Selector {
     First,
     Last,
     Transition,
+    RepeatedTransition,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +134,9 @@ impl AirKernel<F, EF> for TestAir {
             Selector::First => builder.when_first_row().assert_zero(expression),
             Selector::Last => builder.when_last_row().assert_zero(expression),
             Selector::Transition => builder.when_transition().assert_zero(expression),
+            Selector::RepeatedTransition => {
+                builder.assert_zero(expression.square() * builder.is_transition().square());
+            },
         }
 
         if self.aux > 0 {
@@ -1002,6 +1006,23 @@ fn captured_degrees_match_symbolic_selector_and_extension_semantics() {
         assert_eq!(captured.constraint_counts().base, 1);
         assert_eq!(captured.constraint_counts().ext, 1);
     }
+}
+
+#[test]
+fn relation_sizes_the_quotient_from_bounds_instead_of_raw_degree() {
+    use crate::compiler::{CapturedAir, CompiledRelation};
+
+    let simple = CapturedAir::new(&TestAir::simple()).unwrap();
+    let repeated = CapturedAir::new(&TestAir {
+        selector: Selector::RepeatedTransition,
+        ..TestAir::simple()
+    })
+    .unwrap();
+    // The raw degree ignores the two transition factors. They raise the numerator degree
+    // to 2n, so the quotient needs room for the coefficient of X^n.
+    let relation = CompiledRelation::from_captured(&[&repeated, &simple], 8).unwrap();
+    assert_eq!(relation.geometry().max_constraint_degree, 2);
+    assert_eq!(relation.geometry().num_quotient_chunks, 2);
 }
 
 #[test]

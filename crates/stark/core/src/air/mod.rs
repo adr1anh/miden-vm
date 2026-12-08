@@ -10,6 +10,14 @@
 //! - [`ProverStatement`]: validated proving input — a `Statement` plus per-AIR main witness traces
 //! - [`debug`]: panic-based AIR structural checks for tests / setup
 
+mod analysis;
+mod descriptor;
+mod identity;
+mod recording;
+pub use analysis::{AirAnalysis, AnalysisError, ConstraintLayout};
+pub use descriptor::{
+    AirDescriptor, Capture, DescriptorError, DescriptorParts, capture_from_spec, capture_recording,
+};
 mod builder;
 mod capture;
 mod contracts;

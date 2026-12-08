@@ -22,7 +22,16 @@ pub(crate) fn derive_air_shape<A: AirKernel<Felt, QuadFelt>>(
         .map(|air| ConstraintDegrees::from_air::<Felt, QuadFelt, _>(air).max())
         .max()
         .unwrap_or(0);
-    let chunks = degree.saturating_sub(1).max(1).next_power_of_two();
+    let chunks = airs
+        .iter()
+        .map(|air| {
+            air.descriptor()
+                .analysis()
+                .max_quotient_chunks()
+                .expect("the AIR must have a representable quotient capacity")
+        })
+        .max()
+        .expect("a relation must contain at least one AIR");
     let widths: usize = airs
         .iter()
         .map(|air| {
