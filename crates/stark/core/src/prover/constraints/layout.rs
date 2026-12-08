@@ -10,7 +10,7 @@ use p3_matrix::dense::RowMajorMatrix;
 use tracing::instrument;
 
 use crate::air::{
-    AirBuilder, ExtensionBuilder, LiftedAir, PermutationAirBuilder, WindowAccess,
+    AirBuilder, AirKernel, ExtensionBuilder, PermutationAirBuilder, WindowAccess,
     symbolic::{AirLayout, ConstraintLayout},
 };
 
@@ -33,15 +33,15 @@ pub(crate) fn get_constraint_layout<F, EF, A>(air: &A) -> ConstraintLayout
 where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
 {
     let mut builder = ConstraintLayoutBuilder::<F>::new(air.air_layout());
     #[cfg(debug_assertions)]
     crate::air::debug::check_builder_shape(air, &builder);
-    let data = air.prepare(crate::air::EvalInputs {
+    let data = air.prepare(crate::air::UniformInputs {
         public_values: builder.public_values(),
         challenges: builder.permutation_randomness(),
-        aux_values: builder.permutation_values(),
+        exports: builder.permutation_values(),
     });
     air.eval(&mut builder, &data);
     builder.into_layout()

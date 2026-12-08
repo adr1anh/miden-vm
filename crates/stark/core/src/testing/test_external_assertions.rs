@@ -4,14 +4,15 @@
 
 use alloc::{vec, vec::Vec};
 
-use p3_field::{Algebra, ExtensionField, PrimeCharacteristicRing};
+use p3_field::{ExtensionField, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     ProverInstance, VerifierInstance,
     air::{
-        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
-        LiftedAirBuilder, MultiAir, ProverStatement, ReductionError, Statement, WindowAccess,
+        AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder,
+        LiftedAir, LiftedAirBuilder, MultiAir, ProverStatement, ReductionError, Statement,
+        WindowAccess,
     },
     testing::configs::goldilocks_poseidon2::{
         Felt, QuadFelt, generate_pow4_trace, test_challenger, test_config,
@@ -41,8 +42,6 @@ impl BaseAir<Felt> for ExternalAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for ExternalAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         1
     }
@@ -54,6 +53,12 @@ impl LiftedAir<Felt, QuadFelt> for ExternalAir {
     fn num_aux_values(&self) -> usize {
         1
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for ExternalAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let start = builder.public_values()[0];

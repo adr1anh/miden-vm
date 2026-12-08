@@ -19,8 +19,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, AirWitness, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, MultiAir,
-        PermutationAirBuilder, ProverStatement, RowWindow, debug::assert_multi_air_valid,
+        AirBuilder, AirKernel, AirWitness, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
+        MultiAir, PermutationAirBuilder, ProverStatement, RowWindow, debug::assert_multi_air_valid,
     },
     order::TraceOrder,
 };
@@ -59,7 +59,7 @@ where
 /// assume valid selectors. The full constraint check then uses the constructed auxiliary traces.
 /// Each AIR sees its own public-input slice from the [`ProverStatement`].
 ///
-/// Uses [`LiftedAir::prepare`], [`LiftedAir::eval`], and
+/// Uses [`AirKernel::prepare`], [`AirKernel::eval`], and
 /// [`AirWitness::build_aux_trace`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
 ///
@@ -180,14 +180,21 @@ fn check_single_trace<F, EF, A>(
 ) where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
 {
     let height = main.height();
 
     let periodic_matrix = air.periodic_columns_matrix();
     let dummy_aux_row = vec![EF::ZERO; air.aux_width()];
     let challenges = &challenges[..air.num_randomness()];
-    let data = air.prepare(crate::air::EvalInputs { public_values, challenges, aux_values });
+    let session = crate::air::EvaluationSession::bind(
+        air,
+        crate::air::UniformInputs {
+            public_values,
+            challenges,
+            exports: aux_values,
+        },
+    );
     for row in 0..height {
         let next_row = (row + 1) % height;
 
@@ -207,7 +214,7 @@ fn check_single_trace<F, EF, A>(
         let preprocessed_current = preprocessed.map(|m| m.row_slice(row).unwrap());
         let preprocessed_next = preprocessed.map(|m| m.row_slice(next_row).unwrap());
 
-        let mut builder = DebugConstraintBuilder {
+        session.eval(|inputs| DebugConstraintBuilder {
             main: RowWindow::from_two_rows(&main_current, &main_next),
             preprocessed: RowWindow::from_two_rows(
                 preprocessed_current.as_deref().unwrap_or(&[]),
@@ -217,22 +224,15 @@ fn check_single_trace<F, EF, A>(
                 aux_current.as_deref().unwrap_or(&dummy_aux_row),
                 aux_next.as_deref().unwrap_or(&dummy_aux_row),
             ),
-            randomness: challenges,
-            public_values,
+            inputs,
             periodic_values,
-            permutation_values: aux_values,
             is_first_row: F::from_bool(row == 0),
             is_last_row: F::from_bool(row == height - 1),
             is_transition: F::from_bool(row != height - 1),
             instance_index,
             row_index: row,
             check_extension_constraints: aux_trace.is_some(),
-        };
-
-        #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(air, &builder);
-
-        air.eval(&mut builder, &data);
+        });
     }
 }
 
@@ -250,10 +250,8 @@ struct DebugConstraintBuilder<'a, F: Field, EF: ExtensionField<F>> {
     main: RowWindow<'a, F>,
     preprocessed: RowWindow<'a, F>,
     permutation: RowWindow<'a, EF>,
-    randomness: &'a [EF],
-    public_values: &'a [F],
+    inputs: crate::air::UniformInputs<'a, F, EF>,
     periodic_values: &'a [F],
-    permutation_values: &'a [EF],
     is_first_row: F,
     is_last_row: F,
     is_transition: F,
@@ -306,7 +304,7 @@ where
     }
 
     fn public_values(&self) -> &[Self::PublicVar] {
-        self.public_values
+        self.inputs.public_values
     }
 
     fn periodic_values(&self) -> &[Self::PeriodicVar] {
@@ -353,10 +351,10 @@ where
     }
 
     fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        self.randomness
+        self.inputs.challenges
     }
 
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.permutation_values
+        self.inputs.exports
     }
 }
