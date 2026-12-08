@@ -9,7 +9,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::{AirWitness, AuxTrace, AuxTraceInputs, LiftedAir},
+    air::{Air, AirWitness, AuxTrace, AuxTraceInputs},
     lookup::validate_lookup,
 };
 

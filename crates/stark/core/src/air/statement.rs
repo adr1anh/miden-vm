@@ -10,7 +10,7 @@ use p3_field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use thiserror::Error;
 
-use crate::air::{BaseAir, LiftedAir, MultiAir, ReductionError};
+use crate::air::{AirKernel, MultiAir, ReductionError};
 
 // ============================================================================
 // Statement
@@ -69,7 +69,7 @@ where
             .zip(airs)
             .map(|(values, air)| {
                 let values = values.unwrap_or_default();
-                let expected = air.num_public_values();
+                let expected = air.kernel_spec().num_public_values;
                 if values.len() != expected {
                     return Err(InstanceError::PublicValuesLengthMismatch {
                         expected,
@@ -140,42 +140,26 @@ where
     ///
     /// ```
     /// use miden_crypto::Felt;
-    /// use miden_stark::air::{AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement};
+    /// use miden_stark::air::{Air, AirSpec, AssertionSink, Frame, Inputs, MultiAir, Statement};
     /// use p3_challenger::CanObserve;
     ///
     /// #[derive(Clone)]
     /// struct ExampleAir;
     ///
-    /// impl BaseAir<Felt> for ExampleAir {
-    ///     fn width(&self) -> usize {
-    ///         1
+    /// impl Air<Felt> for ExampleAir {
+    ///     fn spec(&self) -> AirSpec<'_, Felt> {
+    ///         AirSpec {
+    ///             main_width: 1,
+    ///             aux_width: 1,
+    ///             num_public_values: 2,
+    ///             num_challenges: 0,
+    ///             num_exports: 0,
+    ///             preprocessed: None,
+    ///             periodic_columns: Default::default(),
+    ///         }
     ///     }
     ///
-    ///     fn num_public_values(&self) -> usize {
-    ///         2
-    ///     }
-    /// }
-    ///
-    /// impl LiftedAir<Felt, Felt> for ExampleAir {
-    ///     fn num_randomness(&self) -> usize {
-    ///         0
-    ///     }
-    ///
-    ///     fn aux_width(&self) -> usize {
-    ///         1
-    ///     }
-    ///
-    ///     fn num_aux_values(&self) -> usize {
-    ///         0
-    ///     }
-    /// }
-    ///
-    /// impl AirKernel<Felt, Felt> for ExampleAir {
-    ///     type Prepared<E> = ();
-    ///
-    ///     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-    ///
-    ///     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, _builder: &mut AB, _data: &()) {}
+    ///     fn eval<S: AssertionSink<F = Felt>>(&self, _: &Frame<'_, S>, _: Inputs<'_, S>, _: &mut S) {}
     /// }
     ///
     /// struct ExampleMultiAir {
@@ -288,7 +272,7 @@ where
         }
         for (idx, (air, trace)) in airs.iter().zip(traces.iter()).enumerate() {
             let trace_height = trace.height();
-            let spec = air.spec();
+            let spec = air.kernel_spec();
             let max_period = spec.max_periodic_length();
             if trace_height < max_period {
                 return Err(InstanceError::TraceHeightBelowPeriod {
@@ -348,7 +332,7 @@ pub enum InstanceError {
     )]
     TooManyInstances { count: usize },
 
-    #[error("AIR {air}: trace width = {actual}, but air.width() = {expected}")]
+    #[error("AIR {air}: trace width = {actual}, but air.kernel_spec().main_width = {expected}")]
     TraceWidthMismatch {
         air: usize,
         expected: usize,

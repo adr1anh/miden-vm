@@ -12,7 +12,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::{ConstraintDegrees, LiftedAir},
+    air::{Air, ConstraintDegrees},
     lookup::{LookupFractions, build_lookup_fractions, validate_lookup},
 };
 use proptest::prelude::*;
@@ -190,7 +190,7 @@ fn keccak_round_shape_and_degree_match_design() {
     assert_eq!(air.spec().aux_width, 8);
     assert_eq!(crate::prover::tests::lookup_column_shape(&air), &[3, 4, 4, 2, 3, 4, 4, 2],);
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air),
+        ConstraintDegrees::from_air::<Felt, _>(&air),
         ConstraintDegrees { base: 2, ext: 5 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 2);

@@ -159,7 +159,7 @@ pub(crate) fn prove_and_verify_statement<MA>(prover_statement: ProverStatement<F
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: AirWitness<Felt>,
-    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt>>::Prepared<PackedQuadFelt>: Sync,
 {
     let config = test_config();
 
@@ -184,6 +184,7 @@ where
 
 /// Minimal [`MultiAir`] wrapper for tests: a list of AIRs, each building its own
 /// aux trace via [`AirWitness::build_aux_trace`](crate::air::AirWitness::build_aux_trace).
+#[derive(Clone, Debug)]
 pub struct TestMultiAir<A> {
     pub(crate) airs: Vec<A>,
 }
@@ -199,7 +200,7 @@ impl<F, EF, A> MultiAir<F, EF> for TestMultiAir<A>
 where
     F: p3_field::Field,
     EF: p3_field::ExtensionField<F>,
-    A: AirKernel<F, EF>,
+    A: AirKernel<F>,
 {
     type Air = A;
 
@@ -212,7 +213,7 @@ where
 #[cfg(test)]
 pub(crate) fn prove_and_verify<A>(air: &A, air_inputs: &[Felt], traces: &[RowMajorMatrix<Felt>])
 where
-    A: AirWitness<Felt> + AirKernel<Felt, QuadFelt> + Clone,
+    A: AirWitness<Felt> + AirKernel<Felt> + Clone,
     A::Prepared<PackedQuadFelt>: Sync,
 {
     let airs: Vec<A> = core::iter::repeat_n(air.clone(), traces.len()).collect();

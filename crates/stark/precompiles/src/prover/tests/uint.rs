@@ -10,7 +10,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::{AirWitness, AuxTraceInputs, ConstraintDegrees, LiftedAir},
+    air::{Air, AirWitness, AuxTraceInputs, ConstraintDegrees},
     lookup::{Challenges, LookupAir, LookupMessage, ProverLookupBuilder, validate_lookup},
 };
 use proptest::prelude::*;
@@ -99,7 +99,7 @@ fn fold_balance<A>(
     challenges: &Challenges<QuadFelt>,
     net: &mut HashMap<QuadFelt, Felt>,
 ) where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: Air<Felt> + AirWitness<Felt>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>>,
 {
     let fractions = lookup_fractions(air, main, challenges);
@@ -313,7 +313,7 @@ fn uint_store_shape_and_degree_match_design() {
     assert_eq!(air.spec().main_width, 18);
     assert_eq!(air.spec().aux_width, 12);
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air),
+        ConstraintDegrees::from_air::<Felt, _>(&air),
         ConstraintDegrees { base: 3, ext: 3 }
     );
     // Flattened to lqd 1: ordinary two-fraction columns fold to degree `(2, 2)`,
@@ -337,7 +337,7 @@ fn uint_store_mul_shape_and_degree_match_design() {
     expected_shape[1] = 1;
     assert_eq!(crate::prover::tests::lookup_column_shape(&air), &expected_shape);
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air),
+        ConstraintDegrees::from_air::<Felt, _>(&air),
         ConstraintDegrees { base: 3, ext: 3 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 1);

@@ -486,15 +486,3 @@ pub fn eval_lookup<'rows, 'sink, A, B>(
     air.eval(&lookup_frame, &mut builder);
     builder.finish();
 }
-
-/// Run the same expression-valued lookup declaration during symbolic builder capture.
-pub fn eval_lookup_builder<B, A>(builder: &mut B, air: &A)
-where
-    B: crate::air::LiftedAirBuilder,
-    A: crate::air::BaseAir<B::F>,
-    for<'r, 's, 'b> A: LookupAir<ConstraintLookupBuilder<'r, 's, crate::air::BuilderSink<'b, B>>>,
-{
-    crate::air::with_builder_frame(air.preprocessed_width(), builder, |frame, inputs, sink| {
-        eval_lookup(air, frame, inputs, sink);
-    });
-}

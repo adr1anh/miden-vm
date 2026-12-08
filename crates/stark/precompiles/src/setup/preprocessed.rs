@@ -15,7 +15,7 @@ use miden_air::precompiles::{
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     Preprocessed, StarkConfig,
-    air::{BaseAir, Statement},
+    air::{AirKernel, Statement},
     config::{Blake3Config, KeccakConfig, blake3_256_config, keccak_config},
     lmcs::Lmcs,
 };
@@ -59,7 +59,7 @@ fn scratch_statement() -> Statement<Felt, QuadFelt, ChipletMultiAir> {
         ChipletMultiAir::new(),
         vec![(
             ChipletAir::TRANSCRIPT_EVAL_INDEX,
-            vec![Felt::ZERO; ChipletAir::TRANSCRIPT_EVAL.num_public_values()],
+            vec![Felt::ZERO; ChipletAir::TRANSCRIPT_EVAL.kernel_spec().num_public_values],
         )],
         vec![],
     )

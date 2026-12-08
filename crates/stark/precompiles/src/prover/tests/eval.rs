@@ -12,7 +12,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::{ConstraintDegrees, LiftedAir},
+    air::{Air, ConstraintDegrees},
     lookup::{LookupAir, LookupMessage, ProverLookupBuilder, validate_lookup},
 };
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
@@ -215,7 +215,7 @@ fn shape_and_degree_match_design() {
         &[2, 2, 2, 1, 1, 1, 2, 2]
     );
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air),
+        ConstraintDegrees::from_air::<Felt, _>(&air),
         ConstraintDegrees { base: 3, ext: 3 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 1);

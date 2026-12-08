@@ -45,7 +45,7 @@ where
     /// - `challenges`: precomputed LogUp challenges (shared across every row; the caller builds
     ///   this once outside the row loop and passes a shared reference here).
     /// - `air`: the lookup shape (used only to validate the fraction-buffer width; the builder
-    ///   never calls `air.eval` itself).
+    ///   never calls `air.eval_row` itself).
     /// - `fractions`: fraction and count buffers, sized via [`LookupFractions::from_shape`] and
     ///   reused across the collected rows.
     ///

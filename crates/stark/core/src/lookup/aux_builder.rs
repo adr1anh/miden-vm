@@ -25,7 +25,7 @@ use miden_crypto::field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use super::{Challenges, LookupAir, ProverLookupBuilder, prover::build_lookup_fraction_chunk};
-use crate::air::{AuxTrace, AuxTraceInputs, LiftedAir};
+use crate::air::{Air, AuxTrace, AuxTraceInputs};
 
 /// Rows per chunk for fraction accumulation and centered scanning.
 pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
@@ -35,7 +35,6 @@ pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
 
 /// Build the LogUp auxiliary columns and their normalized sum `sigma_prime = sigma / num_rows`.
 ///
-/// The legacy layout field is independent of the field used for the witness.
 /// The first two challenges are `alpha` and `beta`. The caller supplies the fixed table
 /// declared by the AIR. Each task releases its fractions before the global centered scan.
 ///
@@ -46,14 +45,11 @@ pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
 /// # Panics
 ///
 /// Panics for empty traces, inconsistent fixed tables or insufficient auxiliary width.
-pub fn build_logup_aux_trace<A, F, EF, LayoutEF>(
-    air: &A,
-    inputs: AuxTraceInputs<'_, F, EF>,
-) -> AuxTrace<EF>
+pub fn build_logup_aux_trace<A, F, EF>(air: &A, inputs: AuxTraceInputs<'_, F, EF>) -> AuxTrace<EF>
 where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, LayoutEF>,
+    A: Air<F>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
 {
     let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
@@ -702,20 +698,27 @@ mod tests {
         }
         fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, _builder: &mut LB) {}
     }
-    impl crate::air::BaseAir<Felt> for FakeAir {
-        fn width(&self) -> usize {
-            1
+
+    impl Air<Felt> for FakeAir {
+        fn spec(&self) -> crate::air::AirSpec<'_, Felt> {
+            crate::air::AirSpec {
+                main_width: 1,
+                aux_width: 1,
+                num_challenges: 2,
+                num_exports: 1,
+                num_public_values: 0,
+                preprocessed: None,
+                periodic_columns: Default::default(),
+            }
         }
-    }
-    impl LiftedAir<Felt, QuadFelt> for FakeAir {
-        fn aux_width(&self) -> usize {
-            1
-        }
-        fn num_randomness(&self) -> usize {
-            2
-        }
-        fn num_aux_values(&self) -> usize {
-            1
+
+        fn eval<S: crate::air::AssertionSink<F = Felt>>(
+            &self,
+            _: &crate::air::Frame<'_, S>,
+            _: crate::air::Inputs<'_, S>,
+            _: &mut S,
+        ) {
+            unreachable!("an invalid declaration must fail before evaluation")
         }
     }
 
