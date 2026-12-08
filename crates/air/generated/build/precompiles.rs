@@ -28,7 +28,7 @@ pub fn generate() {
         })
         .collect();
     write("evaluators.rs", emit_optimized_module("", &evals));
-    use miden_constraint_compiler::backend::rust_descriptor::{AirDescriptorEmitter, emit_module};
+    use miden_constraint_compiler::backend::rust_descriptor::AirDescriptorEmitter;
     let descriptors: Vec<_> = AIRS
         .iter()
         .zip(captured.airs())
@@ -38,30 +38,8 @@ pub fn generate() {
             descriptor: c.descriptor(),
         })
         .collect();
-    let mut data = emit_module("", &descriptors);
-    data.push_str(
-        "pub(super) fn get(air: super::ChipletAir) -> &'static AirDescriptor<Felt> { match air.0 {",
-    );
-    for (air, _) in AIRS.iter().zip(captured.airs()) {
-        let token = air.file_token();
-        let variant = format!("{air:?}");
-        data.push_str(&format!("super::definitions::ChipletAir::{variant} => {{ static VALUE: miden_utils_sync::LazyLock<AirDescriptor<Felt>> = miden_utils_sync::LazyLock::new(descriptor_{token}); &VALUE }},"));
-    }
-    data.push_str("}}");
+    let data = crate::emit_registry(&AIRS, &descriptors);
     write("descriptors.rs", data);
-    let degree_arms = AIRS
-        .iter()
-        .zip(captured.airs())
-        .map(|(air, capture)| {
-            format!("definitions::ChipletAir::{air:?} => {:?},", capture.degrees())
-        })
-        .collect::<String>();
-    write(
-        "degrees.rs",
-        format!(
-            "fn generated_degrees(air: ChipletAir) -> ConstraintDegrees {{ match air.0 {{ {degree_arms} }} }}"
-        ),
-    );
     let compiled = captured.compile().expect("compile PVM relation");
     let circuit: RecursiveAceCircuit = compiled
         .build_circuit(LayoutKind::Masm)

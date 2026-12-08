@@ -10,9 +10,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     ProverInstance, VerifierInstance,
     air::{
-        AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
-        LiftedAirBuilder, MultiAir, ProverAir, ProverStatement, ReductionError, Statement,
-        WindowAccess,
+        AirKernel, AirSpec, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs, LiftedAir,
+        MultiAir, ProverAir, ProverStatement, ReductionError, Statement,
     },
     testing::configs::goldilocks_poseidon2::{
         Felt, QuadFelt, generate_pow4_trace, test_challenger, test_config,
@@ -31,59 +30,42 @@ struct ExternalAir {
     input: Felt,
 }
 
-impl BaseAir<Felt> for ExternalAir {
-    fn width(&self) -> usize {
-        1
-    }
-
-    fn num_public_values(&self) -> usize {
-        1 // [start]
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for ExternalAir {
-    fn num_randomness(&self) -> usize {
-        1
-    }
-
-    fn aux_width(&self) -> usize {
-        1
-    }
-
-    fn num_aux_values(&self) -> usize {
-        1
+impl LiftedAir<Felt> for ExternalAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: 1,
+            aux_width: 1,
+            num_public_values: 1,
+            num_challenges: 1,
+            num_exports: 1,
+            preprocessed: None,
+            periodic_columns: Default::default(),
+        }
     }
 }
 
-impl AirKernel<Felt, QuadFelt> for ExternalAir {
+impl AirKernel<Felt> for ExternalAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let start = builder.public_values()[0];
+    fn eval_row<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        _: &(),
+    ) {
+        sink.when(frame.first_row())
+            .assert_eq(frame.main.current[0].clone(), inputs.public(0));
+        sink.when(frame.transition())
+            .assert_eq(frame.main.next[0].clone(), frame.main.current[0].exp_power_of_2(2));
 
-        let main = builder.main();
-        let (local, next) = (main.current_slice(), main.next_slice());
-
-        // Main trace: power-of-4 chain anchored at the public start value.
-        builder.when_first_row().assert_eq(local[0], start);
-        let main_pow4: AB::Expr = local[0].into().exp_power_of_2(2);
-        builder.when_transition().assert_eq(next[0], main_pow4);
-
-        // Aux column is constant and exposes its value as the committed aux value
-        // on the last row — the value `eval_external` reasons about.
-        let aux = builder.permutation();
-        let aux_local = aux.current_slice();
-        let aux_next = aux.next_slice();
-        let aux_value: AB::PermutationVar = builder.permutation_values()[0].clone();
-
-        builder
-            .when_transition()
-            .assert_eq_ext::<AB::ExprEF, AB::ExprEF>(aux_next[0].into(), aux_local[0].into());
-        builder
-            .when_last_row()
-            .assert_eq_ext::<AB::ExprEF, AB::ExprEF>(aux_local[0].into(), aux_value.into());
+        // The constant auxiliary column exposes its last value to the external reduction.
+        sink.when(frame.transition())
+            .assert_eq_ext(frame.aux.next[0].clone(), frame.aux.current[0].clone());
+        sink.when(frame.last_row())
+            .assert_eq_ext(frame.aux.current[0].clone(), inputs.export(0));
     }
 }
 

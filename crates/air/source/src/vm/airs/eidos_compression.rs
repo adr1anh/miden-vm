@@ -7,10 +7,9 @@ use miden_core::{Felt, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame, eval_lookup_builder},
+    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame},
 };
 
-use super::{MidenAir, MidenAirBuilder};
 use crate::vm::{
     constraints::eidos_compression::{
         EidosCompressionCols, NUM_COLS as NUM_EIDOS_COMPRESSION_COLS,
@@ -82,11 +81,6 @@ impl EidosCompressionAir {
             .into());
         }
         Ok(EF::ZERO)
-    }
-
-    pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        crate::equations::evaluate(&self, builder);
-        eval_lookup_builder(builder, &MidenAir::EidosCompression);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

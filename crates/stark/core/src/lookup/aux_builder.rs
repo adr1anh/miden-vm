@@ -49,11 +49,12 @@ pub fn build_logup_aux_trace<A, F, EF>(air: &A, inputs: AuxTraceInputs<'_, F, EF
 where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: LiftedAir<F>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
 {
     let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
-    let aux_width = air.aux_width();
+    let spec = air.spec();
+    let aux_width = spec.aux_width;
     let _span = tracing::trace_span!(target: "miden::vm::prove", "build_aux_trace_logup").entered();
 
     debug_assert!(
@@ -63,7 +64,7 @@ where
     );
     let num_rows = main.height();
     assert!(num_rows > 0, "LogUp normalization requires a non-empty trace");
-    let preprocessed_width = air.preprocessed_width();
+    let preprocessed_width = spec.preprocessed_width();
     assert_eq!(
         preprocessed.is_some(),
         preprocessed_width > 0,
@@ -84,7 +85,7 @@ where
     let beta = challenges[1];
     let lookup_challenges =
         Challenges::<EF>::new(alpha, beta, air.max_message_width(), air.num_bus_ids());
-    let periodic = air.periodic_columns();
+    let periodic = spec.periodic_columns;
 
     let mut output = EF::zero_vec(num_rows * aux_width);
     let mut row_totals = EF::zero_vec(num_rows);
@@ -701,20 +702,17 @@ mod tests {
         fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, _builder: &mut LB) {}
     }
 
-    impl crate::air::BaseAir<Felt> for FakeAir {
-        fn width(&self) -> usize {
-            1
-        }
-    }
-    impl LiftedAir<Felt, QuadFelt> for FakeAir {
-        fn aux_width(&self) -> usize {
-            1
-        }
-        fn num_randomness(&self) -> usize {
-            2
-        }
-        fn num_aux_values(&self) -> usize {
-            1
+    impl LiftedAir<Felt> for FakeAir {
+        fn spec(&self) -> crate::air::AirSpec<'_, Felt> {
+            crate::air::AirSpec {
+                main_width: 1,
+                aux_width: 1,
+                num_challenges: 2,
+                num_exports: 1,
+                num_public_values: 0,
+                preprocessed: None,
+                periodic_columns: Default::default(),
+            }
         }
     }
 

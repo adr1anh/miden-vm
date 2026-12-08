@@ -1,16 +1,15 @@
 //! Authored Core AIR constraints and lookup bindings.
 
-use alloc::vec::Vec;
 use core::borrow::Borrow;
 
 use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame, eval_lookup_builder},
+    lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame},
 };
 
-use super::{MidenAir, MidenAirBuilder, boundary::ReduceBoundaryBuilder};
+use super::boundary::ReduceBoundaryBuilder;
 use crate::vm::{
     constraints::{
         self,
@@ -50,10 +49,6 @@ impl CoreAir {
         constraints::columns::NUM_CORE_COLS
     }
 
-    pub(super) fn periodic_columns(self) -> Vec<Vec<Felt>> {
-        Vec::new()
-    }
-
     pub(super) fn aux_width(self) -> usize {
         constraints::lookup::main_air::MAIN_COLUMN_SHAPE.len()
     }
@@ -91,11 +86,6 @@ impl CoreAir {
         };
         constraints::lookup::miden_air::emit_core_boundary(&mut reducer);
         reducer.finalize()
-    }
-
-    pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        crate::equations::evaluate(&self, builder);
-        eval_lookup_builder(builder, &MidenAir::Core);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

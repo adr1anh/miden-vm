@@ -21,26 +21,18 @@ pub struct CapturedAir {
     pub(crate) constraints: CapturedConstraints,
     /// Raw AIR widths and the quotient capacity covering every supported trace height.
     pub(crate) counts: InputCounts,
-    pub(crate) periodic_columns: Vec<Vec<Felt>>,
-    /// Minimum trace height imposed by periodic columns, or zero when absent.
-    pub(crate) max_periodic_length: usize,
 }
 
 impl CapturedAir {
-    pub fn new<A: AirKernel<Felt, QuadFelt>>(air: &A) -> Result<Self, AceError> {
-        if air.num_randomness() != 2 {
-            return Err(invalid(format!(
-                "AIR must declare exactly 2 randomness challenges (alpha, beta), got {}",
-                air.num_randomness()
-            )));
-        }
+    pub fn new<A: AirKernel<Felt>>(air: &A) -> Result<Self, AceError> {
         let (graph, constraints, descriptor) =
             capture_checked(air).map_err(|error| invalid(error.to_string()))?;
         let spec = descriptor.spec();
-        let periodic_columns = spec.periodic_columns.to_vec();
-        let max_periodic_length = spec.max_periodic_length();
-        if max_periodic_length != air.max_periodic_length() {
-            return Err(invalid("AIR periodic length hint disagrees with its periodic columns"));
+        if spec.num_challenges != 2 {
+            return Err(invalid(format!(
+                "AIR must declare exactly 2 randomness challenges (alpha, beta), got {}",
+                spec.num_challenges
+            )));
         }
         let counts = InputCounts {
             preprocessed_width: spec.preprocessed_width(),
@@ -54,14 +46,7 @@ impl CapturedAir {
                 .max_quotient_chunks()
                 .ok_or_else(|| invalid("no representable quotient capacity for this AIR"))?,
         };
-        Ok(Self {
-            descriptor,
-            graph,
-            constraints,
-            counts,
-            periodic_columns,
-            max_periodic_length,
-        })
+        Ok(Self { descriptor, graph, constraints, counts })
     }
 
     pub fn descriptor(&self) -> &AirDescriptor<Felt> {
@@ -181,6 +166,8 @@ impl RelationGeometry {
                 ));
             }
             let constraint_counts = air.constraint_counts();
+            let degrees = air.degrees();
+            let period = air.descriptor.spec().max_periodic_length().max(1);
             result.airs.push(AirGeometry {
                 public_offset: result.num_public,
                 num_public: counts.num_public,
@@ -190,8 +177,8 @@ impl RelationGeometry {
                 aux_boundary_offset: result.num_aux_boundary,
                 num_aux_boundary: counts.num_aux_boundary,
                 constraint_counts,
-                degrees: air.degrees(),
-                period: air.max_periodic_length.max(1),
+                degrees,
+                period,
             });
             result.num_public = result
                 .num_public
@@ -205,9 +192,9 @@ impl RelationGeometry {
                 .num_constraints
                 .checked_add(constraint_counts.total())
                 .ok_or_else(|| invalid("constraint count overflow"))?;
-            result.max_constraint_degree = result.max_constraint_degree.max(air.degrees().max());
+            result.max_constraint_degree = result.max_constraint_degree.max(degrees.max());
             result.num_quotient_chunks = result.num_quotient_chunks.max(counts.num_quotient_chunks);
-            result.shared_period = result.shared_period.max(air.max_periodic_length);
+            result.shared_period = result.shared_period.max(period);
         }
         result.num_quotient_chunks = chunks.unwrap_or(result.num_quotient_chunks);
         if result.num_quotient_chunks == 0 {

@@ -1,11 +1,11 @@
 //! Authored VM AIR contracts and canonical instance dispatch.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::borrow::Cow;
 
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
     air::{
-        AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+        AirKernel, AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, PreprocessedSpec, ProverAir,
         ReductionError,
     },
     lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame, build_logup_aux_trace},
@@ -31,13 +31,6 @@ pub use eidos_compression::EidosCompressionAir;
 
 // MIDEN AIR BUILDER
 // ================================================================================================
-
-/// Convenience super-trait that pins `LiftedAirBuilder` to the Miden base field.
-///
-/// Constraint functions use `AB: MidenAirBuilder` instead of the longer
-/// `LiftedAirBuilder<F = Felt>` bound.
-pub trait MidenAirBuilder: LiftedAirBuilder<F = Felt> {}
-impl<T: LiftedAirBuilder<F = Felt>> MidenAirBuilder for T {}
 
 /// Assertion sink for ordinary VM constraints over the Miden base field.
 pub trait NativeMidenAirBuilder: miden_stark::air::AssertionSink<F = Felt> {}
@@ -136,107 +129,60 @@ impl MidenAir {
     }
 }
 
-impl BaseAir<Felt> for MidenAir {
-    fn width(&self) -> usize {
-        match self {
-            Self::Core => CoreAir.width(),
-            Self::Chiplets => ChipletsAir.width(),
-            Self::EidosCompression => EidosCompressionAir.width(),
-            Self::And8Lookup => And8LookupAir.width(),
+impl LiftedAir<Felt> for MidenAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        let (main_width, aux_width) = match self {
+            Self::Core => (CoreAir.width(), CoreAir.aux_width()),
+            Self::Chiplets => (ChipletsAir.width(), ChipletsAir.aux_width()),
+            Self::EidosCompression => {
+                (EidosCompressionAir.width(), EidosCompressionAir.aux_width())
+            },
+            Self::And8Lookup => (And8LookupAir.width(), And8LookupAir.aux_width()),
+        };
+        AirSpec {
+            main_width,
+            aux_width,
+            num_public_values: if *self == Self::Core { NUM_PUBLIC_VALUES } else { 0 },
+            num_challenges: trace::AUX_TRACE_RAND_CHALLENGES,
+            // One normalized LogUp sum per instance.
+            num_exports: 1,
+            preprocessed: (*self == Self::And8Lookup).then_some(PreprocessedSpec {
+                width: And8LookupAir.preprocessed_width(),
+                log_height: trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT,
+            }),
+            periodic_columns: match self {
+                Self::Chiplets => Cow::Owned(ChipletsAir.periodic_columns()),
+                Self::EidosCompression => Cow::Owned(EidosCompressionAir.periodic_columns()),
+                Self::Core | Self::And8Lookup => Cow::Borrowed(&[]),
+            },
         }
     }
 
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        match self {
-            Self::And8Lookup => Some(And8LookupAir.preprocessed_trace()),
-            Self::Core | Self::Chiplets | Self::EidosCompression => None,
-        }
-    }
-
-    fn preprocessed_width(&self) -> usize {
-        match self {
-            Self::And8Lookup => And8LookupAir.preprocessed_width(),
-            Self::Core | Self::Chiplets | Self::EidosCompression => 0,
-        }
-    }
-
-    fn num_public_values(&self) -> usize {
-        match self {
-            Self::Core => NUM_PUBLIC_VALUES,
-            Self::Chiplets | Self::EidosCompression | Self::And8Lookup => 0,
-        }
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Owned(match self {
-            Self::Core => CoreAir.periodic_columns(),
-            Self::Chiplets => ChipletsAir.periodic_columns(),
-            Self::EidosCompression => EidosCompressionAir.periodic_columns(),
-            Self::And8Lookup => Vec::new(),
-        })
+        (*self == Self::And8Lookup).then(|| And8LookupAir.preprocessed_trace())
     }
 }
 
-impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        match self {
-            Self::And8Lookup => Some(trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT),
-            Self::Core | Self::Chiplets | Self::EidosCompression => None,
-        }
-    }
-
-    fn num_randomness(&self) -> usize {
-        // Instance-level: every AIR shares the same LogUp challenge set.
-        trace::AUX_TRACE_RAND_CHALLENGES
-    }
-
-    fn aux_width(&self) -> usize {
-        match self {
-            Self::Core => CoreAir.aux_width(),
-            Self::Chiplets => ChipletsAir.aux_width(),
-            Self::EidosCompression => EidosCompressionAir.aux_width(),
-            Self::And8Lookup => And8LookupAir.aux_width(),
-        }
-    }
-
-    fn num_aux_values(&self) -> usize {
-        // One committed normalized LogUp sum `sigma_prime = sigma / n` per AIR instance.
-        1
-    }
-}
-
-impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
+impl AirKernel<Felt> for MidenAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn capture<SEF: p3_field::ExtensionField<Felt>>(
-        &self,
-    ) -> Result<miden_stark::air::Capture<Felt, SEF>, miden_stark::air::DescriptorError> {
-        miden_stark::air::capture_from_spec(
-            <Self as LiftedAir<Felt, EF>>::spec(self),
-            |frame, inputs, sink| {
-                use crate::equations::Equations;
-                match self {
-                    Self::Core => CoreAir.eval_constraints(frame, inputs, sink),
-                    Self::Chiplets => ChipletsAir.eval_constraints(frame, inputs, sink),
-                    Self::EidosCompression => {
-                        EidosCompressionAir.eval_constraints(frame, inputs, sink)
-                    },
-                    Self::And8Lookup => {},
-                }
-                miden_stark::lookup::eval_lookup(self, frame, inputs, sink);
-            },
-        )
-    }
 
     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
+    fn eval_row<S: miden_stark::air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &miden_stark::air::Frame<'_, S>,
+        inputs: miden_stark::air::Inputs<'_, S>,
+        sink: &mut S,
+        _: &(),
+    ) {
+        use crate::equations::Equations;
         match self {
-            Self::Core => CoreAir.eval(builder),
-            Self::Chiplets => ChipletsAir.eval(builder),
-            Self::EidosCompression => EidosCompressionAir.eval(builder),
-            Self::And8Lookup => And8LookupAir.eval(builder),
+            Self::Core => CoreAir.eval_constraints(frame, inputs, sink),
+            Self::Chiplets => ChipletsAir.eval_constraints(frame, inputs, sink),
+            Self::EidosCompression => EidosCompressionAir.eval_constraints(frame, inputs, sink),
+            Self::And8Lookup => {},
         }
+        miden_stark::lookup::eval_lookup(self, frame, inputs, sink);
     }
 }
 

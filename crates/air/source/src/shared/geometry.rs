@@ -1,51 +1,46 @@
 //! Common committed-row geometry and independent symbolic security-shape validation.
 use miden_ace::EXT_DEGREE;
 #[cfg(any(test, feature = "compiler"))]
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 #[cfg(any(test, feature = "compiler"))]
-use miden_stark::air::{AirKernel, ConstraintCounts, ConstraintDegrees};
+use miden_stark::air::AirKernel;
 #[cfg(any(test, feature = "compiler"))]
 use p3_security::budget::{AirShape, LookupShape};
 
 #[cfg(any(test, feature = "compiler"))]
-pub(crate) fn derive_air_shape<A: AirKernel<Felt, QuadFelt>>(
+pub(crate) fn derive_air_shape<A: AirKernel<Felt>>(
     airs: &[A],
     lookup: LookupShape,
     alignment: usize,
 ) -> AirShape {
-    let constraints: usize = airs
-        .iter()
-        .map(|air| ConstraintCounts::from_air::<Felt, QuadFelt, _>(air).total())
-        .sum();
-    let degree = airs
-        .iter()
-        .map(|air| ConstraintDegrees::from_air::<Felt, QuadFelt, _>(air).max())
-        .max()
-        .unwrap_or(0);
-    let chunks = airs
-        .iter()
-        .map(|air| {
-            air.descriptor()
+    assert!(!airs.is_empty(), "a relation must contain at least one AIR");
+    let mut chunks = 0;
+    let mut constraints = 0;
+    let mut degree = 0;
+    let mut widths = 0;
+    for air in airs {
+        let descriptor = air.capture::<Felt>().expect("valid source AIR").descriptor;
+        let spec = descriptor.spec();
+        chunks = chunks.max(
+            descriptor
                 .analysis()
                 .max_quotient_chunks()
-                .expect("the AIR must have a representable quotient capacity")
-        })
-        .max()
-        .expect("a relation must contain at least one AIR");
-    let widths: usize = airs
-        .iter()
-        .map(|air| {
-            air.preprocessed_width().next_multiple_of(alignment)
-                + air.width().next_multiple_of(alignment)
-                + (2 * air.aux_width()).next_multiple_of(alignment)
-        })
-        .sum();
+                .expect("the AIR must have a representable quotient capacity"),
+        );
+        constraints += descriptor.analysis().counts().total();
+        degree = degree.max(descriptor.analysis().raw_degrees().max());
+        widths += spec.preprocessed_width().next_multiple_of(alignment)
+            + spec.main_width.next_multiple_of(alignment)
+            + (EXT_DEGREE * spec.aux_width).next_multiple_of(alignment);
+    }
     AirShape {
         num_composed_constraints: (constraints + airs.len() - 1) as u32,
         max_constraint_degree: degree as u32,
         num_quotient_chunks: chunks as u32,
         max_combo: 2,
-        num_deep_terms: Some((widths + (2 * chunks).next_multiple_of(alignment) + 2) as u32),
+        num_deep_terms: Some(
+            (widths + (EXT_DEGREE * chunks).next_multiple_of(alignment)) as u32 + NUM_OOD_POINTS,
+        ),
         lookup: Some(lookup),
     }
 }

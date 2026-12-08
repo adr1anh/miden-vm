@@ -27,7 +27,7 @@ use miden_processor::{
     trace::{VmTrace, chiplets::build_external_eidos_compression_traces},
 };
 use miden_stark::{
-    air::BaseAir,
+    air::LiftedAir,
     lookup::{Challenges, LookupMessage, build_lookup_fractions},
 };
 
@@ -168,7 +168,7 @@ fn assert_lookup_delta(
     .zip(forged)
     {
         let preprocessed = air.preprocessed_trace();
-        let periodic = BaseAir::<Felt>::periodic_columns(&air);
+        let periodic = air.spec().periodic_columns;
         for (matrix, sign) in [(honest, -Felt::ONE), (forged, Felt::ONE)] {
             let fractions =
                 build_lookup_fractions(&air, matrix, preprocessed.as_ref(), &periodic, &challenges);

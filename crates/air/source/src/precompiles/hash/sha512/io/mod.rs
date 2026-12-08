@@ -8,6 +8,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::{chiplet_spec, impl_chiplet_kernel};
 pub mod program;
 
 use alloc::{borrow::Cow, vec::Vec};
@@ -20,10 +22,10 @@ use miden_core::{
 };
 use miden_precompiles::Sha512Precompile;
 use miden_stark::{
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
     lookup::{
         Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        build_logup_aux_trace, eval_lookup_builder,
+        build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -31,7 +33,6 @@ pub use program::{IO_PERIOD, NUM_PERIODIC_COLS, io_program};
 
 use crate::precompiles::{
     hash::sha512::compression::{INPUT_ADDR_BASE, OUTPUT_SLOTS, Sha512WordMsg},
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::{BytePairLutMsg, Range16Msg},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     transcript::{
@@ -92,12 +93,12 @@ pub struct Sha512IoAir;
 
 static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC_COLS]> = LazyLock::new(io_program);
 
-impl BaseAir<Felt> for Sha512IoAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+impl LiftedAir<Felt> for Sha512IoAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 }
 
@@ -112,32 +113,7 @@ impl crate::equations::Equations for Sha512IoAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for Sha512IoAir {
-    fn max_periodic_length(&self) -> usize {
-        IO_PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for Sha512IoAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(Sha512IoAir);
 
 impl ProverAir<Felt, QuadFelt> for Sha512IoAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

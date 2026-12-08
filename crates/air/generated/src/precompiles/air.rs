@@ -9,15 +9,13 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::air::{
-    AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder,
-    MultiAir, ProverAir, ReductionError, UniformInputs,
+    AirKernel, AuxTrace, AuxTraceInputs, ConstraintDegrees, LiftedAir, MultiAir, ProverAir,
+    ReductionError, UniformInputs,
 };
 
 mod descriptors {
     include!(concat!(env!("OUT_DIR"), "/pvm_descriptors.rs"));
 }
-
-include!(concat!(env!("OUT_DIR"), "/pvm_degrees.rs"));
 
 #[allow(clippy::eq_op)]
 mod generated {
@@ -29,8 +27,8 @@ pub const NUM_CHIPLETS: usize = definitions::NUM_CHIPLETS;
 
 /// Production evaluator for an authored precompile AIR.
 ///
-/// Constraint evaluation and degrees use build-generated code. Trace metadata and
-/// auxiliary-trace construction delegate to the authored definition.
+/// Constraint evaluation, degrees, and metadata use generated code. The authored definition
+/// constructs the auxiliary trace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChipletAir(pub definitions::ChipletAir);
 
@@ -60,45 +58,7 @@ impl ChipletAir {
     }
 }
 
-impl BaseAir<Felt> for ChipletAir {
-    fn width(&self) -> usize {
-        self.0.width()
-    }
-    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        self.0.preprocessed_trace()
-    }
-    fn preprocessed_width(&self) -> usize {
-        self.0.preprocessed_width()
-    }
-    fn num_public_values(&self) -> usize {
-        self.0.num_public_values()
-    }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        self.0.periodic_columns()
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for ChipletAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        self.0.log_preprocessed_height()
-    }
-
-    fn max_periodic_length(&self) -> usize {
-        self.0.max_periodic_length()
-    }
-
-    fn num_randomness(&self) -> usize {
-        self.0.num_randomness()
-    }
-    fn aux_width(&self) -> usize {
-        self.0.aux_width()
-    }
-    fn num_aux_values(&self) -> usize {
-        self.0.num_aux_values()
-    }
-}
-
-crate::kernel::define_dispatch!(ChipletAir, Source, PvmPrepared, [] QuadFelt;
+crate::kernel::define_dispatch!(ChipletAir, Source, PvmPrepared;
     ChunkNodeSponge => (precompute_chunk_node_sponge, eval_chunk_node_sponge, CHUNK_NODE_SPONGE_PREPARED_TERMS),
     EidosCompression => (precompute_eidos_compression, eval_eidos_compression, EIDOS_COMPRESSION_PREPARED_TERMS),
     KeccakRound => (precompute_keccak_round, eval_keccak_round, KECCAK_ROUND_PREPARED_TERMS),

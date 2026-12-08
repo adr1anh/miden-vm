@@ -36,17 +36,18 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, build_logup_aux_trace, eval_lookup_builder,
+        LookupGroup, LookupMessage, build_logup_aux_trace,
     },
 };
 use p3_field::Dup;
 
 use self::eidos::{Relation as EidosRelation, Rotation as EidosRotation};
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    air::{chiplet_spec, impl_chiplet_kernel},
+    logup::frac_col,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -259,37 +260,19 @@ where
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BytePairLutAir;
 
-impl BaseAir<Felt> for BytePairLutAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl LiftedAir<Felt> for BytePairLutAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            preprocessed: Some(miden_stark::air::PreprocessedSpec {
+                width: NUM_PREPROCESSED_COLS,
+                log_height: LOG_TRACE_HEIGHT,
+            }),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
         Some(preprocessed_table())
-    }
-
-    fn preprocessed_width(&self) -> usize {
-        NUM_PREPROCESSED_COLS
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for BytePairLutAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        Some(LOG_TRACE_HEIGHT)
-    }
-
-    fn num_randomness(&self) -> usize {
-        // Single global (α, β) pair shared across all relations; each
-        // relation's bus_prefix keeps encodings unambiguous.
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
     }
 }
 
@@ -304,15 +287,7 @@ impl crate::equations::Equations for BytePairLutAir {
     }
 }
 
-impl AirKernel<Felt, QuadFelt> for BytePairLutAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(BytePairLutAir);
 
 impl ProverAir<Felt, QuadFelt> for BytePairLutAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

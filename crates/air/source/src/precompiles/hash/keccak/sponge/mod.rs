@@ -6,6 +6,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::{chiplet_spec, impl_chiplet_kernel};
 pub mod message;
 pub mod program;
 
@@ -18,18 +20,15 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{
-        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        eval_lookup_builder,
-    },
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
+    lookup::{Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
 use miden_utils_sync::LazyLock;
 pub use program::{NUM_PERIODIC_COLS, SPONGE_PERIOD, sponge_program};
 
 use crate::precompiles::{
     hash::memory64::{CHUNK_ADDR_BASE, Memory64Msg},
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     primitives::byte_pair_lut::BytePairLutMsg,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     utils::halves_le,
@@ -158,13 +157,12 @@ pub struct KeccakSpongeAir;
 
 static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC_COLS]> = LazyLock::new(sponge_program);
 
-impl BaseAir<Felt> for KeccakSpongeAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+impl LiftedAir<Felt> for KeccakSpongeAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 }
 
@@ -198,34 +196,7 @@ impl crate::equations::Equations for KeccakSpongeAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for KeccakSpongeAir {
-    fn max_periodic_length(&self) -> usize {
-        SPONGE_PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for KeccakSpongeAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(KeccakSpongeAir);
 
 impl ProverAir<Felt, QuadFelt> for KeccakSpongeAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

@@ -47,13 +47,13 @@ impl TraceOrder {
     /// log-height fits in `u8` and within the host's `usize` width, that the
     /// number of instances fits in `u8`, and (via [`Self::from_log_heights`])
     /// that the heights match the AIRs.
-    pub(crate) fn from_trace_heights<F, EF, A>(
+    pub(crate) fn from_trace_heights<F, A>(
         airs: &[A],
         trace_heights: &[usize],
     ) -> Result<Self, ShapeError>
     where
         F: Field,
-        A: LiftedAir<F, EF>,
+        A: LiftedAir<F>,
     {
         if trace_heights.is_empty() {
             return Err(ShapeError::Empty);
@@ -70,7 +70,7 @@ impl TraceOrder {
                 Ok(log2_strict_u8(h))
             })
             .collect::<Result<_, _>>()?;
-        Self::from_log_heights::<F, EF, A>(airs, log_heights)
+        Self::from_log_heights::<F, A>(airs, log_heights)
     }
 
     /// Build from instance-order log trace heights, validated against `airs`.
@@ -83,13 +83,13 @@ impl TraceOrder {
     /// the AIR-declared preprocessing height where present.
     /// Holding a `TraceOrder` thus guarantees the proof's heights are feasible
     /// for the AIRs.
-    pub(crate) fn from_log_heights<F, EF, A>(
+    pub(crate) fn from_log_heights<F, A>(
         airs: &[A],
         log_heights: Vec<u8>,
     ) -> Result<Self, ShapeError>
     where
         F: Field,
-        A: LiftedAir<F, EF>,
+        A: LiftedAir<F>,
     {
         if log_heights.is_empty() {
             return Err(ShapeError::Empty);
@@ -114,16 +114,6 @@ impl TraceOrder {
         }
         for (idx, (air, &log_h)) in airs.iter().zip(log_heights.iter()).enumerate() {
             let trace_height = 1usize << log_h as usize;
-            // Check the separate accessors before combining them into a fixed-table declaration.
-            let width = air.preprocessed_width();
-            let log_height = air.log_preprocessed_height();
-            if (width > 0) != log_height.is_some() {
-                return Err(ShapeError::InvalidPreprocessedDimensions {
-                    air: idx,
-                    width,
-                    log_height,
-                });
-            }
             let spec = air.spec();
             if let Some(fixed) = spec.preprocessed
                 && log_h != fixed.log_height
@@ -253,33 +243,30 @@ impl TraceOrder {
     /// AIR instance index backing each committed preprocessed trace.
     ///
     /// The preprocessed commitment contains one committed LDE trace per AIR with
-    /// [`preprocessed_width`](crate::air::BaseAir::preprocessed_width)
+    /// [`preprocessed_width`](crate::air::AirSpec::preprocessed_width)
     /// `> 0`, in proof order (the LMCS height-monotone committed-trace order). The result
     /// length is the number of preprocessed AIRs, which is `<= len()`.
-    pub(crate) fn preprocessed_air_for_trace_index<F, EF, A>(&self, airs: &[A]) -> Vec<u8>
+    pub(crate) fn preprocessed_air_for_trace_index<F, A>(&self, airs: &[A]) -> Vec<u8>
     where
         F: Field,
-        A: LiftedAir<F, EF>,
+        A: LiftedAir<F>,
     {
         self.instance_indices
             .iter()
             .copied()
-            .filter(|&i| airs[i as usize].preprocessed_width() > 0)
+            .filter(|&i| airs[i as usize].spec().preprocessed_width() > 0)
             .collect()
     }
 
     /// Preprocessed trace index for each AIR, or `None` when the AIR declares no
     /// preprocessed columns. Length is [`Self::len`]; the inverse of
     /// [`Self::preprocessed_air_for_trace_index`].
-    pub(crate) fn preprocessed_trace_index_for_air<F, EF, A>(
-        &self,
-        airs: &[A],
-    ) -> Vec<Option<usize>>
+    pub(crate) fn preprocessed_trace_index_for_air<F, A>(&self, airs: &[A]) -> Vec<Option<usize>>
     where
         F: Field,
-        A: LiftedAir<F, EF>,
+        A: LiftedAir<F>,
     {
-        let air_for_preprocessed_trace = self.preprocessed_air_for_trace_index::<F, EF, A>(airs);
+        let air_for_preprocessed_trace = self.preprocessed_air_for_trace_index::<F, A>(airs);
         let mut v = alloc::vec![None; airs.len()];
         for (preprocessed_trace_idx, &air_idx) in air_for_preprocessed_trace.iter().enumerate() {
             v[air_idx as usize] = Some(preprocessed_trace_idx);
@@ -308,12 +295,6 @@ pub enum ShapeError {
     TooManyInstances { count: usize },
     #[error("airs().len() = {airs} does not match log trace heights length {heights}")]
     TraceCountMismatch { airs: usize, heights: usize },
-    #[error("AIR {air}: invalid preprocessed dimensions: width {width}, log height {log_height:?}")]
-    InvalidPreprocessedDimensions {
-        air: usize,
-        width: usize,
-        log_height: Option<u8>,
-    },
     #[error(
         "AIR {air}: log trace height {log_trace_height} does not match log preprocessed height \
          {log_preprocessed_height}"
@@ -341,66 +322,33 @@ mod tests {
     use p3_goldilocks::Goldilocks;
 
     use super::*;
-    use crate::air::{AirKernel, BaseAir, LiftedAirBuilder};
-
+    use crate::air::{AirSpec, PreprocessedSpec};
     type TF = Goldilocks;
 
     /// Minimal AIR with no periodic columns, for shape and ordering tests.
     #[derive(Clone, Default)]
     struct OrderTestAir {
-        preprocessed_width: usize,
         log_preprocessed_height: Option<u8>,
     }
 
-    impl BaseAir<TF> for OrderTestAir {
-        fn width(&self) -> usize {
-            1
+    impl LiftedAir<TF> for OrderTestAir {
+        fn spec(&self) -> AirSpec<'_, TF> {
+            AirSpec {
+                main_width: 1,
+                aux_width: 1,
+                num_public_values: 0,
+                num_challenges: 0,
+                num_exports: 0,
+                periodic_columns: Default::default(),
+                preprocessed: self
+                    .log_preprocessed_height
+                    .map(|log_height| PreprocessedSpec { width: 1, log_height }),
+            }
         }
-        fn preprocessed_width(&self) -> usize {
-            self.preprocessed_width
-        }
-    }
-
-    impl LiftedAir<TF, TF> for OrderTestAir {
-        fn log_preprocessed_height(&self) -> Option<u8> {
-            self.log_preprocessed_height
-        }
-
-        fn num_randomness(&self) -> usize {
-            0
-        }
-        fn aux_width(&self) -> usize {
-            1
-        }
-        fn num_aux_values(&self) -> usize {
-            0
-        }
-    }
-
-    impl AirKernel<TF, TF> for OrderTestAir {
-        type Prepared<B: p3_field::Algebra<TF>, E: p3_field::Algebra<B>> = ();
-
-        fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
-
-        fn eval<AB: LiftedAirBuilder<F = TF>>(&self, _builder: &mut AB, _data: &()) {}
     }
 
     fn airs(n: usize) -> Vec<OrderTestAir> {
         vec![OrderTestAir::default(); n]
-    }
-
-    #[test]
-    fn rejects_invalid_preprocessed_dimensions() {
-        for (width, log_height) in [(1, None), (0, Some(2))] {
-            let air = OrderTestAir {
-                preprocessed_width: width,
-                log_preprocessed_height: log_height,
-            };
-            assert!(matches!(
-                TraceOrder::from_log_heights::<TF, TF, _>(&[air], vec![2]),
-                Err(ShapeError::InvalidPreprocessedDimensions { air: 0, .. })
-            ));
-        }
     }
 
     #[test]
@@ -409,12 +357,11 @@ mod tests {
             let airs = [
                 OrderTestAir::default(),
                 OrderTestAir {
-                    preprocessed_width: 1,
                     log_preprocessed_height: Some(log_preprocessed_height),
                 },
             ];
             assert!(matches!(
-                TraceOrder::from_trace_heights::<TF, TF, _>(&airs, &[4, 1usize << log_trace_height]),
+                TraceOrder::from_trace_heights::<TF, _>(&airs, &[4, 1usize << log_trace_height]),
                 Err(ShapeError::PreprocessedHeightMismatch {
                     air: 1,
                     log_trace_height: actual_trace,
@@ -428,7 +375,7 @@ mod tests {
     fn trace_order_canonical_ordering() {
         // Instance order: heights [8, 2, 8, 4]. Sort by (log_h, idx) →
         // [1 (log=1), 3 (log=2), 0 (log=3), 2 (log=3)].
-        let order = TraceOrder::from_trace_heights::<TF, TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
+        let order = TraceOrder::from_trace_heights::<TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
         assert_eq!(order.instance_indices(), &[1, 3, 0, 2]);
         assert_eq!(order.log_heights(), &[3, 1, 3, 2]);
         assert_eq!(order.to_proof_order(order.log_heights()), vec![1, 2, 3, 3]);
@@ -437,7 +384,7 @@ mod tests {
 
     #[test]
     fn trace_order_roundtrip() {
-        let order = TraceOrder::from_trace_heights::<TF, TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
+        let order = TraceOrder::from_trace_heights::<TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
         let instance_data = vec!["a", "b", "c", "d"];
         let proof_data = order.to_proof_order(&instance_data);
         assert_eq!(proof_data, vec!["b", "d", "a", "c"]);
@@ -458,7 +405,7 @@ mod tests {
         ];
         for &heights in cases {
             let order =
-                TraceOrder::from_trace_heights::<TF, TF, _>(&airs(heights.len()), heights).unwrap();
+                TraceOrder::from_trace_heights::<TF, _>(&airs(heights.len()), heights).unwrap();
             let instance_data: Vec<usize> = (0..heights.len()).collect();
             let expected = order.to_proof_order(&instance_data);
             let mut data = instance_data;
@@ -472,7 +419,7 @@ mod tests {
         // The boundary n == 256 (= u8::MAX + 1) is the largest accepted count;
         // index construction must not wrap `256 as u8` to an empty range.
         let n = 256;
-        let order = TraceOrder::from_log_heights::<TF, TF, _>(&airs(n), vec![1; n]).unwrap();
+        let order = TraceOrder::from_log_heights::<TF, _>(&airs(n), vec![1; n]).unwrap();
         assert_eq!(order.instance_indices().len(), n);
         let mut seen = order.instance_indices().to_vec();
         seen.sort_unstable();

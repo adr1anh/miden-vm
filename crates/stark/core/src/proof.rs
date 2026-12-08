@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptError};
 use crate::{
     StarkConfig,
-    air::{BaseAir, LiftedAir, MultiAir},
+    air::{LiftedAir, MultiAir},
     domain::Coset,
     lmcs::Lmcs,
     order::TraceOrder,
@@ -242,7 +242,7 @@ where
 
         // Validate proof heights against host bounds, periodic lengths, and fixed preprocessing
         // heights before deriving the table-to-AIR mapping or parsing openings.
-        let trace_order = TraceOrder::from_log_heights::<L::F, EF, _>(
+        let trace_order = TraceOrder::from_log_heights::<L::F, _>(
             statement.airs(),
             data.log_trace_heights.clone(),
         )?;
@@ -254,7 +254,7 @@ where
             max_log_quotient_degree,
             max_lde_domain,
             ..
-        } = ExecutionPlan::new::<EF, _>(statement.airs(), &trace_order, log_blowup)?;
+        } = ExecutionPlan::new(statement.airs(), &trace_order, log_blowup)?;
         let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
         let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
 
@@ -279,8 +279,11 @@ where
         let main_commit = channel.receive_commitment()?.clone();
 
         // 2. Sample randomness for aux traces
-        let max_num_randomness =
-            proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+        let max_num_randomness = proof_ordered_airs
+            .iter()
+            .map(|air| air.spec().num_challenges)
+            .max()
+            .unwrap_or(0);
 
         let randomness: Vec<EF> = (0..max_num_randomness)
             .map(|_| channel.sample_algebra_element::<EF>())
@@ -293,7 +296,7 @@ where
         let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
             .iter()
             .map(|air| {
-                let count = air.num_aux_values();
+                let count = air.spec().num_exports;
                 (0..count)
                     .map(|_| channel.receive_algebra_element::<EF>())
                     .collect::<Result<Vec<_>, _>>()
@@ -319,13 +322,13 @@ where
         // depth for virtually lifted preprocessed traces.
         let main_widths: Vec<usize> = proof_ordered_airs
             .iter()
-            .map(|air| aligned_len(air.width(), alignment))
+            .map(|air| aligned_len(air.spec().main_width, alignment))
             .collect();
         let quotient_width = aligned_len(quotient_degree * EF::DIMENSION, alignment);
 
         let aux_widths: Vec<usize> = proof_ordered_airs
             .iter()
-            .map(|air| aligned_len(air.aux_width() * EF::DIMENSION, alignment))
+            .map(|air| aligned_len(air.spec().aux_width * EF::DIMENSION, alignment))
             .collect();
 
         let full_log_height = log_max_trace_height + log_blowup;
@@ -334,7 +337,10 @@ where
             let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
                 .iter()
                 .map(|&air_idx| {
-                    aligned_len(statement.airs()[air_idx as usize].preprocessed_width(), alignment)
+                    aligned_len(
+                        statement.airs()[air_idx as usize].spec().preprocessed_width(),
+                        alignment,
+                    )
                 })
                 .collect();
             let preprocessed_log_height = preprocessed_trace_to_air

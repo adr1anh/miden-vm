@@ -37,7 +37,7 @@ impl<EF: ExtensionField<Felt>> MainLookupBuilder for ProverLookupBuilder<'_, Fel
 }
 
 #[cfg(feature = "std")]
-impl MainLookupBuilder for lookup::NativeValidationBuilder<'_> {}
+impl MainLookupBuilder for lookup::ValidationBuilder<'_> {}
 
 impl<B: air::AssertionSink<F = Felt>> ChipletLookupBuilder
     for lookup::ConstraintLookupBuilder<'_, '_, B>
@@ -47,4 +47,4 @@ impl<B: air::AssertionSink<F = Felt>> ChipletLookupBuilder
 impl<EF: ExtensionField<Felt>> ChipletLookupBuilder for ProverLookupBuilder<'_, Felt, EF> {}
 
 #[cfg(feature = "std")]
-impl ChipletLookupBuilder for lookup::NativeValidationBuilder<'_> {}
+impl ChipletLookupBuilder for lookup::ValidationBuilder<'_> {}

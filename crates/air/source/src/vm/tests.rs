@@ -19,33 +19,25 @@ use super::{
 #[test]
 fn core_shape_and_degree_match_design() {
     let air = MidenAir::CORE;
-    let symbolic = ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air);
+    let symbolic = ConstraintDegrees::from_air::<Felt, _>(&air);
 
-    assert_eq!(air.width(), 48);
+    assert_eq!(air.spec().main_width, 48);
     assert_eq!(constraints::columns::NUM_DECODER_COLS, 23);
-    assert_eq!(LiftedAir::<Felt, QuadFelt>::aux_width(&air), 4);
+    assert_eq!(air.spec().aux_width, 4);
     assert_eq!(symbolic, ConstraintDegrees { base: 9, ext: 9 });
-    assert_eq!(
-        AirKernel::<Felt, QuadFelt>::constraint_degree(&air),
-        symbolic,
-        "Core's declared degree must match its handwritten constraints",
-    );
-    assert_eq!(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air), 3);
+    assert_eq!(miden_stark::log_quotient_degree::<Felt, _>(&air), 3);
 }
 
 #[test]
 fn and8_lookup_shape_and_degree_match_design() {
     let air = MidenAir::AND8_LOOKUP;
 
-    assert_eq!(air.width(), 7);
-    assert_eq!(air.preprocessed_width(), 5);
-    assert_eq!(LiftedAir::<Felt, QuadFelt>::aux_width(&air), 4);
+    assert_eq!(air.spec().main_width, 7);
+    assert_eq!(air.spec().preprocessed_width(), 5);
+    assert_eq!(air.spec().aux_width, 4);
     assert_eq!(constraints::lookup::and8_lookup_air::AND8_LOOKUP_COLUMN_SHAPE, [1, 2, 2, 2],);
-    assert_eq!(
-        AirKernel::<Felt, QuadFelt>::constraint_degree(&air),
-        ConstraintDegrees { base: 0, ext: 3 }
-    );
-    assert_eq!(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air), 1);
+    assert_eq!(air.constraint_degree(), ConstraintDegrees { base: 0, ext: 3 });
+    assert_eq!(miden_stark::log_quotient_degree::<Felt, _>(&air), 1);
 }
 
 #[test]

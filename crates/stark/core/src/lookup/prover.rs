@@ -569,7 +569,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        air::{Rows, WindowAccess},
+        air::Rows,
         lookup::{Deg, LookupAir, LookupFrame, accumulate_slow, message::LookupMessage},
     };
 
@@ -770,8 +770,8 @@ mod tests {
         }
 
         fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
-            let row_tag = frame.main.current_slice()[0];
-            let active = frame.main.current_slice()[1];
+            let row_tag = frame.main.current[0];
+            let active = frame.main.current[1];
             builder.next_column(
                 |col| {
                     col.group(
@@ -817,7 +817,7 @@ mod tests {
             builder: &mut ProverLookupBuilder<'a, Felt, QuadFelt>,
         ) {
             let main = frame.main;
-            let value = main.current_slice()[0] + main.next_slice()[0].double() + frame.periodic[0];
+            let value = main.current[0] + main.next[0].double() + frame.periodic[0];
             builder.next_column(
                 |col| {
                     col.group(

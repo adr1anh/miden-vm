@@ -3,10 +3,9 @@
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame, eval_lookup_builder},
+    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame},
 };
 
-use super::{MidenAir, MidenAirBuilder};
 use crate::vm::{
     constraints::{self, and8_lookup},
     logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
@@ -49,10 +48,6 @@ impl And8LookupAir {
             .into());
         }
         Ok(EF::ZERO)
-    }
-
-    pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        eval_lookup_builder(builder, &MidenAir::And8Lookup);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

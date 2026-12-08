@@ -22,7 +22,7 @@
 //!
 //! All trace heights must satisfy the protocol's shape checks. An AIR's main trace must also match
 //! the fixed native height of its preprocessed trace, when present, as declared by
-//! [`LiftedAir::log_preprocessed_height`].
+//! [`crate::air::PreprocessedSpec::log_height`].
 //!
 //! Applications that additionally require a specific trace size must check
 //! [`StarkProofData::log_trace_heights`] against that requirement alongside successful
@@ -57,7 +57,7 @@ use thiserror::Error;
 
 use crate::{
     StarkConfig,
-    air::{AirFrame, BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, Rows, Statement},
+    air::{AirFrame, InstanceError, LiftedAir, MultiAir, ReductionError, Rows, Statement},
     domain::{Coset, DomainError},
     lmcs::Lmcs,
     order::{ShapeError, TraceOrder},
@@ -110,7 +110,7 @@ where
         statement: &'a Statement<F, EF, MA>,
         preprocessed_identity: Option<SetupIdentity<<SC::Lmcs as Lmcs>::Commitment>>,
     ) -> Result<Self, PreprocessedValidationError> {
-        let expected = statement.airs().iter().any(|a| a.preprocessed_width() > 0);
+        let expected = statement.airs().iter().any(|a| a.spec().preprocessed_width() > 0);
         let actual = preprocessed_identity.is_some();
         if expected != actual {
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
@@ -246,10 +246,8 @@ where
     // (later code dereferences `1usize << log_h` and would otherwise overflow on
     // a malicious proof) and checks per-AIR periodic lengths and fixed preprocessing heights.
     // Statement::new already enforced the input-side contracts before construction.
-    let trace_order = TraceOrder::from_log_heights::<F, EF, _>(
-        statement.airs(),
-        proof.log_trace_heights.clone(),
-    )?;
+    let trace_order =
+        TraceOrder::from_log_heights::<F, _>(statement.airs(), proof.log_trace_heights.clone())?;
 
     let log_blowup = config.pcs().log_blowup();
     let log_max_trace_height = trace_order.max_log_height();
@@ -260,7 +258,7 @@ where
         max_lde_domain,
         domains: instance_domains,
         ..
-    } = ExecutionPlan::new::<EF, _>(statement.airs(), &trace_order, log_blowup)?;
+    } = ExecutionPlan::new(statement.airs(), &trace_order, log_blowup)?;
     let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
     let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
     let air_inputs = statement.air_inputs();
@@ -289,8 +287,11 @@ where
     let main_commit = channel.receive_commitment()?.clone();
 
     // 2. Sample randomness for aux traces
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = proof_ordered_airs
+        .iter()
+        .map(|air| air.spec().num_challenges)
+        .max()
+        .unwrap_or(0);
 
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
@@ -304,7 +305,7 @@ where
     let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
         .iter()
         .map(|air| {
-            let count = air.num_aux_values();
+            let count = air.spec().num_exports;
             (0..count)
                 .map(|_| channel.receive_algebra_element::<EF>())
                 .collect::<Result<Vec<_>, _>>()
@@ -324,9 +325,12 @@ where
     let z_next = z * h;
 
     // 7. Widths per commitment group (unpadded data widths).
-    let main_widths: Vec<usize> = proof_ordered_airs.iter().map(|air| air.width()).collect();
-    let aux_widths: Vec<usize> =
-        proof_ordered_airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect();
+    let main_widths: Vec<usize> =
+        proof_ordered_airs.iter().map(|air| air.spec().main_width).collect();
+    let aux_widths: Vec<usize> = proof_ordered_airs
+        .iter()
+        .map(|air| air.spec().aux_width * EF::DIMENSION)
+        .collect();
     let quotient_widths: Vec<usize> = vec![quotient_degree * EF::DIMENSION];
 
     // Build commitments with original (unpadded) widths.
@@ -345,7 +349,7 @@ where
     if let Some(commitment) = preprocessed_commitment {
         let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
             .iter()
-            .map(|&air_idx| statement.airs()[air_idx as usize].preprocessed_width())
+            .map(|&air_idx| statement.airs()[air_idx as usize].spec().preprocessed_width())
             .collect();
         // The preprocessed tree is committed at its own setup-fixed depth, determined by the
         // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
@@ -405,7 +409,7 @@ where
         let main_window = Rows::from_view(&opened[main_g][j].as_view());
 
         // Extract aux trace opened values (reconstitute EF from base field components).
-        // Row widths were validated against `air.aux_width() * EF::DIMENSION`
+        // Row widths were validated against `air.spec().aux_width * EF::DIMENSION`
         // by `verify_aligned` upstream; reaching here with a mismatch would
         // indicate a framework bug.
         let aux_mat = &opened[aux_g][j];
@@ -422,11 +426,12 @@ where
         // Using (max_trace_height, z) gives z^{max_n / p}, which equals
         // y_j^{n_j / p} = (z^{max_n/n_j})^{n_j/p} = z^{max_n/p}. This avoids
         // computing y_j = z^{r_j} explicitly.
-        let periodic_polys = PeriodicPolys::new(&air.periodic_columns());
+        let spec = air.spec();
+        let periodic_polys = PeriodicPolys::new(&spec.periodic_columns);
         let periodic_values = periodic_polys.eval_at::<EF>(max_trace_height, z);
 
         let aux_values_j = &all_aux_values[j];
-        let num_rand = air.num_randomness();
+        let num_rand = spec.num_challenges;
 
         // Extract the opened preprocessed window when this AIR declares
         // preprocessed columns. The preprocessed trace index comes from the inverse

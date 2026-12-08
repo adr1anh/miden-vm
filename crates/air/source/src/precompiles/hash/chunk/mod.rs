@@ -11,6 +11,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::{chiplet_spec, impl_chiplet_kernel};
 pub mod message;
 
 use core::array;
@@ -21,17 +23,13 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{
-        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        eval_lookup_builder,
-    },
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
+    lookup::{Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
-use p3_field::Algebra;
 
 use crate::precompiles::{
     hash::memory64::{CHUNK_ADDR_BASE, Memory64Msg},
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     transcript::eidos::EidosBlockMsg,
 };
@@ -102,9 +100,9 @@ pub(crate) const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [1, 2, 2, 1];
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChunkAir;
 
-impl BaseAir<Felt> for ChunkAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl LiftedAir<Felt> for ChunkAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
     }
 }
 
@@ -168,30 +166,7 @@ impl crate::equations::Equations for ChunkAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for ChunkAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for ChunkAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(ChunkAir);
 
 impl ProverAir<Felt, QuadFelt> for ChunkAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

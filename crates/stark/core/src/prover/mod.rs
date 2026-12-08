@@ -88,8 +88,8 @@ use tracing::{instrument, trace_span};
 use crate::{
     StarkConfig,
     air::{
-        AirKernel, AuxTrace, AuxTraceInputs, BaseAir, InstanceError, LiftedAir, MultiAir,
-        ProverAir, ProverStatement, ReductionError, Statement,
+        AirKernel, AuxTrace, AuxTraceInputs, InstanceError, LiftedAir, MultiAir, ProverAir,
+        ProverStatement, ReductionError, Statement,
     },
     domain::{Coset, DomainError},
     lmcs::Lmcs,
@@ -144,8 +144,11 @@ where
         prover_statement: ProverStatement<F, EF, MA>,
         preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
     ) -> Result<Self, PreprocessedValidationError> {
-        let expected =
-            prover_statement.statement().airs().iter().any(|a| a.preprocessed_width() > 0);
+        let expected = prover_statement
+            .statement()
+            .airs()
+            .iter()
+            .any(|a| a.spec().preprocessed_width() > 0);
         let actual = preprocessed.is_some();
         if expected != actual {
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
@@ -164,7 +167,7 @@ where
     ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
     where
         MA::Air: ProverAir<F, EF>,
-        <MA::Air as AirKernel<F, EF>>::Prepared<F::Packing, EF::ExtensionPacking>: Sync,
+        <MA::Air as AirKernel<F>>::Prepared<F::Packing, EF::ExtensionPacking>: Sync,
     {
         prove(self, challenger)
     }
@@ -206,10 +209,10 @@ where
 /// from your test harness to enforce it in debug builds.
 ///
 /// ## Validated
-/// - per AIR: `air.num_public_values() == statement.air_inputs()[i].len()`
+/// - per AIR: `air.spec().num_public_values == statement.air_inputs()[i].len()`
 /// - `statement.aux_inputs().len() <= multi_air.max_aux_inputs()`
 /// - `prover_statement.traces().len() == statement.airs().len()` and `<= u8::MAX + 1`
-/// - per AIR: `trace.width() == air.width()`
+/// - per AIR: `trace.width() == air.spec().main_width`
 /// - per AIR: `trace.height().is_power_of_two()`
 /// - per AIR: `trace.height() >= max periodic column length`
 /// - Each quotient allocation covers the actual-height degree and fits the PCS blowup.
@@ -240,13 +243,13 @@ where
     SC: StarkConfig<F, EF>,
     MA: MultiAir<F, EF>,
     MA::Air: ProverAir<F, EF>,
-    <MA::Air as AirKernel<F, EF>>::Prepared<F::Packing, EF::ExtensionPacking>: Sync,
+    <MA::Air as AirKernel<F>>::Prepared<F::Packing, EF::ExtensionPacking>: Sync,
 {
     let ProverInstance { config, statement, traces, preprocessed } = instance;
     let airs = statement.airs();
     let air_inputs = statement.air_inputs();
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
+    let trace_order = TraceOrder::from_trace_heights::<F, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
 
     let log_blowup = config.pcs().log_blowup();
@@ -258,7 +261,7 @@ where
         max_lde_domain,
         domains: instance_domains,
         ..
-    } = ExecutionPlan::new_with_layouts::<EF, _>(airs, &trace_order, log_blowup, |layout| {
+    } = ExecutionPlan::new_with_layouts(airs, &trace_order, log_blowup, |layout| {
         layouts.push(layout);
     })?;
     let air_refs: Vec<&MA::Air> = airs.iter().collect();
@@ -319,8 +322,11 @@ where
     channel.send_commitment(main_committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = proof_ordered_airs
+        .iter()
+        .map(|air| air.spec().num_challenges)
+        .max()
+        .unwrap_or(0);
 
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
@@ -337,7 +343,8 @@ where
                 .zip(traces.par_iter())
                 .enumerate()
                 .map(|(air_index, (air, main))| {
-                    let num_randomness = air.num_randomness();
+                    let spec = air.spec();
+                    let num_randomness = spec.num_challenges;
                     debug_assert!(
                         randomness.len() >= num_randomness,
                         "AIR requested more aux randomness than the shared challenge pool contains",
@@ -353,12 +360,8 @@ where
                             challenges: &randomness[..num_randomness],
                         });
                     debug_assert_eq!(trace.height(), main.height(), "aux trace height mismatch");
-                    debug_assert_eq!(trace.width(), air.aux_width(), "aux trace width mismatch");
-                    debug_assert_eq!(
-                        values.len(),
-                        air.num_aux_values(),
-                        "aux values length mismatch"
-                    );
+                    debug_assert_eq!(trace.width(), spec.aux_width, "aux trace width mismatch");
+                    debug_assert_eq!(values.len(), spec.num_exports, "aux values length mismatch");
                     (trace, values)
                 })
                 .unzip()
@@ -458,8 +461,9 @@ where
                 })
             });
 
+            let spec = air.spec();
             let periodic_lde =
-                PeriodicLde::build(&this_quotient_eval_domain, air.periodic_columns_matrix());
+                PeriodicLde::build(&this_quotient_eval_domain, spec.periodic_columns_matrix());
 
             let mut quotient_evals = EF::zero_vec(this_quotient_eval_domain.size());
             let aux_values_i = &all_aux_values[i];
@@ -482,7 +486,7 @@ where
                     &aux_on_gj,
                     &this_quotient_eval_domain,
                     alpha,
-                    &randomness[..air.num_randomness()],
+                    &randomness[..spec.num_challenges],
                     &air_inputs[trace_order.instance_indices()[i] as usize],
                     &periodic_lde,
                     &layouts[i],

@@ -10,25 +10,26 @@ use miden_ace::RecursiveAceCircuit;
 use miden_air_definitions::{precompiles, vm};
 use miden_constraint_compiler::testing::constraint_degrees;
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::air::{AirKernel, BaseAir, LiftedAir, MultiAir, Statement};
+use miden_stark::air::{AirKernel, LiftedAir, MultiAir, Statement};
 
 type Record = Vec<(&'static str, String)>;
 
-fn metadata<A: AirKernel<Felt, QuadFelt>>(air: &A) -> Record {
-    let periods: Vec<_> = air.periodic_columns().iter().map(Vec::len).collect();
+fn metadata<A: AirKernel<Felt>>(air: &A) -> Record {
+    let spec = air.spec();
+    let periods: Vec<_> = spec.periodic_columns.iter().map(Vec::len).collect();
     let [base, ext] = constraint_degrees(air);
     vec![
         (
             "shape",
             format!(
                 "main:{} preprocessed:{} aux:{} public:{} challenges:{} exports:{} preprocessed-log-height:{:?}",
-                air.width(),
-                air.preprocessed_width(),
-                air.aux_width(),
-                air.num_public_values(),
-                air.num_randomness(),
-                air.num_aux_values(),
-                air.log_preprocessed_height(),
+                spec.main_width,
+                spec.preprocessed_width(),
+                spec.aux_width,
+                spec.num_public_values,
+                spec.num_challenges,
+                spec.num_exports,
+                spec.preprocessed.map(|shape| shape.log_height),
             ),
         ),
         ("periods", format!("{periods:?}")),
@@ -38,7 +39,7 @@ fn metadata<A: AirKernel<Felt, QuadFelt>>(air: &A) -> Record {
 
 struct AuthoredAirs<A>(Vec<A>);
 
-impl<A: AirKernel<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for AuthoredAirs<A> {
+impl<A: AirKernel<Felt>> MultiAir<Felt, QuadFelt> for AuthoredAirs<A> {
     type Air = A;
 
     fn airs(&self) -> &[A] {
@@ -47,7 +48,7 @@ impl<A: AirKernel<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for AuthoredAirs<A> 
 }
 
 /// Rebuild setup through source factories, using the existing canonical PCS presets.
-fn setup_record<A: AirKernel<Felt, QuadFelt>>(
+fn setup_record<A: AirKernel<Felt>>(
     airs: Vec<A>,
     params: miden_stark::pcs::PcsParams,
     relation: [Felt; 4],
@@ -55,8 +56,10 @@ fn setup_record<A: AirKernel<Felt, QuadFelt>>(
     let public = airs
         .iter()
         .enumerate()
-        .filter(|(_, air)| air.num_public_values() != 0)
-        .map(|(index, air)| (index, vec![Felt::ZERO; air.num_public_values()]))
+        .filter_map(|(index, air)| {
+            let count = air.spec().num_public_values;
+            (count > 0).then(|| (index, vec![Felt::ZERO; count]))
+        })
         .collect();
     let statement = Statement::new(AuthoredAirs(airs), public, vec![]).unwrap();
     let blake = miden_stark::config::blake3_256_config(params, relation);
@@ -126,11 +129,18 @@ fn protocols() -> [(&'static str, Record); 2] {
     ));
     let raw_widths: Vec<_> = precompiles::ChipletAir::all()
         .iter()
-        .map(|air| (air.preprocessed_width(), air.width(), air.aux_width() * miden_ace::EXT_DEGREE))
+        .map(|air| {
+            let spec = air.spec();
+            (
+                spec.preprocessed_width(),
+                spec.main_width,
+                spec.aux_width * miden_ace::EXT_DEGREE,
+            )
+        })
         .collect();
     let max_log_quotient = precompiles::ChipletAir::all()
         .iter()
-        .map(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>)
+        .map(miden_stark::log_quotient_degree::<Felt, _>)
         .max()
         .unwrap();
     pvm_record.push(("raw-widths", format!("{raw_widths:?}")));
@@ -168,7 +178,7 @@ fn rebuilt_protocols_match_frozen_identities() {
 
 #[test]
 fn generated_descriptors_match_the_authored_relations() {
-    fn check<A: AirKernel<Felt, QuadFelt>, K: AirKernel<Felt, QuadFelt>>(source: A, kernel: K) {
+    fn check<A: AirKernel<Felt>, K: AirKernel<Felt>>(source: A, kernel: K) {
         let expected = source.capture::<QuadFelt>().unwrap().descriptor;
         let actual = kernel.descriptor();
         assert!(matches!(actual, std::borrow::Cow::Borrowed(_)));

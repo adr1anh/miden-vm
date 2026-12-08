@@ -44,7 +44,7 @@ use miden_core::{
 };
 use miden_stark::{
     StarkConfig,
-    air::{BaseAir, ProverStatement, Statement},
+    air::{LiftedAir, ProverStatement, Statement},
     debug,
     lookup::{Challenges, LookupFractions, LookupMessage, accumulate, build_lookup_fractions},
 };
@@ -289,14 +289,14 @@ fn deduplicated_compress_keeps_unit_controller_multiplicity() {
         &MidenAir::CHIPLETS,
         &chip_matrix,
         None,
-        &BaseAir::<Felt>::periodic_columns(&MidenAir::CHIPLETS),
+        &MidenAir::CHIPLETS.spec().periodic_columns,
         &log.challenges,
     );
     let eidos_compression_fractions = build_lookup_fractions(
         &MidenAir::EIDOS_COMPRESSION,
         &eidos_compression_matrix,
         None,
-        &BaseAir::<Felt>::periodic_columns(&MidenAir::EIDOS_COMPRESSION),
+        &MidenAir::EIDOS_COMPRESSION.spec().periodic_columns,
         &log.challenges,
     );
     let matching_multiplicities = |fractions: &LookupFractions<Felt, QuadFelt>| {
@@ -359,8 +359,7 @@ fn eidos_compression_lookup_row_shape_matches_expected_interactions() {
     let beta = QuadFelt::new([raw[2], raw[3]]);
     let challenges =
         Challenges::<QuadFelt>::new(alpha, beta, MIDEN_MAX_MESSAGE_WIDTH, BusId::COUNT);
-    let eidos_compression_periodic =
-        BaseAir::<Felt>::periodic_columns(&MidenAir::EIDOS_COMPRESSION);
+    let eidos_compression_periodic = MidenAir::EIDOS_COMPRESSION.spec().periodic_columns;
     let eidos_compression_fractions = build_lookup_fractions(
         &MidenAir::EIDOS_COMPRESSION,
         &eidos_compression_matrix,
@@ -493,8 +492,7 @@ fn eidos_compression_lookup_ledger_fits_narrow_slot_cap() {
     let beta = QuadFelt::new([raw[2], raw[3]]);
     let challenges =
         Challenges::<QuadFelt>::new(alpha, beta, MIDEN_MAX_MESSAGE_WIDTH, BusId::COUNT);
-    let eidos_compression_periodic =
-        BaseAir::<Felt>::periodic_columns(&MidenAir::EIDOS_COMPRESSION);
+    let eidos_compression_periodic = MidenAir::EIDOS_COMPRESSION.spec().periodic_columns;
     let eidos_compression_fractions = build_lookup_fractions(
         &MidenAir::EIDOS_COMPRESSION,
         &eidos_compression_matrix,
@@ -778,9 +776,8 @@ fn lookup_multiplicities(
     and8_matrix: &RowMajorMatrix<Felt>,
     challenges: &Challenges<QuadFelt>,
 ) -> HashMap<QuadFelt, Felt> {
-    let chip_periodic = BaseAir::<Felt>::periodic_columns(&MidenAir::CHIPLETS);
-    let eidos_compression_periodic =
-        BaseAir::<Felt>::periodic_columns(&MidenAir::EIDOS_COMPRESSION);
+    let chip_periodic = MidenAir::CHIPLETS.spec().periodic_columns;
+    let eidos_compression_periodic = MidenAir::EIDOS_COMPRESSION.spec().periodic_columns;
     let and8_preprocessed = MidenAir::AND8_LOOKUP
         .preprocessed_trace()
         .expect("And8 lookup AIR declares a preprocessed table");
@@ -993,9 +990,8 @@ fn assert_lookup_fractions_run(label: &str, trace: &VmTrace) {
     let (core_matrix, chip_matrix, eidos_compression_matrix, and8_matrix) =
         trace.main_trace().clone().into_air_matrices();
     // Core has no periodic columns.
-    let chip_periodic = BaseAir::<Felt>::periodic_columns(&MidenAir::CHIPLETS);
-    let eidos_compression_periodic =
-        BaseAir::<Felt>::periodic_columns(&MidenAir::EIDOS_COMPRESSION);
+    let chip_periodic = MidenAir::CHIPLETS.spec().periodic_columns;
+    let eidos_compression_periodic = MidenAir::EIDOS_COMPRESSION.spec().periodic_columns;
     let and8_preprocessed = MidenAir::AND8_LOOKUP
         .preprocessed_trace()
         .expect("byte-pair lookup AIR declares a preprocessed table");

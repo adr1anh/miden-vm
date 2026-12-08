@@ -1,6 +1,6 @@
-//! Constraint compiler for Plonky3-based Miden AIRs.
+//! Constraint compiler for Miden AIRs.
 //!
-//! Hand-written constraint definitions — plain Rust `eval` implementations, the
+//! Hand-written constraint definitions — plain Rust `eval_row` implementations, the
 //! auditable source of truth — are captured symbolically into a hash-consed,
 //! class-aware IR ([`ir::Graph`]). Analyses and code-generation backends consume
 //! that graph. A backend with target-specific machinery lives with its target

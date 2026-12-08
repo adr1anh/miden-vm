@@ -537,7 +537,6 @@ mod tests {
                     Assertion::Extension(SymbolicExpressionExt::input(AuxInput::Challenge(0))),
                     Assertion::Base(expression),
                 ],
-                labels: vec![None; 3],
             };
             let analysis = analyze(&capture).unwrap();
             assert_eq!(analysis.counts(), ConstraintCounts { base: 2, ext: 1 });
@@ -569,7 +568,6 @@ mod tests {
                 Assertion::Base(x.dup() * transition.square().square() * transition),
                 Assertion::Base(x.square()),
             ],
-            labels: vec![None; 2],
         };
         let analysis = analyze(&capture).unwrap();
         assert_eq!(analysis.quotient_degree_bound(1), Some(4));
@@ -592,7 +590,6 @@ mod tests {
                     ..spec()
                 },
                 assertions: vec![Assertion::Base(x * transition * periodic)],
-                labels: vec![None],
             };
             let analysis = analyze(&capture).unwrap();
             assert_eq!(analysis.quotient_degree_bound(3), Some(degree));
@@ -608,7 +605,6 @@ mod tests {
         let capture: RawCapture<F> = RawCapture {
             spec: spec(),
             assertions: vec![Assertion::Base(SymbolicExpression::ZERO)],
-            labels: vec![None],
         };
         let analysis = analyze(&capture).unwrap();
         assert_eq!(analysis.quotient_degree_bound(2), Some(0));
@@ -630,7 +626,6 @@ mod tests {
                 ..spec()
             },
             assertions: vec![],
-            labels: vec![],
         };
         let analysis = analyze(&capture).unwrap();
         assert_eq!(analysis.quotient_degree_bounds().len(), F::TWO_ADICITY + 1);
@@ -660,7 +655,6 @@ mod tests {
                 ..spec()
             },
             assertions: vec![Assertion::Base(x)],
-            labels: vec![None],
         };
         let analysis = analyze(&capture).unwrap();
         // The numerator bound is 2^63 at height 2, and 3 * 2^63 at height 4.
@@ -712,7 +706,6 @@ mod tests {
             let capture: RawCapture<F> = RawCapture {
                 spec: spec(),
                 assertions: vec![assertion],
-                labels: vec![None],
             };
             assert_eq!(
                 analyze(&capture),

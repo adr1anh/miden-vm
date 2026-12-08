@@ -45,17 +45,14 @@ pub enum SpecError {
 }
 
 impl<F: Field> AirSpec<'_, F> {
-    /// Project the declaration onto the recording builder's input layout.
-    pub fn layout(&self) -> super::symbolic::AirLayout {
-        super::symbolic::AirLayout {
-            preprocessed_width: self.preprocessed_width(),
-            main_width: self.main_width,
-            num_public_values: self.num_public_values,
-            permutation_width: self.aux_width,
-            num_permutation_challenges: self.num_challenges,
-            num_permutation_values: self.num_exports,
-            num_periodic_columns: self.periodic_columns.len(),
-        }
+    /// Repeat each periodic column to the longest period, in row-major order.
+    pub(crate) fn periodic_columns_matrix(&self) -> Option<p3_matrix::dense::RowMajorMatrix<F>> {
+        let cols = &self.periodic_columns;
+        let height = cols.iter().map(Vec::len).max()?;
+        let values = (0..height)
+            .flat_map(|row| cols.iter().map(move |col| col[row % col.len()]))
+            .collect();
+        Some(p3_matrix::dense::RowMajorMatrix::new(values, cols.len()))
     }
 
     /// Borrow this configuration, including periodic definitions, without cloning their data.

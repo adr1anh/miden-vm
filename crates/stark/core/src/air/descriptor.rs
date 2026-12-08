@@ -103,19 +103,6 @@ pub struct Capture<F: Field, EF: ExtensionField<F> = F> {
 /// prove these properties. Both supported production Felt and retained Goldilocks implementations
 /// encode eight canonical little-endian bytes. Field implementations and evaluator code are
 /// trusted. Capture uses the base field’s two-adicity to enumerate the supported trace heights.
-pub fn capture_recording<F: TwoAdicField, EF: ExtensionField<F>>(
-    spec: AirSpec<'_, F>,
-    builder: &super::symbolic::SymbolicAirBuilder<F, EF>,
-) -> Result<Capture<F, EF>, DescriptorError> {
-    finish_capture(super::recording::import(spec, builder))
-}
-
-/// Capture a selected authored relation over a checked input specification.
-///
-/// This shares the ordinary source capture's allocation, ordering and analysis. A lookup-only
-/// callback describes a subset for compiler/security inspection; it is not the complete source
-/// relation. Kernel callbacks are comparison subjects and must never become artifact oracles.
-/// The field encoding contract documented on [`capture_recording()`] also applies here.
 pub fn capture_from_spec<F, EF>(
     spec: AirSpec<'_, F>,
     eval: impl FnOnce(
@@ -131,16 +118,16 @@ where
     finish_capture(capture_raw_from_spec(spec, eval)?)
 }
 
-fn finish_capture<F: TwoAdicField, EF: ExtensionField<F>>(
+pub(super) fn finish_capture<F: TwoAdicField, EF: ExtensionField<F>>(
     raw: RawCapture<F, EF>,
 ) -> Result<Capture<F, EF>, DescriptorError> {
     let (analysis, fingerprint) = analyze_with_identity(&raw)?;
-    let labels = raw.labels.iter().any(Option::is_some).then_some(raw.labels);
+
     let descriptor = AirDescriptor::from_trusted_parts(DescriptorParts {
         spec: raw.spec,
         analysis,
         fingerprint,
-        labels,
+        labels: None,
     })?;
     Ok(Capture { descriptor, assertions: raw.assertions })
 }
@@ -171,7 +158,6 @@ mod tests {
                 periodic_columns: Cow::Owned(vec![vec![Felt::ZERO, Felt::ONE]]),
             },
             assertions: vec![Assertion::Base(expression)],
-            labels: vec![None],
         }
     }
 
@@ -192,9 +178,8 @@ mod tests {
     #[test]
     fn identity_and_safe_degree_ignore_sharing_labels_and_cached_degrees() {
         let first = finish_capture(raw(square(2, true))).unwrap().descriptor;
-        let mut changed = raw(square(usize::MAX, false));
-        changed.labels[0] = Some("different diagnostic".into());
-        let second = finish_capture(changed).unwrap().descriptor;
+        let mut second = finish_capture(raw(square(usize::MAX, false))).unwrap().descriptor;
+        second.labels = Some(vec![Some("different diagnostic".into())]);
         assert_eq!(first.fingerprint(), second.fingerprint());
         assert_eq!(
             first.analysis.quotient_degree_bounds(),
@@ -232,10 +217,8 @@ mod tests {
 
         let mut first = raw(input(RowOffset::Current));
         first.assertions.push(Assertion::Base(SymbolicExpression::ZERO));
-        first.labels.push(None);
         let mut second = raw(SymbolicExpression::ZERO);
         second.assertions.push(Assertion::Base(input(RowOffset::Current)));
-        second.labels.push(None);
         assert_ne!(
             finish_capture(first).unwrap().descriptor.fingerprint(),
             finish_capture(second).unwrap().descriptor.fingerprint()
@@ -263,7 +246,6 @@ mod tests {
             finish_capture(raw(SymbolicExpression::Leaf(BaseLeaf::Constant(Felt::ZERO)))).unwrap();
         let mut repeated = raw(SymbolicExpression::ZERO);
         repeated.assertions.push(Assertion::Base(SymbolicExpression::ZERO));
-        repeated.labels.push(None);
         let repeated = finish_capture(repeated).unwrap();
         assert_ne!(one.descriptor.fingerprint(), repeated.descriptor.fingerprint());
         assert_eq!(repeated.descriptor.analysis.counts().base, 2);

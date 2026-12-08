@@ -19,8 +19,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirFrame, AirKernel, AssertionSink, AuxTraceInputs, BaseAir, LiftedAir, MultiAir,
-        ProverAir, ProverStatement, Rows, Selectors, debug::assert_multi_air_valid,
+        AirFrame, AirKernel, AssertionSink, AuxTraceInputs, LiftedAir, MultiAir, ProverAir,
+        ProverStatement, Rows, Selectors, debug::assert_multi_air_valid,
     },
     order::TraceOrder,
 };
@@ -95,20 +95,21 @@ pub fn check_constraints<F, EF, MA, Ch>(
     // Seed deterministic debug challenges from statement/height observations only.
     // Do not observe setup/trace commitments or replay the prover transcript here.
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
+    let trace_order = TraceOrder::from_trace_heights::<F, _>(airs, &trace_heights)
         .expect("trace heights must satisfy the AIR contracts");
     statement.observe(&mut challenger, trace_order.log_heights());
     trace_order.observe_shape::<F, _>(&mut challenger);
-    let max_num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
+    let max_num_randomness = airs.iter().map(|air| air.spec().num_challenges).max().unwrap_or(0);
     let challenges: Vec<EF> = (0..max_num_randomness)
         .map(|_| EF::from_basis_coefficients_fn(|_| challenger.sample()))
         .collect();
 
     let mut aux_traces = Vec::with_capacity(airs.len());
     let mut aux_values_per_air = Vec::with_capacity(airs.len());
-    let preprocessed: Vec<_> = airs.iter().map(BaseAir::preprocessed_trace).collect();
+    let preprocessed: Vec<_> = airs.iter().map(LiftedAir::preprocessed_trace).collect();
     for (i, (air, main)) in airs.iter().zip(traces.iter()).enumerate() {
-        let num_randomness = air.num_randomness();
+        let spec = air.spec();
+        let num_randomness = spec.num_challenges;
         // Auxiliary builders may assume selectors are boolean. Check base-field constraints
         // first so malformed witnesses fail an AIR constraint before reaching those assumptions.
         check_single_trace(
@@ -116,7 +117,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
             main,
             preprocessed[i].as_ref(),
             None,
-            &vec![EF::ZERO; air.num_aux_values()],
+            &vec![EF::ZERO; spec.num_exports],
             &air_inputs[i],
             &challenges,
             i,
@@ -188,7 +189,7 @@ fn check_single_trace<F, EF, A>(
 ) where
     F: Field,
     EF: ExtensionField<F>,
-    A: AirKernel<F, EF>,
+    A: AirKernel<F>,
 {
     let height = main.height();
 
@@ -202,9 +203,10 @@ fn check_single_trace<F, EF, A>(
         );
     }
 
-    let periodic_matrix = air.periodic_columns_matrix();
-    let dummy_aux_row = vec![EF::ZERO; air.aux_width()];
-    let challenges = &challenges[..air.num_randomness()];
+    let spec = air.spec();
+    let periodic_matrix = spec.periodic_columns_matrix();
+    let dummy_aux_row = vec![EF::ZERO; spec.aux_width];
+    let challenges = &challenges[..spec.num_challenges];
     let session = crate::air::EvaluationSession::bind(
         air,
         crate::air::UniformInputs {

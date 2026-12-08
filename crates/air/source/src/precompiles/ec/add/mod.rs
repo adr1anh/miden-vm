@@ -101,18 +101,19 @@ use miden_core::{
 };
 use miden_stark::{
     air,
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, eval_lookup_builder,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
 use p3_field::Dup;
 
 use crate::precompiles::{
+    air::{chiplet_spec, impl_chiplet_kernel},
     ec::{EcGroupMsg, EcPointMsg},
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{add::UintAddMsg, mul::UintMulMsg},
@@ -279,13 +280,12 @@ static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC]> = LazyLock::new(|| 
     })
 });
 
-impl BaseAir<Felt> for EcGroupAddAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+impl LiftedAir<Felt> for EcGroupAddAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
+        }
     }
 }
 
@@ -393,34 +393,7 @@ impl crate::equations::Equations for EcGroupAddAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for EcGroupAddAir {
-    fn max_periodic_length(&self) -> usize {
-        PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EcGroupAddAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(EcGroupAddAir);
 
 impl ProverAir<Felt, QuadFelt> for EcGroupAddAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

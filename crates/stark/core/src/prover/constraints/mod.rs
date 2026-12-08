@@ -95,7 +95,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     F: TwoAdicField,
     EF: ExtensionField<F>,
     PackedExt<F, EF>: Algebra<EF> + Algebra<PackedVal<F>> + BasedVectorSpace<PackedVal<F>>,
-    A: AirKernel<F, EF>,
+    A: AirKernel<F>,
     A::Prepared<PackedVal<F>, PackedExt<F, EF>>: Sync,
 {
     type P<F> = PackedVal<F>;
@@ -125,7 +125,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     }
 
     // ─── Decompose alpha powers by constraint layout ───
-    let aux_ef_width = air.aux_width();
+    let aux_ef_width = air.spec().aux_width;
     let constraint_count = layout.total_constraints();
     let base_count = layout.base_indices().len();
     let ext_count = layout.ext_indices().len();

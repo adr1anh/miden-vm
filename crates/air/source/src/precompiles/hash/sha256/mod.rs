@@ -12,16 +12,13 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{
-        Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupMessage,
-        eval_lookup_builder,
-    },
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
+    lookup::{Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupMessage},
 };
 use miden_utils_sync::LazyLock;
 
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
+    air::{chiplet_spec, impl_chiplet_kernel},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -87,13 +84,12 @@ static PERIODIC_COLUMNS: LazyLock<Vec<Vec<Felt>>> = LazyLock::new(|| {
     columns
 });
 
-impl BaseAir<Felt> for Sha256Air {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+impl LiftedAir<Felt> for Sha256Air {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 }
 
@@ -127,36 +123,7 @@ impl crate::equations::Equations for Sha256Air {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for Sha256Air {
-    fn max_periodic_length(&self) -> usize {
-        <compression::Sha256CompressionAir as LiftedAir<Felt, QuadFelt>>::max_periodic_length(
-            &compression::Sha256CompressionAir,
-        )
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for Sha256Air {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(Sha256Air);
 
 impl ProverAir<Felt, QuadFelt> for Sha256Air {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
@@ -230,31 +197,19 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha256Air {
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use miden_core::{Felt, field::QuadFelt};
+    use miden_core::Felt;
     use miden_stark::{
         air::{ConstraintDegrees, LiftedAir},
-        lookup::{
-            LookupAir,
-            debug::{ValidateLayout, ValidateLookupAir, ValidationBuilder},
-        },
+        lookup::{LookupAir, ValidationBuilder, validate_lookup},
     };
 
     fn validate_degrees<A>(air: A)
     where
-        A: LiftedAir<Felt, QuadFelt>,
+        A: LiftedAir<Felt>,
         for<'r> A: LookupAir<ValidationBuilder<'r>>,
     {
-        let layout = air.air_layout();
-        air.validate(ValidateLayout {
-            trace_width: layout.main_width,
-            preprocessed_width: layout.preprocessed_width,
-            num_public_values: layout.num_public_values,
-            num_periodic_columns: layout.num_periodic_columns,
-            permutation_width: layout.permutation_width,
-            num_permutation_challenges: layout.num_permutation_challenges,
-            num_permutation_values: layout.num_permutation_values,
-        })
-        .expect("SHA-256 lookup degree annotations must match their symbolic expressions");
+        validate_lookup(&air, &air.spec())
+            .expect("SHA-256 lookup degree annotations must match their symbolic expressions");
     }
 
     #[test]
@@ -277,12 +232,9 @@ mod tests {
         // Pin the deployed degree independently of the AIRs being measured.
         let bound = 5;
         let degrees = [
-            ConstraintDegrees::from_air::<Felt, QuadFelt, _>(
-                &super::compression::Sha256CompressionAir,
-            )
-            .max(),
-            ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&super::io::Sha256IoAir).max(),
-            ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&super::Sha256Air).max(),
+            ConstraintDegrees::from_air::<Felt, _>(&super::compression::Sha256CompressionAir).max(),
+            ConstraintDegrees::from_air::<Felt, _>(&super::io::Sha256IoAir).max(),
+            ConstraintDegrees::from_air::<Felt, _>(&super::Sha256Air).max(),
         ];
         assert!(degrees.iter().all(|&degree| degree <= bound), "{degrees:?} exceed {bound}");
     }

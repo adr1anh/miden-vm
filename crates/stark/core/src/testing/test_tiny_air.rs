@@ -9,8 +9,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     ProverInstance, VerifierError, VerifierInstance,
     air::{
-        AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, InstanceError,
-        LiftedAir, LiftedAirBuilder, ProverAir, ProverStatement, Statement, WindowAccess,
+        AirKernel, AirSpec, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs, InstanceError,
+        LiftedAir, ProverAir, ProverStatement, Statement,
     },
     domain::DomainError,
     order::{ShapeError, TraceOrder},
@@ -56,76 +56,47 @@ impl TinyAir {
     }
 }
 
-impl BaseAir<Felt> for TinyAir {
-    fn width(&self) -> usize {
-        1
-    }
-
-    fn num_public_values(&self) -> usize {
-        self.num_public_values
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Owned(self.periodic_cols.clone())
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for TinyAir {
-    fn num_randomness(&self) -> usize {
-        1
-    }
-
-    fn aux_width(&self) -> usize {
-        1
-    }
-
-    fn num_aux_values(&self) -> usize {
-        1
+impl LiftedAir<Felt> for TinyAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: 1,
+            aux_width: 1,
+            num_public_values: self.num_public_values,
+            num_challenges: 1,
+            num_exports: 1,
+            preprocessed: None,
+            periodic_columns: Cow::Borrowed(&self.periodic_cols),
+        }
     }
 }
 
-impl AirKernel<Felt, QuadFelt> for TinyAir {
+impl AirKernel<Felt> for TinyAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
     fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let main = builder.main();
-        let public_sum = builder
-            .public_values()
-            .iter()
-            .fold(AB::Expr::ZERO, |sum, &value| sum + Into::<AB::Expr>::into(value));
-        let periodic = builder.periodic_values().to_vec();
-        let (local, next) = (main.current_slice(), main.next_slice());
+    fn eval_row<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        _: &(),
+    ) {
+        let public_sum: S::Expr = inputs.public_values.iter().cloned().sum();
+        sink.when(frame.first_row())
+            .assert_eq(frame.main.current[0].clone(), public_sum.clone());
+        sink.when(frame.transition())
+            .assert_eq(frame.main.next[0].clone(), frame.main.current[0].exp_power_of_2(2));
 
-        // First row: main[0] is the sum of this AIR's public values.
-        builder.when_first_row().assert_eq(local[0], public_sum.clone());
-
-        // Transition: main_next = main^4
-        let main_pow4: AB::Expr = local[0].into().exp_power_of_2(2);
-        builder.when_transition().assert_eq(next[0], main_pow4);
-
-        // Periodic column constraints: first and last row see 1
-        for p in &periodic {
-            let p_expr: AB::Expr = (*p).into();
-            builder.when_first_row().assert_one(p_expr.clone());
-            builder.when_last_row().assert_one(p_expr);
+        for value in frame.periodic {
+            sink.when(frame.first_row()).assert_one(value.clone());
+            sink.when(frame.last_row()).assert_one(value.clone());
         }
 
-        // Aux trace constraints
-        let aux = builder.permutation();
-        let aux_local = aux.current_slice();
-        let aux_next = aux.next_slice();
-        let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
-
-        let aux_local_ef: AB::ExprEF = aux_local[0].into();
-        let public_sum_ext: AB::ExprEF = public_sum.into();
-        builder
-            .when_first_row()
-            .assert_eq_ext(aux_local_ef.clone(), challenge + public_sum_ext);
-
-        let aux_pow4: AB::ExprEF = aux_local_ef.exp_power_of_2(2);
-        builder.when_transition().assert_eq_ext(aux_next[0].into(), aux_pow4);
+        sink.when(frame.first_row())
+            .assert_eq_ext(frame.aux.current[0].clone(), inputs.challenge(0) + public_sum);
+        sink.when(frame.transition())
+            .assert_eq_ext(frame.aux.next[0].clone(), frame.aux.current[0].exp_power_of_2(2));
     }
 }
 
@@ -460,7 +431,7 @@ fn air_order_reflects_caller_order() {
         digest
     );
     assert_eq!(output.proof.log_trace_heights.as_slice(), &[4, 3, 2]);
-    let trace_order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(
+    let trace_order = TraceOrder::from_log_heights::<Felt, _>(
         statement.airs(),
         output.proof.log_trace_heights.clone(),
     )

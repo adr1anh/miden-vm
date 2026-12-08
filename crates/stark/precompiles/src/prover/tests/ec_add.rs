@@ -20,7 +20,7 @@ use miden_core::{
 };
 use miden_stark::{
     Preprocessed, ProverInstance, VerifierInstance,
-    air::{MultiAir, ProverStatement, ReductionError, Statement},
+    air::{LiftedAir, MultiAir, ProverStatement, ReductionError, Statement},
     lookup::Challenges,
 };
 use proptest::prelude::*;
@@ -625,8 +625,8 @@ fn inactive_block_cannot_provide_ecgroupadd() {
 
 #[test]
 fn log_quotient_degree_matches_design_target() {
-    assert_eq!(miden_stark::air::BaseAir::<Felt>::width(&EcGroupAddAir), 21);
-    assert_eq!(miden_stark::air::LiftedAir::<Felt, QuadFelt>::aux_width(&EcGroupAddAir), 8);
+    assert_eq!(EcGroupAddAir.spec().main_width, 21);
+    assert_eq!(EcGroupAddAir.spec().aux_width, 8);
     // Three selector groups and five pairs keep closing constraints at degree three. Dividing by
     // the trace vanishing polynomial leaves two quotient chunks, so log_quotient_degree = 1.
     assert_eq!(crate::prover::tests::log_quotient_degree(&EcGroupAddAir), 1);
