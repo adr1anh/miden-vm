@@ -7,10 +7,10 @@
 //!
 //! The lifted STARK has three trust domains:
 //!
-//! 1. **AIR = trusted** — [`air::AirKernel`] / [`air::MultiAir`] implementations are application
-//!    code. Structural mistakes, including an empty AIR collection, may panic; check them in
-//!    tests/setup with [`crate::air::debug::assert_multi_air_valid`] or
-//!    [`debug::assert_prover_setup`].
+//! 1. **AIR = trusted** — The application supplies [`air::Air`], [`air::AirKernel`],
+//!    [`air::AirWitness`] and [`air::MultiAir`]. Structural mistakes, including an empty AIR
+//!    collection, may panic. Check them during setup with
+//!    [`crate::air::debug::assert_multi_air_valid`] or [`debug::assert_prover_setup`].
 //!
 //! 2. **Runtime inputs = validated** — [`Statement::new`](air::Statement::new),
 //!    [`ProverStatement::new`](air::ProverStatement::new), internal trace-order reconstruction, and
@@ -97,7 +97,7 @@ pub use domain::{
     DomainError, QuotientRecompositionInputs, log_quotient_degree, quotient_recomposition_inputs,
 };
 pub use order::ShapeError;
-pub use preprocessed::{Preprocessed, PreprocessedValidationError};
+pub use preprocessed::{Preprocessed, PreprocessedValidationError, SetupIdentity};
 pub use prover::{ProverError, ProverInstance};
 pub use verifier::{VerifierError, VerifierInstance};
 

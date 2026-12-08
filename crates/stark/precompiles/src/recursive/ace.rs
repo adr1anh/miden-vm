@@ -93,7 +93,7 @@ mod tests {
     use miden_air_definitions::precompiles::ace::LMCS_ALIGNMENT;
     use miden_core::{Felt, Word, crypto::hash::Eidos, field::QuadFelt};
     use miden_crypto::field::PrimeCharacteristicRing;
-    use miden_stark::air::{AirKernel, AirWitness};
+    use miden_stark::air::AirKernel;
 
     use super::*;
     use crate::recursive::ace_constants::{
@@ -530,8 +530,6 @@ mod tests {
 
     #[test]
     fn pvm_wrapper_matches_the_relation_contract() {
-        use miden_core::utils::Matrix;
-
         assert_eq!(masm_const(PVM_WRAPPER_PATH, "NUM_CHIPLETS"), NUM_CHIPLETS as u64);
         let airs = ChipletAir::all();
         let derived_minima: Vec<u64> = airs
@@ -539,19 +537,14 @@ mod tests {
             .map(|air| {
                 let spec = air.kernel_spec();
                 let periodic_min = spec.max_periodic_length().max(2);
-                let preprocessed_min =
-                    air.preprocessed_trace().map(|trace| trace.height()).unwrap_or(0);
-                let min_height = periodic_min.max(preprocessed_min);
-                assert!(min_height.is_power_of_two());
-                let log_height = min_height.ilog2();
-                if let Some(fixed) = spec.preprocessed.map(|table| table.log_height) {
-                    assert_eq!(
-                        u32::from(fixed),
-                        log_height,
-                        "fixed AIR height drifted from its trace"
-                    );
+                assert!(periodic_min.is_power_of_two());
+                let min_log_height = periodic_min.ilog2();
+                if let Some(fixed) = spec.preprocessed {
+                    assert!(u32::from(fixed.log_height) >= min_log_height);
+                    u64::from(fixed.log_height)
+                } else {
+                    u64::from(min_log_height)
                 }
-                u64::from(log_height)
             })
             .collect();
         let masm_minima: Vec<u64> = airs

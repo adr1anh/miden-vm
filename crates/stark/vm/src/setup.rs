@@ -21,66 +21,60 @@ pub mod config {
     mod tests {
         use alloc::vec;
 
-        use miden_air::vm::{MidenMultiAir, config};
+        use miden_air::{
+            precompiles::protocol,
+            vm::{MidenMultiAir, config},
+        };
         use miden_air_definitions::vm::NUM_PUBLIC_VALUES;
         use miden_core::{Felt, field::QuadFelt};
         use miden_stark::{
-            Preprocessed, StarkConfig,
+            Preprocessed, PreprocessedValidationError, VerifierInstance,
             air::Statement,
             config::{blake3_256_config, keccak_config},
-            lmcs::Lmcs,
         };
 
         use super::eidos_config;
-        const UPDATE_HINT: &str =
-            "an intentional relation change must update the production pins and verifier root";
-        /// The And8 setup commitment the given configuration builds from the canonical VM setup.
-        fn canonical_setup_commitment<SC: StarkConfig<Felt, QuadFelt>>(
-            config: &SC,
-        ) -> <SC::Lmcs as Lmcs>::Commitment {
-            let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
+
+        fn statement() -> Statement<Felt, QuadFelt, MidenMultiAir> {
+            Statement::new(
                 MidenMultiAir::new(),
                 vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
                 vec![],
             )
-            .expect("canonical VM statement");
-            Preprocessed::build(&statement, config).expect("fixed And8 setup").commitment()
+            .expect("canonical VM statement")
         }
 
-        /// Each pinned And8 setup commitment must be the one its configuration builds from the
-        /// canonical VM setup.
-        macro_rules! setup_commitment_matches_canonical_setup {
-            ($test:ident, $config:ident, $pinned:ident, $repr:ty) => {
-                #[test]
-                fn $test() {
-                    let config = $config(config::pcs_params(), config::RELATION_DIGEST);
-                    assert_eq!(
-                        <$repr>::from(canonical_setup_commitment(&config)),
-                        config::$pinned,
-                        "{} is stale; {UPDATE_HINT}",
-                        stringify!($pinned)
-                    );
-                }
-            };
+        #[test]
+        fn production_setups_match_the_accepted_pins() {
+            let statement = statement();
+            let params = config::pcs_params();
+            let blake3 = blake3_256_config(params, config::RELATION_DIGEST);
+            let eidos = eidos_config(params, config::RELATION_DIGEST);
+            let keccak = keccak_config(params, config::RELATION_DIGEST);
+            assert_eq!(
+                Preprocessed::build(&statement, &blake3).unwrap().identity(),
+                &config::SETUP.blake3()
+            );
+            assert_eq!(
+                Preprocessed::build(&statement, &eidos).unwrap().identity(),
+                &config::SETUP.eidos()
+            );
+            assert_eq!(
+                Preprocessed::build(&statement, &keccak).unwrap().identity(),
+                &config::SETUP.keccak()
+            );
         }
 
-        setup_commitment_matches_canonical_setup!(
-            blake3_setup_commitment_is_current,
-            blake3_256_config,
-            BLAKE3_PREPROCESSED_COMMITMENT,
-            [u8; 32]
-        );
-        setup_commitment_matches_canonical_setup!(
-            eidos_setup_commitment_is_current,
-            eidos_config,
-            EIDOS_PREPROCESSED_COMMITMENT,
-            [u64; 4]
-        );
-        setup_commitment_matches_canonical_setup!(
-            keccak_setup_commitment_is_current,
-            keccak_config,
-            KECCAK_PREPROCESSED_COMMITMENT,
-            [u64; 4]
-        );
+        #[test]
+        fn shared_table_root_does_not_make_the_precompile_setup_a_vm_setup() {
+            let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+            let pvm = protocol::SETUP.eidos();
+            // Both relations currently commit to the same byte-pair lookup table.
+            assert_eq!(pvm.commitment(), config::SETUP.eidos().commitment());
+            assert!(matches!(
+                VerifierInstance::new(&config, &statement(), Some(pvm)),
+                Err(PreprocessedValidationError::FingerprintCountMismatch { .. })
+            ));
+        }
     }
 }

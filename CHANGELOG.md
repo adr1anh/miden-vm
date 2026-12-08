@@ -6,6 +6,7 @@
 
 #### Changes
 
+- [BREAKING] `VerifierInstance::new` takes an optional `SetupIdentity`. Pass `setup.identity().clone()` for a built setup or load a trusted pin with `SetupIdentity::from_pin`. The verifier checks ordered AIR fingerprints, PCS blowup and LMCS alignment.
 - [BREAKING] ACE builders take `LayoutKind` directly. Quotient widths come from `AirAnalysis::max_quotient_chunks`. Read raw degree multiples through `descriptor().analysis().raw_degrees()`.
 - [BREAKING] Implement `AirWitness<F>` and let `build_aux_trace` infer the extension field from the challenges. Pass `AuxTraceInputs` with the borrowed fixed table and read the resulting `AuxTrace` columns and exports.
 - [BREAKING] Implement `Air::spec` and `Air::eval` to author an AIR. Fixed tables and auxiliary traces are built by `AirWitness`. Every `Air` automatically implements `AirKernel` for direct execution. Optimized kernels implement `AirKernel` and bind inputs with `EvaluationSession::bind`. The compiler and ACE require authored AIRs.

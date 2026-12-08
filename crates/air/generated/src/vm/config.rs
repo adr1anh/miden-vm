@@ -91,6 +91,38 @@ pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = [
     8308041584975270064,
 ];
 
+/// Trusted setup metadata in canonical AIR order. Review these fingerprints alongside
+/// the roots when changing the relation. They must remain independent of build output.
+#[rustfmt::skip]
+pub const SETUP: crate::SetupPins = crate::SetupPins {
+    log_blowup: 3,
+    blake3: BLAKE3_PREPROCESSED_COMMITMENT,
+    eidos: EIDOS_PREPROCESSED_COMMITMENT,
+    keccak: KECCAK_PREPROCESSED_COMMITMENT,
+    fingerprints: &[
+        // core
+        [
+            13, 170, 119, 253, 61, 194, 140, 86, 60, 235, 238, 139, 92, 222, 182, 222,
+            108, 102, 58, 199, 1, 173, 245, 34, 139, 75, 69, 123, 126, 167, 130, 71,
+        ],
+        // chiplets
+        [
+            168, 115, 101, 186, 125, 242, 178, 68, 180, 168, 204, 174, 164, 116, 73, 107,
+            96, 199, 39, 67, 57, 196, 178, 130, 217, 51, 42, 83, 224, 160, 141, 127,
+        ],
+        // eidos_compression
+        [
+            17, 187, 142, 95, 104, 62, 93, 73, 226, 28, 17, 244, 88, 192, 93, 47,
+            185, 245, 151, 161, 74, 112, 84, 223, 239, 245, 40, 76, 18, 219, 123, 21,
+        ],
+        // and8_lookup
+        [
+            176, 213, 219, 245, 53, 225, 86, 180, 237, 95, 177, 247, 37, 13, 55, 39,
+            228, 218, 80, 94, 168, 221, 192, 190, 47, 199, 219, 177, 222, 246, 217, 6,
+        ],
+    ],
+};
+
 #[cfg(test)]
 mod tests {
     extern crate alloc;

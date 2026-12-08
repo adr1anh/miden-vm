@@ -1,6 +1,6 @@
 //! SIMD-optimized constraint folder for prover evaluation.
 //!
-//! [`ProverConstraintFolder`] collects base and extension constraints during `air.eval()`,
+//! [`ProverConstraintFolder`] collects base and extension constraints during `air.eval_row()`,
 //! then combines them via [`Self::finalize_constraints`] using decomposed alpha powers
 //! and batched linear combinations.
 
@@ -16,7 +16,7 @@ use crate::air::AssertionSink;
 /// - `P`: Packed base field (e.g., `PackedGoldilocks`)
 /// - `PE`: Packed extension field - must be `Algebra<EF> + Algebra<P> + BasedVectorSpace<P>`
 ///
-/// Collects constraints during `air.eval()` into separate base/ext vectors, then
+/// Collects constraints during `air.eval_row()` into separate base/ext vectors, then
 /// combines them in [`Self::finalize_constraints`] using decomposed alpha powers and
 /// `Algebra::batched_linear_combination` for efficient SIMD accumulation.
 ///

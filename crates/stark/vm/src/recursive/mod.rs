@@ -197,8 +197,8 @@ fn build_from_proof_bytes(
         aux_inputs,
     )
     .map_err(|e| RecursiveVerifierInputsError::StatementAssembly(e.to_string()))?;
-    let preprocessed_commitment = Some(config::EIDOS_PREPROCESSED_COMMITMENT.into());
-    let verifier_instance = VerifierInstance::new(&config, &statement, preprocessed_commitment)?;
+    let setup = config::SETUP.eidos();
+    let verifier_instance = VerifierInstance::new(&config, &statement, Some(setup))?;
 
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
 

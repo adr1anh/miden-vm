@@ -265,7 +265,7 @@ impl EcStackTraces {
         let digest = VerifierInstance::new(
             &config,
             &statement,
-            preprocessed.as_ref().map(Preprocessed::commitment),
+            preprocessed.as_ref().map(|setup| setup.identity().clone()),
         )
         .expect("preprocessed commitment matches the declared columns")
         .verify(&output.proof, test_challenger())

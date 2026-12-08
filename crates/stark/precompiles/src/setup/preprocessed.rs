@@ -98,12 +98,12 @@ cached_preprocessed!(eidos, EidosConfig, eidos_config);
 
 #[cfg(test)]
 mod tests {
+    use miden_air::precompiles::protocol::SETUP;
+
     #[test]
-    fn eidos_setup_matches_the_accepted_pin() {
-        assert_eq!(
-            <[u64; 4]>::from(super::eidos().commitment()),
-            miden_air::precompiles::protocol::PVM_PREPROCESSED_COMMITMENT,
-            "backend setup must reproduce the accepted AIR-owned commitment",
-        );
+    fn production_setups_match_the_accepted_pins() {
+        assert_eq!(super::blake3().identity(), &SETUP.blake3());
+        assert_eq!(super::keccak().identity(), &SETUP.keccak());
+        assert_eq!(super::eidos().identity(), &SETUP.eidos());
     }
 }

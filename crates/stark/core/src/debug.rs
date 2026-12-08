@@ -20,7 +20,7 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     air::{
         AirFrame, AirKernel, AirWitness, AssertionSink, AuxTraceInputs, MultiAir, ProverStatement,
-        Rows, Selectors, debug::assert_multi_air_valid,
+        Rows, Selectors, Statement, debug::assert_multi_air_valid,
     },
     order::TraceOrder,
 };
@@ -62,6 +62,9 @@ where
 /// Uses [`AirKernel::prepare`], [`AirKernel::eval_row`], and
 /// [`AirWitness::build_aux_trace`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
+/// If the fixed setup is already built, use
+/// [`ProverInstance::check_constraints`](crate::ProverInstance::check_constraints) to borrow its
+/// matrices instead of constructing them again.
 ///
 /// Derives auxiliary-trace challenges from the supplied challenger using only
 /// statement-owned data plus the instance count and log trace heights. This is
@@ -76,6 +79,23 @@ where
 /// - If any constraint evaluates to nonzero on any row
 pub fn check_constraints<F, EF, MA, Ch>(
     prover_statement: &ProverStatement<F, EF, MA>,
+    challenger: Ch,
+) where
+    F: Field,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+    MA::Air: AirWitness<F>,
+    Ch: CanObserve<F> + CanSample<F>,
+{
+    check_with_traces(prover_statement.statement(), prover_statement.traces(), None, challenger);
+}
+
+/// A prover supplies its validated matrices in instance order, or an empty slice if
+/// there are no fixed columns. Standalone checks build them after shape validation.
+pub(crate) fn check_with_traces<F, EF, MA, Ch>(
+    statement: &Statement<F, EF, MA>,
+    traces: &[RowMajorMatrix<F>],
+    fixed: Option<&[Option<RowMajorMatrix<F>>]>,
     mut challenger: Ch,
 ) where
     F: Field,
@@ -84,9 +104,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
     MA::Air: AirWitness<F>,
     Ch: CanObserve<F> + CanSample<F>,
 {
-    let statement = prover_statement.statement();
     let airs = statement.airs();
-    let traces = prover_statement.traces();
     let air_inputs = statement.air_inputs();
     let aux_inputs = statement.aux_inputs();
     assert!(!airs.is_empty(), "no instances provided");
@@ -107,17 +125,25 @@ pub fn check_constraints<F, EF, MA, Ch>(
 
     let mut aux_traces = Vec::with_capacity(airs.len());
     let mut aux_values_per_air = Vec::with_capacity(airs.len());
-    let preprocessed: Vec<_> = airs.iter().map(AirWitness::preprocessed_trace).collect();
+    let owned;
+    let tables = match fixed {
+        Some(tables) => tables,
+        None => {
+            owned = airs.iter().map(AirWitness::preprocessed_trace).collect::<Vec<_>>();
+            &owned
+        },
+    };
+    let preprocessed = |i: usize| tables.get(i).and_then(Option::as_ref);
     for (i, (air, main)) in airs.iter().zip(traces.iter()).enumerate() {
         let spec = air.kernel_spec();
         let num_randomness = spec.num_challenges;
-        spec.assert_fixed_shape(i, preprocessed[i].as_ref());
+        spec.assert_fixed_shape(i, preprocessed(i));
         // Auxiliary builders may assume selectors are boolean. Check base-field constraints
         // first so malformed witnesses fail an AIR constraint before reaching those assumptions.
         check_single_trace(
             air,
             main,
-            preprocessed[i].as_ref(),
+            preprocessed(i),
             None,
             &vec![EF::ZERO; spec.num_exports],
             &air_inputs[i],
@@ -126,7 +152,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
         );
         let aux = air.build_aux_trace(AuxTraceInputs {
             main,
-            preprocessed: preprocessed[i].as_ref(),
+            preprocessed: preprocessed(i),
             public_values: &air_inputs[i],
             statement: aux_inputs,
             challenges: &challenges[..num_randomness],
@@ -156,7 +182,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
         check_single_trace(
             air,
             main,
-            preprocessed[i].as_ref(),
+            preprocessed(i),
             Some(aux_trace),
             aux_values,
             &air_inputs[i],
