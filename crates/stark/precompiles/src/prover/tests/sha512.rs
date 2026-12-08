@@ -13,7 +13,7 @@ use miden_core::{
 };
 use miden_crypto::hash::sha2::Sha512;
 use miden_stark::{
-    air::{BaseAir, LiftedAir},
+    air::LiftedAir,
     lookup::{Challenges, LookupAir, ProverLookupBuilder, build_lookup_fractions},
 };
 
@@ -57,10 +57,13 @@ fn sha512_program_has_the_frozen_shape() {
     assert_eq!(counts, [24, 82, 928, 368, 816, 760, 80]);
     assert_eq!(program::OUTPUT_SLOTS, [4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007]);
     assert!(slots.iter().enumerate().all(|(i, slot)| slot.sources_before_destination(i)));
-    assert_eq!(<Sha512CompressionAir as BaseAir<Felt>>::width(&Sha512CompressionAir), 53);
-    assert_eq!(Sha512CompressionAir.periodic_columns().len(), program::NUM_PERIODIC_COLS);
-    assert_eq!(Sha512CompressionAir.periodic_columns()[0].len(), program::MAX_PERIODIC_LENGTH);
-    assert_eq!(Sha512CompressionAir.aux_width(), 7);
+    assert_eq!(Sha512CompressionAir.spec().main_width, 53);
+    assert_eq!(Sha512CompressionAir.spec().periodic_columns.len(), program::NUM_PERIODIC_COLS);
+    assert_eq!(
+        Sha512CompressionAir.spec().periodic_columns[0].len(),
+        program::MAX_PERIODIC_LENGTH
+    );
+    assert_eq!(Sha512CompressionAir.spec().aux_width, 7);
 }
 
 #[test]
@@ -455,10 +458,10 @@ fn fold_lookup_balance<A>(
     challenges: &Challenges<QuadFelt>,
     net: &mut HashMap<QuadFelt, Felt>,
 ) where
-    A: LiftedAir<Felt, QuadFelt> + Sync,
+    A: LiftedAir<Felt>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>>,
 {
-    let periodic = air.periodic_columns();
+    let periodic = air.spec().periodic_columns;
     let preprocessed = air.preprocessed_trace();
     for &(multiplicity, denominator) in
         build_lookup_fractions(air, main, preprocessed.as_ref(), &periodic, challenges).fractions()
@@ -508,7 +511,7 @@ fn sha512_and_bpl_buses_balance_with_input_and_output_boundaries() {
         net.values().all(|multiplicity| *multiplicity == Felt::ZERO),
         "SHA-512 and BPL lookup buses must balance at every message"
     );
-    assert_eq!(Sha512CompressionAir.num_public_values(), 0);
+    assert_eq!(Sha512CompressionAir.spec().num_public_values, 0);
 }
 
 fn two_block_bus_residual(mutator: impl FnOnce(&mut RowMajorMatrix<Felt>)) -> usize {
@@ -856,7 +859,13 @@ fn sha512_empty_trace_needs_only_the_metadata_period() {
     let main = generate_trace(Sha512CompressionRequires::new(), &mut BytePairLutRequires::new());
     assert_eq!(main.height(), 128);
     crate::prover::tests::check_local(Sha512CompressionAir, &main);
-    assert!(Sha512CompressionAir.periodic_columns().iter().all(|column| column.len() <= 128));
+    assert!(
+        Sha512CompressionAir
+            .spec()
+            .periodic_columns
+            .iter()
+            .all(|column| column.len() <= 128)
+    );
     assert_eq!(crate::prover::tests::log_quotient_degree(&Sha512CompressionAir), 2);
 }
 

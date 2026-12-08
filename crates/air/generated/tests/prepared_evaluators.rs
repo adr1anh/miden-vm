@@ -4,9 +4,9 @@ use miden_constraint_compiler::{
     backend::rust_eval::{AirEvaluator, emit_optimized_module},
     ir::{Graph, capture, capture_into, capture_into_with},
 };
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 use miden_stark::air::{
-    AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess, with_builder_frame,
+    AirKernel, AirSpec, AssertionSink, Frame, Inputs, LiftedAir, UniformInputs,
 };
 use p3_field::Algebra;
 
@@ -19,39 +19,41 @@ mod preparation_fixture {
 #[derive(Debug)]
 struct PreparationFixture(bool);
 
-impl BaseAir<Felt> for PreparationFixture {
-    fn width(&self) -> usize {
-        1
+impl LiftedAir<Felt> for PreparationFixture {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: 1,
+            aux_width: 1,
+            num_public_values: 0,
+            num_challenges: 2,
+            num_exports: 0,
+            preprocessed: None,
+            periodic_columns: Default::default(),
+        }
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for PreparationFixture {
-    fn aux_width(&self) -> usize {
-        1
-    }
-    fn num_randomness(&self) -> usize {
-        2
-    }
-    fn num_aux_values(&self) -> usize {
-        0
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for PreparationFixture {
+impl AirKernel<Felt> for PreparationFixture {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
+    fn prepare<B, E>(&self, _: UniformInputs<'_, B, E>) {}
 
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let main = builder.main().current_slice()[0];
+    fn eval_row<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        _: &(),
+    ) {
+        let main = frame.main.current[0].clone();
         if self.0 {
-            let beta: AB::ExprEF = builder.permutation_randomness()[1].into();
+            let beta = inputs.challenge(1);
             let square = beta.clone() * beta.clone();
             let cube = square.clone() * beta;
-            builder.assert_zero_ext(square * AB::Expr::from(main));
-            builder.assert_zero_ext(cube + AB::Expr::from(main));
+            sink.assert_zero_ext(square * main.clone());
+            sink.assert_zero_ext(cube + main);
         } else {
-            builder.assert_zero(main);
+            sink.assert_zero(main);
         }
     }
 }
@@ -85,16 +87,14 @@ fn prepared_emitter_matches_compiled_golden() {
         let air = PreparationFixture(cached);
         let mut graph = Graph::builder();
         let authored = capture_into(&air, &mut graph);
-        let generated = capture_into_with(&air, &mut graph, |builder| {
-            with_builder_frame(0, builder, |frame, inputs, sink| {
-                if cached {
-                    let terms = preparation_fixture::precompute_cached(inputs);
-                    preparation_fixture::eval_cached(frame, inputs, sink, &terms);
-                } else {
-                    let terms = preparation_fixture::precompute_uncached(inputs);
-                    preparation_fixture::eval_uncached(frame, inputs, sink, &terms);
-                }
-            });
+        let generated = capture_into_with(&air, &mut graph, |frame, inputs, sink| {
+            if cached {
+                let terms = preparation_fixture::precompute_cached(inputs);
+                preparation_fixture::eval_cached(frame, inputs, sink, &terms);
+            } else {
+                let terms = preparation_fixture::precompute_uncached(inputs);
+                preparation_fixture::eval_uncached(frame, inputs, sink, &terms);
+            }
         });
         assert_eq!(authored.base_roots, generated.base_roots);
         assert_eq!(authored.ext_roots, generated.ext_roots);

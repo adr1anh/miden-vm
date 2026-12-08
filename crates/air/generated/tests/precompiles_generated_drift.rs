@@ -14,7 +14,7 @@ use miden_constraint_compiler::{
     ir::{Graph, capture, capture_into},
     testing::{assert_concrete_evaluation, constraint_degrees, eval_graph},
 };
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 
 const SEEDS: [u64; 4] =
     [0x243f6a8885a308d3, 0x13198a2e03707344, 0xa4093822299f31d0, 0x082efa98ec4e6c89];
@@ -100,12 +100,13 @@ fn evaluator_timing() {
 }
 
 #[test]
-fn generated_degrees_match_handwritten() {
-    use miden_stark::air::{AirKernel, ConstraintDegrees};
+fn generated_widths_and_degrees_match_handwritten() {
+    use miden_stark::air::{AirKernel, ConstraintDegrees, LiftedAir};
     for air in ChipletAir::all() {
+        assert_eq!(air.trace_widths(), air.0.trace_widths());
         assert_eq!(
-            <ChipletAir as AirKernel<Felt, QuadFelt>>::constraint_degree(&air),
-            ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air.definition())
+            air.constraint_degree(),
+            ConstraintDegrees::from_air::<Felt, _>(&air.definition())
         );
     }
 }

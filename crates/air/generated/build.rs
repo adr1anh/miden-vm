@@ -36,40 +36,17 @@ fn main() {
         })
         .collect();
     write("evaluators.rs", emit_optimized_module("", &evals));
-    use miden_constraint_compiler::backend::rust_descriptor::{AirDescriptorEmitter, emit_module};
+    use miden_constraint_compiler::backend::rust_descriptor::AirDescriptorEmitter;
     let descriptors: Vec<_> = captured
         .iter()
-        .map(|(air, c)| (air, c))
         .map(|(air, c)| AirDescriptorEmitter {
             name: air.file_token(),
             air_label: air.file_token(),
             descriptor: c.descriptor(),
         })
         .collect();
-    let mut data = emit_module("", &descriptors);
-    data.push_str(
-        "pub(super) fn get(air: super::MidenAir) -> &'static AirDescriptor<Felt> { match air.0 {",
-    );
-    for (air, _) in captured.iter().map(|(air, c)| (air, c)) {
-        let token = air.file_token();
-        let variant = air.name();
-        data.push_str(&format!("super::source::MidenAir::{variant} => {{ static VALUE: miden_utils_sync::LazyLock<AirDescriptor<Felt>> = miden_utils_sync::LazyLock::new(descriptor_{token}); &VALUE }},"));
-    }
-    data.push_str("}}");
+    let data = crate::emit_registry(&AIRS, &descriptors);
     write("descriptors.rs", data);
-    let degree_arms = captured
-        .iter()
-        .map(|(air, captured)| {
-            format!("source::MidenAir::{} => {:?},", air.name(), captured.degrees())
-        })
-        .collect::<String>();
-    write(
-        "degrees.rs",
-        format!(
-            "fn generated_degrees(air: MidenAir) -> ConstraintDegrees {{ match air.0 {{ \
-             {degree_arms} }} }}"
-        ),
-    );
     let airs: Vec<_> = captured.iter().map(|(_, air)| air).collect();
     let relation = CompiledRelation::from_captured(&airs, miden_crypto::hash::eidos::BLOCK_LEN)
         .expect("compile VM relation");
@@ -100,4 +77,39 @@ fn main() {
                 .collect::<Vec<_>>()
         ),
     );
+}
+
+/// Keep the small, allocation-free part of the captured metadata next to the lazy descriptor.
+fn emit_registry(
+    airs: &[impl std::fmt::Debug],
+    descriptors: &[miden_constraint_compiler::backend::rust_descriptor::AirDescriptorEmitter<'_>],
+) -> String {
+    use std::fmt::Write;
+
+    use miden_constraint_compiler::backend::rust_descriptor::emit_module;
+
+    let mut data = emit_module("", descriptors);
+    data.push_str(
+        "use crate::kernel::Metadata; use super::Source;
+        pub(super) fn get(air: Source) -> &'static Metadata { match air {",
+    );
+    for (air, item) in airs.iter().zip(descriptors) {
+        let spec = item.descriptor.spec();
+        let widths = (spec.preprocessed_width(), spec.main_width, spec.aux_width);
+        let degrees = item.descriptor.analysis().raw_degrees();
+        let token = item.name;
+        writeln!(
+            data,
+            "Source::{air:?} => {{
+            static VALUE: Metadata = Metadata {{
+                widths: {widths:?}, degrees: {degrees:?},
+                descriptor: miden_utils_sync::LazyLock::new(descriptor_{token}),
+            }};
+            &VALUE
+        }},"
+        )
+        .unwrap();
+    }
+    data.push_str("}}");
+    data
 }

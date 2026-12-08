@@ -42,6 +42,8 @@
 
 use miden_stark::{air, air::AssertionSink as _};
 use p3_field::Dup;
+
+use crate::precompiles::air::{chiplet_spec, impl_chiplet_kernel};
 pub mod add;
 pub mod groups;
 pub mod msm;
@@ -53,15 +55,15 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, eval_lookup_builder,
+        LookupGroup, LookupMessage,
     },
 };
 
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::mul::UintMulMsg,
 };
@@ -197,9 +199,9 @@ pub(crate) const COLUMN_SHAPE: [usize; NUM_LOGUP_COLS] = [1, 2, 2, 1];
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EcPointStoreAir;
 
-impl BaseAir<Felt> for EcPointStoreAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl LiftedAir<Felt> for EcPointStoreAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
     }
 }
 
@@ -214,30 +216,7 @@ impl crate::equations::Equations for EcPointStoreAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EcPointStoreAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(EcPointStoreAir);
 
 impl ProverAir<Felt, QuadFelt> for EcPointStoreAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

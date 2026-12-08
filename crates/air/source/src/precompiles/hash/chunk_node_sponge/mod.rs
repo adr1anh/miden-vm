@@ -8,18 +8,17 @@ use alloc::{borrow::Cow, vec::Vec};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     air,
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
-    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
+    lookup::{LookupAir, LookupBuilder, LookupFrame},
 };
 use miden_utils_sync::LazyLock;
-use p3_field::Algebra;
 
 use crate::precompiles::{
+    air::{chiplet_spec, impl_chiplet_kernel},
     hash::{
         chunk_node,
         keccak::sponge::{self, sponge_program},
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -54,13 +53,12 @@ static PERIODIC_COLUMNS: LazyLock<Vec<Vec<Felt>>> = LazyLock::new(|| {
     columns
 });
 
-impl BaseAir<Felt> for ChunkNodeSpongeAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+impl LiftedAir<Felt> for ChunkNodeSpongeAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 }
 
@@ -76,34 +74,7 @@ impl crate::equations::Equations for ChunkNodeSpongeAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
-    fn max_periodic_length(&self) -> usize {
-        sponge::SPONGE_PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for ChunkNodeSpongeAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(ChunkNodeSpongeAir);
 
 impl ProverAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

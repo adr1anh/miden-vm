@@ -92,17 +92,17 @@ use miden_core::{
 };
 use miden_stark::{
     air,
-    air::{AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
+    air::{AirSpec, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, eval_lookup_builder,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
 use p3_field::Dup;
 
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
+    air::{chiplet_spec, impl_chiplet_kernel},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::UintValMsg,
 };
@@ -285,13 +285,12 @@ pub struct UintAddAir;
 
 static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; 1]> = LazyLock::new(|| [vec![Felt::ONE, Felt::ZERO]]);
 
-impl BaseAir<Felt> for UintAddAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+impl LiftedAir<Felt> for UintAddAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
+        }
     }
 }
 
@@ -447,34 +446,7 @@ impl crate::equations::Equations for UintAddAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for UintAddAir {
-    fn max_periodic_length(&self) -> usize {
-        PERIOD
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for UintAddAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(UintAddAir);
 
 impl ProverAir<Felt, QuadFelt> for UintAddAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

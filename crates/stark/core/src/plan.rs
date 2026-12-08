@@ -24,17 +24,17 @@ pub(crate) struct ExecutionPlan<F: TwoAdicField> {
 }
 
 impl<F: TwoAdicField> ExecutionPlan<F> {
-    pub fn new<EF, A: AirKernel<F, EF>>(
+    pub fn new<A: AirKernel<F>>(
         airs: &[A],
         order: &TraceOrder,
         log_blowup: u8,
     ) -> Result<Self, DomainError> {
-        Self::new_with_layouts::<EF, _>(airs, order, log_blowup, drop)
+        Self::new_with_layouts(airs, order, log_blowup, drop)
     }
 
     /// Let the prover retain each assertion layout in proof order from the same analysis
     /// that supplied its quotient degree bound. Verification and parsing need only the bound.
-    pub fn new_with_layouts<'a, EF, A: AirKernel<F, EF>>(
+    pub fn new_with_layouts<'a, A: AirKernel<F>>(
         airs: &'a [A],
         order: &TraceOrder,
         log_blowup: u8,
@@ -76,7 +76,7 @@ impl<F: TwoAdicField> ExecutionPlan<F> {
                 log_blowup,
             });
         }
-        let preprocessed_trace_to_air = order.preprocessed_air_for_trace_index::<F, EF, _>(airs);
+        let preprocessed_trace_to_air = order.preprocessed_air_for_trace_index::<F, _>(airs);
         let mut air_to_preprocessed_trace = vec![None; airs.len()];
         for (trace, &air) in preprocessed_trace_to_air.iter().enumerate() {
             air_to_preprocessed_trace[air as usize] = Some(trace);

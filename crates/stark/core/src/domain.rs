@@ -565,10 +565,10 @@ impl<F: TwoAdicField> LiftedDomain<F> {
 ///
 /// Panics if the trusted AIR has no supported height or its universal count cannot fit in
 /// `usize`. Proof processing separately rejects heights with no degree bound.
-pub fn log_quotient_degree<F, EF, A>(air: &A) -> u8
+pub fn log_quotient_degree<F, A>(air: &A) -> u8
 where
     F: TwoAdicField,
-    A: AirKernel<F, EF>,
+    A: AirKernel<F>,
 {
     let chunks = air
         .descriptor()

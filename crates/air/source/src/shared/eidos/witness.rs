@@ -17,7 +17,7 @@ pub(crate) fn build_aux_trace<A, EF>(
 ) -> AuxTrace<EF>
 where
     EF: ExtensionField<Felt>,
-    A: LiftedAir<Felt, EF>,
+    A: LiftedAir<Felt>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, Felt, EF>>,
 {
     let mut aux = build_logup_aux_trace(air, inputs);
@@ -32,7 +32,7 @@ mod tests {
         utils::RowMajorMatrix,
     };
     use miden_stark::{
-        air::{BaseAir, ProverAir},
+        air::ProverAir,
         lookup::{Challenges, accumulate_slow, build_lookup_fractions},
     };
 
@@ -62,8 +62,13 @@ mod tests {
             crate::precompiles::relations::MAX_MESSAGE_WIDTH,
             crate::precompiles::relations::NUM_BUS_IDS,
         );
-        let fractions =
-            build_lookup_fractions(&PvmEidos, &main, None, &PvmEidos.periodic_columns(), &encoding);
+        let fractions = build_lookup_fractions(
+            &PvmEidos,
+            &main,
+            None,
+            &PvmEidos.spec().periodic_columns,
+            &encoding,
+        );
         let (expected, sigma) = accumulate_slow(&fractions);
         let actual = PvmEidos.build_aux_trace(inputs);
         assert_eq!(actual.columns.width, 20);

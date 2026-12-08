@@ -34,23 +34,21 @@ use miden_core::{
 };
 use miden_stark::{
     air,
-    air::{
-        AirKernel, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
-        LiftedAirBuilder, ProverAir,
-    },
+    air::{AirSpec, AssertionSink as _, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, eval_lookup_builder,
+        LookupGroup, LookupMessage,
     },
 };
 use p3_field::Dup;
 
 use crate::precompiles::{
+    air::{chiplet_spec, impl_chiplet_kernel},
     ec::{
         EcGroupMsg, EcPointMsg,
         add::{EcGroupAddMsg, EcOnCurveCertMsg},
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{UintValMsg, add::UintAddMsg, mul::UintMulMsg},
@@ -327,9 +325,9 @@ const TWO16: u32 = 1 << 16;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EcMsmAir;
 
-impl BaseAir<Felt> for EcMsmAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl LiftedAir<Felt> for EcMsmAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
     }
 }
 
@@ -550,30 +548,7 @@ impl crate::equations::Equations for EcMsmAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for EcMsmAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EcMsmAir {
-    type Prepared<B: miden_core::field::Algebra<Felt>, E: miden_core::field::Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(EcMsmAir);
 
 impl ProverAir<Felt, QuadFelt> for EcMsmAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

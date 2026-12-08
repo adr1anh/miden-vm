@@ -1,6 +1,6 @@
 //! Source-only symbolic observation. No witness or fixed-matrix factory is invoked.
 
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 
 use p3_field::{ExtensionField, Field};
 
@@ -17,19 +17,17 @@ pub enum Assertion<F: Field, EF: ExtensionField<F> = F> {
 }
 
 /// Ordered observation before degree and input-address analysis.
-pub struct RawCapture<F: Field, EF: ExtensionField<F> = F> {
+pub(super) struct RawCapture<F: Field, EF: ExtensionField<F> = F> {
     pub spec: AirSpec<'static, F>,
     pub assertions: Vec<Assertion<F, EF>>,
-    pub labels: Vec<Option<String>>,
 }
 
 /// Ordered symbolic emission for a checked source-input frame.
 ///
 /// Constructed by capture entrypoints; callbacks receive inputs separately and return a validated
-/// capture rather than mutable access to the sink's internal assertion/diagnostic storage.
+/// capture rather than mutable access to the sink's assertion storage.
 pub struct SymbolicSink<F: Field, EF: ExtensionField<F> = F> {
     assertions: Vec<Assertion<F, EF>>,
-    labels: Vec<Option<String>>,
 }
 
 impl<F: Field, EF: ExtensionField<F>> AssertionSink for SymbolicSink<F, EF> {
@@ -39,17 +37,24 @@ impl<F: Field, EF: ExtensionField<F>> AssertionSink for SymbolicSink<F, EF> {
 
     fn emit_base(&mut self, value: Self::Expr) {
         self.assertions.push(Assertion::Base(value));
-        self.labels.push(None);
     }
 
     fn emit_ext(&mut self, value: Self::ExtExpr) {
         self.assertions.push(Assertion::Extension(value));
-        self.labels.push(None);
     }
 }
 
+pub(super) fn capture_kernel<F: Field, EF: ExtensionField<F>>(
+    air: &impl super::AirKernel<F>,
+) -> Result<RawCapture<F, EF>, SpecError> {
+    capture_raw_from_spec(air.spec(), |frame, inputs, sink| {
+        let prepared = air.prepare(inputs);
+        air.eval_row(frame, inputs, sink, &prepared);
+    })
+}
+
 /// Evaluate a declaration over symbolic inputs in a single pass.
-pub fn capture_raw_from_spec<F, EF>(
+pub(super) fn capture_raw_from_spec<F, EF>(
     spec: AirSpec<'_, F>,
     eval: impl FnOnce(
         &super::Frame<'_, SymbolicSink<F, EF>>,
@@ -111,16 +116,9 @@ where
         challenges: &challenges,
         exports: &exports,
     };
-    let mut sink = SymbolicSink {
-        assertions: Vec::new(),
-        labels: Vec::new(),
-    };
+    let mut sink = SymbolicSink { assertions: Vec::new() };
     eval(&frame, inputs, &mut sink);
-    Ok(RawCapture {
-        spec,
-        assertions: sink.assertions,
-        labels: sink.labels,
-    })
+    Ok(RawCapture { spec, assertions: sink.assertions })
 }
 
 #[cfg(test)]

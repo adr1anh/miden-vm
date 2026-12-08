@@ -1842,7 +1842,6 @@ dependencies = [
  "miden-core",
  "miden-crypto",
  "miden-utils-sync",
- "p3-air",
  "p3-challenger",
  "p3-dft",
  "p3-field",

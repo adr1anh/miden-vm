@@ -7,27 +7,16 @@
 //! carries no dev-dependency on `miden-air`, keeping the release order acyclic:
 //! `miden-constraint-compiler` → `miden-ace` → `miden-air`.
 
-use miden_air_definitions::vm::{AIRS, BaseAir, Felt};
+use miden_air_definitions::vm::AIRS;
 use miden_constraint_compiler::ir::{Class, Graph, Leaf, Node, capture, capture_into, op_counts};
-use miden_core::field::QuadFelt;
 use miden_stark::air::LiftedAir;
 
 #[test]
 fn generated_adapter_preserves_authored_air_layout() {
     for handwritten in AIRS {
         let air = miden_air::vm::MidenAir(handwritten);
-        assert_eq!(
-            BaseAir::<Felt>::preprocessed_width(&handwritten),
-            BaseAir::<Felt>::preprocessed_width(&air),
-        );
-        assert_eq!(
-            LiftedAir::<Felt, QuadFelt>::log_preprocessed_height(&handwritten),
-            LiftedAir::<Felt, QuadFelt>::log_preprocessed_height(&air),
-        );
-        assert_eq!(
-            BaseAir::<Felt>::preprocessed_trace(&handwritten),
-            BaseAir::<Felt>::preprocessed_trace(&air),
-        );
+        assert_eq!(handwritten.spec(), air.spec());
+        assert_eq!(handwritten.preprocessed_trace(), air.preprocessed_trace());
     }
 }
 

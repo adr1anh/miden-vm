@@ -22,20 +22,14 @@ use miden_core::{
 };
 use miden_stark::{
     air,
-    air::{
-        AirKernel, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
-        LiftedAirBuilder, ProverAir,
-    },
-    lookup::{
-        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        eval_lookup_builder,
-    },
+    air::{AirSpec, AssertionSink as _, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
+    lookup::{Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
-use p3_field::{Algebra, Dup};
+use p3_field::Dup;
 
 use crate::precompiles::{
+    air::{chiplet_spec, impl_chiplet_kernel},
     ec::EcGroupMsg,
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -74,9 +68,9 @@ pub(crate) const COLUMN_SHAPE: [usize; NUM_LOGUP_COLS] = [1];
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EcGroupsAir;
 
-impl BaseAir<Felt> for EcGroupsAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl LiftedAir<Felt> for EcGroupsAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
     }
 }
 
@@ -91,30 +85,7 @@ impl crate::equations::Equations for EcGroupsAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for EcGroupsAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EcGroupsAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(EcGroupsAir);
 
 impl ProverAir<Felt, QuadFelt> for EcGroupsAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

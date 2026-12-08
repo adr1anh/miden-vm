@@ -16,30 +16,28 @@ use miden_air_definitions::precompiles::{
 use miden_constraint_compiler::ir::{GraphBuilder, auxiliary, capture_into, capture_into_with};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
-    air::{AirKernel, symbolic::SymbolicAirBuilder},
+    air::{AirKernel, SymbolicSink},
     lookup::{ConstraintLookupBuilder, LookupAir},
 };
 
-type Symbolic = SymbolicAirBuilder<Felt, QuadFelt>;
+type Symbolic = SymbolicSink<Felt, QuadFelt>;
 
 fn degree<A>(air: &A) -> Result<usize, &'static str>
 where
-    A: AirKernel<Felt, QuadFelt>
-        + for<'a, 'b, 'c> LookupAir<
-            ConstraintLookupBuilder<'a, 'b, miden_stark::air::BuilderSink<'c, Symbolic>>,
-        >,
+    A: AirKernel<Felt> + for<'a, 'b> LookupAir<ConstraintLookupBuilder<'a, 'b, Symbolic>>,
 {
     let mut builder = GraphBuilder::new();
     let full = capture_into(air, &mut builder);
-    let lookup = capture_into_with(air, &mut builder, |b| {
-        miden_stark::lookup::eval_lookup_builder(b, air);
+    let lookup = capture_into_with(air, &mut builder, |frame, inputs, sink| {
+        miden_stark::lookup::eval_lookup(air, frame, inputs, sink);
     });
+    let spec = air.spec();
     auxiliary::beta_degree_bound(
         &builder.freeze(),
         &full.ext_roots,
         &lookup.ext_roots,
-        air.aux_width(),
-        &air.periodic_columns(),
+        spec.aux_width,
+        &spec.periodic_columns,
     )
 }
 

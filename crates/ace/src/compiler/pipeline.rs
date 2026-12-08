@@ -63,7 +63,7 @@ pub fn build_ace_circuit_for_air<A>(
     config: AceConfig,
 ) -> Result<AceCircuit<QuadFelt>, AceError>
 where
-    A: AirKernel<Felt, QuadFelt>,
+    A: AirKernel<Felt>,
 {
     let artifacts = build_ace_dag_for_air(air, config)?;
     emit_circuit(&artifacts.dag, artifacts.layout)
@@ -77,10 +77,10 @@ pub fn build_ace_dag_for_air<A>(
     config: AceConfig,
 ) -> Result<AceArtifacts<QuadFelt>, AceError>
 where
-    A: AirKernel<Felt, QuadFelt>,
+    A: AirKernel<Felt>,
 {
     let air = CapturedAir::new(air)?;
-    let shared_period = air.max_periodic_length.max(1);
+    let shared_period = air.descriptor().spec().max_periodic_length().max(1);
     build_ace_dag_from_capture(&air, config, shared_period)
 }
 
@@ -103,8 +103,9 @@ fn build_ace_dag_from_capture(
         LayoutKind::Masm => InputLayout::new_masm(counts),
     };
     layout.validate();
-    let periodic_data = (!air.periodic_columns.is_empty())
-        .then(|| PeriodicColumnData::from_periodic_columns::<Felt>(air.periodic_columns.clone()));
+    let columns = &air.descriptor().spec().periodic_columns;
+    let periodic_data = (!columns.is_empty())
+        .then(|| PeriodicColumnData::from_periodic_columns::<Felt>(columns.to_vec()));
     let dag = build_verifier_dag_from_ir(
         &air.graph,
         &air.constraints,
@@ -191,7 +192,7 @@ pub fn build_canonical_multi_air_ace_circuit<A>(
     trace_width_alignment: usize,
 ) -> Result<AceCircuit<QuadFelt>, AceError>
 where
-    A: AirKernel<Felt, QuadFelt>,
+    A: AirKernel<Felt>,
 {
     let captured = airs.iter().map(CapturedAir::new).collect::<Result<Vec<_>, _>>()?;
     let captured = captured.iter().collect::<Vec<_>>();

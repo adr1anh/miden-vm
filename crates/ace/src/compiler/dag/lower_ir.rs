@@ -86,15 +86,11 @@
 //!
 //! `DagBuilder` interning order is digest-visible. Nodes are therefore
 //! materialized by demand-driven, per-constraint recursive DFS from each
-//! constraint root in global layout order — never by IR node-id order — so the
-//! builder-call sequence replicates the symbolic-tree lowering exactly. The
-//! node-for-node differential tests in `miden-air` (`tests/ace_codegen.rs`)
-//! enforce this over all supported Miden AIRs.
+//! constraint root in global assertion order, visiting left children before right children.
+//! The pinned recursive verifier commitment covers this ordering.
 //!
-//! The IR's base/ext class split is erased here: every DAG value is an
-//! extension-field element, and [`Leaf::ExtBase`] lowers transparently to its
-//! wrapped subtree (mirroring the tree lowering's `ExtLeaf::Base` case). Fields
-//! are concrete (`Felt`/`QuadFelt`), matching the capture frontend.
+//! Every DAG value is an extension-field element, so [`Leaf::ExtBase`] lowers directly to
+//! its wrapped subtree.
 
 use miden_constraint_compiler::ir::{
     CapturedConstraints, Graph, Leaf, Node, NodeId as IrNodeId, OpKind,
@@ -142,17 +138,13 @@ pub fn build_verifier_dag_from_ir(
     let q_times_v = builder.mul(quotient, vanishing);
     let root = builder.sub(acc, q_times_v);
 
-    // Compact like the symbolic-tree lowering does: interned-but-dead nodes
-    // (e.g. the folded accumulator seed) would otherwise shift every node id
-    // in the DAG's node table, breaking node-for-node parity with the tree
-    // lowering. The encoded circuit and its digest are unaffected either way.
+    // Remove interned nodes that became dead after folding, such as the accumulator seed.
     let mut dag = builder.build(root);
     dag.compact();
     dag
 }
 
-/// Lower one constraint expression by recursive DFS from `id`, left child
-/// before right, mirroring the symbolic-tree lowering's builder-call order.
+/// Lower one constraint expression in the digest-visible traversal order.
 fn lower_ir_expr(
     graph: &Graph,
     id: IrNodeId,

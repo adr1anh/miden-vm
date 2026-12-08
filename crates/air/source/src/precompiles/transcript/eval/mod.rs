@@ -66,24 +66,19 @@ use miden_core::{
 use miden_precompiles::{CurveId, CurvePrecompile, UintDomain, UintPrecompile};
 use miden_stark::{
     air,
-    air::{
-        AirKernel, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
-        LiftedAirBuilder, ProverAir,
-    },
-    lookup::{
-        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        eval_lookup_builder,
-    },
+    air::{AirSpec, AssertionSink as _, AuxTrace, AuxTraceInputs, LiftedAir, ProverAir},
+    lookup::{Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
-use p3_field::{Algebra, Dup};
+use p3_field::Dup;
 
 use crate::precompiles::{
+    air::{chiplet_spec, impl_chiplet_kernel},
     ec::{
         EcPointMsg,
         add::EcGroupAddMsg,
         msm::{MsmClaimTermMsg, MsmExprMsg},
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     transcript::{
         binding::{BindingMsg, ValueTag},
@@ -387,13 +382,12 @@ const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [2, 2, 2, 1, 1, 1, 2, 2];
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TranscriptEvalAir;
 
-impl BaseAir<Felt> for TranscriptEvalAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn num_public_values(&self) -> usize {
-        NUM_PUBLIC_VALUES
+impl LiftedAir<Felt> for TranscriptEvalAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            num_public_values: NUM_PUBLIC_VALUES,
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 }
 
@@ -685,30 +679,7 @@ impl crate::equations::Equations for TranscriptEvalAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for TranscriptEvalAir {
-    type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
-    }
-}
+impl_chiplet_kernel!(TranscriptEvalAir);
 
 impl ProverAir<Felt, QuadFelt> for TranscriptEvalAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {

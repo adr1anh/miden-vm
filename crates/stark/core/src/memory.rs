@@ -37,14 +37,15 @@ fn air_memory_cost<F, EF, A>(air: &A, params: &PcsParams) -> Option<AirMemoryCos
 where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: LiftedAir<F>,
 {
     let field_bytes = u64::try_from(size_of::<F>()).ok()?;
     let extension_dimension = u64::try_from(EF::DIMENSION).ok()?;
     let blowup = 1u64.checked_shl(u32::from(params.log_blowup()))?;
-    let width = u64::try_from(air.width()).ok()?;
-    let aux_width = u64::try_from(air.aux_width()).ok()?;
-    let preprocessed_width = u64::try_from(air.preprocessed_width()).ok()?;
+    let (preprocessed, main, aux) = air.trace_widths();
+    let width = u64::try_from(main).ok()?;
+    let aux_width = u64::try_from(aux).ok()?;
+    let preprocessed_width = u64::try_from(preprocessed).ok()?;
     let columns = width
         .checked_add(aux_width.checked_mul(extension_dimension)?)?
         .checked_add(preprocessed_width)?;
@@ -318,12 +319,12 @@ impl<const N: usize> ProvingBudget<N> {
 
 #[cfg(test)]
 mod tests {
-    use p3_field::PrimeCharacteristicRing;
+    use p3_field::{Algebra, PrimeCharacteristicRing};
     use p3_matrix::dense::RowMajorMatrix;
 
     use super::*;
     use crate::{
-        air::{AirKernel, BaseAir, LiftedAirBuilder, WindowAccess},
+        air::{AirKernel, AirSpec, AssertionSink, Frame, Inputs},
         log_quotient_degree,
         testing::configs::{Felt, QuadFelt},
     };
@@ -335,13 +336,22 @@ mod tests {
         constraint_degree: u64,
     }
 
-    impl BaseAir<Felt> for TestAir {
-        fn width(&self) -> usize {
-            self.width
-        }
-
-        fn preprocessed_width(&self) -> usize {
-            self.preprocessed_width
+    impl LiftedAir<Felt> for TestAir {
+        fn spec(&self) -> AirSpec<'_, Felt> {
+            AirSpec {
+                main_width: self.width,
+                aux_width: self.aux_width,
+                num_public_values: 0,
+                num_challenges: 0,
+                num_exports: 0,
+                preprocessed: (self.preprocessed_width > 0).then_some(
+                    crate::air::PreprocessedSpec {
+                        width: self.preprocessed_width,
+                        log_height: 3,
+                    },
+                ),
+                periodic_columns: Default::default(),
+            }
         }
 
         fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
@@ -349,32 +359,19 @@ mod tests {
         }
     }
 
-    impl LiftedAir<Felt, QuadFelt> for TestAir {
-        fn log_preprocessed_height(&self) -> Option<u8> {
-            (self.preprocessed_width > 0).then_some(3)
-        }
-
-        fn num_randomness(&self) -> usize {
-            0
-        }
-
-        fn aux_width(&self) -> usize {
-            self.aux_width
-        }
-
-        fn num_aux_values(&self) -> usize {
-            0
-        }
-    }
-
-    impl AirKernel<Felt, QuadFelt> for TestAir {
-        type Prepared<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
+    impl AirKernel<Felt> for TestAir {
+        type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
         fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
-        fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-            let value: AB::Expr = builder.main().current_slice()[0].into();
-            builder.assert_zero(value.exp_u64(self.constraint_degree));
+        fn eval_row<S: AssertionSink<F = Felt>>(
+            &self,
+            frame: &Frame<'_, S>,
+            _: Inputs<'_, S>,
+            sink: &mut S,
+            _: &(),
+        ) {
+            sink.assert_zero(frame.main.current[0].exp_u64(self.constraint_degree));
         }
     }
 
@@ -481,7 +478,7 @@ mod tests {
                 air.constraint_degree = degree;
             }
             assert_eq!(
-                multi_air.airs.each_ref().map(log_quotient_degree::<Felt, QuadFelt, _>),
+                multi_air.airs.each_ref().map(log_quotient_degree::<Felt, _>),
                 log_quotient_degrees
             );
             assert_eq!(estimate(&multi_air, [16, 8], &params(3)), Some(expected));

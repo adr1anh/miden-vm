@@ -1,6 +1,6 @@
 //! Single AIR self-validation entry point, backed by one unified walker.
 //!
-//! [`validate_native`] checks a lookup declaration against its checked source schema.
+//! [`validate_lookup`] checks a lookup declaration against its checked source schema.
 //! One short-circuit [`Result<(), ValidationError>`] covers:
 //!
 //! - `column_shape().len()` declared vs observed (the walker counts `next_column` calls).
@@ -34,7 +34,7 @@ type NativeExprEF = air::native::SymbolicExpressionExt<Felt, QuadFelt>;
 // VALIDATION ERROR
 // ================================================================================================
 
-/// First problem [`validate_native`] observed. See the module docstring for the per-check
+/// First problem [`validate_lookup`] observed. See the module docstring for the per-check
 /// semantics; each variant corresponds to one of the checks.
 #[derive(Clone, Debug)]
 pub enum ValidationError {
@@ -128,26 +128,17 @@ impl fmt::Display for ValidationError {
 /// coverage. The borrowed schema is checked before symbolic allocation or
 /// random sampling. Every cached description within this walk uses one shared concrete valuation.
 /// Public, auxiliary and export leaves are outside the lookup frame and remain invalid inputs.
-pub fn validate_native<A>(air: &A, spec: &air::AirSpec<'_, Felt>) -> Result<(), ValidationError>
+pub fn validate_lookup<A>(air: &A, spec: &air::AirSpec<'_, Felt>) -> Result<(), ValidationError>
 where
-    for<'r> A: lookup::LookupAir<NativeValidationBuilder<'r>>,
+    for<'r> A: lookup::LookupAir<ValidationBuilder<'r>>,
 {
     spec.validate().map_err(ValidationError::Spec)?;
     if spec.num_challenges < 2 {
         return Err(ValidationError::Challenges { declared: spec.num_challenges });
     }
-    validate_rows(air, spec.main_width, spec.preprocessed_width(), spec.periodic_columns.len())
-}
-
-fn validate_rows<A>(
-    air: &A,
-    main_width: usize,
-    fixed_width: usize,
-    periods: usize,
-) -> Result<(), ValidationError>
-where
-    for<'r> A: lookup::LookupAir<NativeValidationBuilder<'r>>,
-{
+    let main_width = spec.main_width;
+    let fixed_width = spec.preprocessed_width();
+    let periods = spec.periodic_columns.len();
     use crate::air::native::{BaseInput, RowOffset};
     let offsets = [RowOffset::Current, RowOffset::Next];
     let main: [Vec<_>; 2] = offsets.map(|offset| {
@@ -172,7 +163,7 @@ where
         },
         periodic: &periodic,
     };
-    let mut builder = NativeValidationBuilder::new(air, sampled.valuation());
+    let mut builder = ValidationBuilder::new(air, sampled.valuation());
     lookup::LookupAir::eval(air, &frame, &mut builder);
     match builder.take_error() {
         Some(error) => Err(error),
@@ -180,61 +171,11 @@ where
     }
 }
 
-// LAYOUT
-// ================================================================================================
-
-/// Subset of the full `AirLayout` struct that [`validate`] actually consumes. Kept
-/// local so callers don't need to thread prover-only fields (permutation width,
-/// committed final count) through just to run the self-check.
-#[derive(Clone, Copy, Debug)]
-pub struct ValidateLayout {
-    pub preprocessed_width: usize,
-    pub trace_width: usize,
-    pub num_public_values: usize,
-    pub num_periodic_columns: usize,
-    pub permutation_width: usize,
-    pub num_permutation_challenges: usize,
-    pub num_permutation_values: usize,
-}
-
-pub type ValidationBuilder<'a> = NativeValidationBuilder<'a>;
-
-/// Validate a lookup subset whose test fixture only provides row dimensions.
-pub fn validate<A>(air: &A, layout: ValidateLayout) -> Result<(), ValidationError>
-where
-    for<'r> A: lookup::LookupAir<ValidationBuilder<'r>>,
-{
-    if layout.num_permutation_challenges < 2 {
-        return Err(ValidationError::Challenges {
-            declared: layout.num_permutation_challenges,
-        });
-    }
-    validate_rows(air, layout.trace_width, layout.preprocessed_width, layout.num_periodic_columns)
-}
-// EXTENSION TRAIT
-// ================================================================================================
-
-/// Extension trait that adapts [`validate`] into a method on any qualifying
-/// [`lookup::LookupAir`]. Call sites write `MyLookupAir.validate(layout)` instead of
-/// `validate(&MyLookupAir, layout)`.
-pub trait ValidateLookupAir {
-    fn validate(&self, layout: ValidateLayout) -> Result<(), ValidationError>;
-}
-
-impl<A> ValidateLookupAir for A
-where
-    for<'r> A: lookup::LookupAir<ValidationBuilder<'r>>,
-{
-    fn validate(&self, layout: ValidateLayout) -> Result<(), ValidationError> {
-        validate(self, layout)
-    }
-}
-
 /// Native top-level driver for the shared validation column/group/batch callbacks.
 ///
 /// Rows are borrowed separately by the declaration; callbacks retain symbolic expression trees
 /// directly.
-pub struct NativeValidationBuilder<'r> {
+pub struct ValidationBuilder<'r> {
     sym_challenges: Challenges<NativeExprEF>,
     row_valuation: RowValuation<'r>,
     column_idx: usize,
@@ -242,7 +183,7 @@ pub struct NativeValidationBuilder<'r> {
     error: Option<ValidationError>,
 }
 
-impl<'r> NativeValidationBuilder<'r> {
+impl<'r> ValidationBuilder<'r> {
     fn new<A>(air: &A, row_valuation: RowValuation<'r>) -> Self
     where
         A: lookup::LookupAir<Self>,
@@ -267,7 +208,7 @@ impl<'r> NativeValidationBuilder<'r> {
     }
 }
 
-impl<'r> lookup::LookupBuilder for NativeValidationBuilder<'r> {
+impl<'r> lookup::LookupBuilder for ValidationBuilder<'r> {
     type F = Felt;
     type Expr = NativeExpr;
     type ExprEF = NativeExprEF;
@@ -421,7 +362,7 @@ pub struct ValidationColumn<'c, 'r> {
     column_idx: usize,
     next_group_idx: usize,
     /// First group-level error observed while walking this column, drained by
-    /// [`NativeValidationBuilder::next_column`] after the closure returns.
+    /// [`ValidationBuilder::next_column`] after the closure returns.
     error: Option<ValidationError>,
 }
 
@@ -929,7 +870,7 @@ mod tests {
         ] {
             let probe = Probe::new(issue);
             let spec = spec();
-            let result = validate_native(&probe, &spec);
+            let result = validate_lookup(&probe, &spec);
             match issue {
                 Issue::None | Issue::PlainEncodedBatch => result.unwrap(),
                 Issue::GroupDegree => assert!(matches!(
@@ -977,13 +918,13 @@ mod tests {
         invalid.main_width = 0;
         invalid.aux_width = usize::MAX;
         assert!(matches!(
-            validate_native(&probe, &invalid),
+            validate_lookup(&probe, &invalid),
             Err(ValidationError::Spec(air::SpecError::EmptyMain))
         ));
         let mut invalid = spec();
         invalid.num_challenges = 1;
         assert!(matches!(
-            validate_native(&probe, &invalid),
+            validate_lookup(&probe, &invalid),
             Err(ValidationError::Challenges { declared: 1 })
         ));
         assert_eq!(probe.calls.get(), 0);

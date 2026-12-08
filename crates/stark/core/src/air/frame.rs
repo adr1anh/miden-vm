@@ -108,15 +108,6 @@ pub type Frame<'a, B> = AirFrame<'a, <B as AssertionSink>::Expr, <B as Assertion
 pub type Inputs<'a, B> =
     UniformInputs<'a, <B as AssertionSink>::Expr, <B as AssertionSink>::ExtExpr>;
 
-impl<E> super::WindowAccess<E> for Rows<'_, E> {
-    fn current_slice(&self) -> &[E] {
-        self.current
-    }
-    fn next_slice(&self) -> &[E] {
-        self.next
-    }
-}
-
 impl<'a, E> Rows<'a, E> {
     pub(crate) fn from_view(view: &p3_matrix::dense::RowMajorMatrixView<'a, E>) -> Self {
         assert_eq!(view.values.len(), 2 * view.width);

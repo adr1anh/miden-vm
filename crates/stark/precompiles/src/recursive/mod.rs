@@ -209,9 +209,12 @@ fn build_advice(
     // native stable (height, instance-index) order.
     let proof_order = proof_order_from_log_heights(&log_heights);
     let airs = ChipletAir::all();
-    if stark.all_aux_values.iter().zip(proof_order).any(|(values, air_index)| {
-        values.len() != <ChipletAir as LiftedAir<Felt, Challenge>>::num_aux_values(&airs[air_index])
-    }) {
+    if stark
+        .all_aux_values
+        .iter()
+        .zip(proof_order)
+        .any(|(values, air_index)| values.len() != airs[air_index].spec().num_exports)
+    {
         return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
             "unexpected proof-ordered aux-final group width",
         ));

@@ -4,12 +4,12 @@
 //! single degree-9 base constraint producing 8 quotient chunks, and 8 extension-field
 //! auxiliary columns (= 16 base-field columns with Goldilocks `ext_degree=2`).
 
-use p3_field::{Algebra, Field, PrimeCharacteristicRing};
+use p3_field::{Algebra, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::air::{
-    AirBuilder, AirKernel, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-    ProverAir, WindowAccess,
+    AirKernel, AirSpec, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs, LiftedAir,
+    ProverAir,
 };
 
 // ---------------------------------------------------------------------------
@@ -47,45 +47,34 @@ impl DummyMidenAir {
     }
 }
 
-/// Shared constraint logic: `local[0] * local[1] * ... * local[8] == 0`.
-fn eval_miden_constraints<AB: AirBuilder>(builder: &mut AB) {
-    let main = builder.main();
-    let local = main.current_slice();
-    let product = (0..9).fold(AB::Expr::ONE, |acc, j| acc * local[j].into());
-    builder.assert_zero(product);
-}
-
-// ---------------------------------------------------------------------------
-// Trait impls for lifted STARK path
-// ---------------------------------------------------------------------------
-
-impl<F> BaseAir<F> for DummyMidenAir {
-    fn width(&self) -> usize {
-        self.width
+impl<F: Field> LiftedAir<F> for DummyMidenAir {
+    fn spec(&self) -> AirSpec<'_, F> {
+        AirSpec {
+            main_width: self.width,
+            aux_width: self.num_aux_cols,
+            num_public_values: 0,
+            num_challenges: 2,
+            num_exports: self.num_aux_cols,
+            preprocessed: None,
+            periodic_columns: Default::default(),
+        }
     }
 }
 
-impl<F: Field, EF: Field> LiftedAir<F, EF> for DummyMidenAir {
-    fn num_randomness(&self) -> usize {
-        2
-    }
-
-    fn aux_width(&self) -> usize {
-        self.num_aux_cols
-    }
-
-    fn num_aux_values(&self) -> usize {
-        self.num_aux_cols
-    }
-}
-
-impl<F: Field, EF: Field> AirKernel<F, EF> for DummyMidenAir {
+impl<F: Field> AirKernel<F> for DummyMidenAir {
     type Prepared<B: Algebra<F>, E: Algebra<B>> = ();
 
     fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
-    fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
-        eval_miden_constraints(builder);
+    fn eval_row<S: AssertionSink<F = F>>(
+        &self,
+        frame: &Frame<'_, S>,
+        _: Inputs<'_, S>,
+        sink: &mut S,
+        _: &(),
+    ) {
+        let product = frame.main.current[..9].iter().cloned().product::<S::Expr>();
+        sink.assert_zero(product);
     }
 }
 

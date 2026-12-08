@@ -18,14 +18,14 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
     use miden_stark::lookup::build_lookup_fractions;
 
     use crate::vm::{
-        BaseAir, MidenAir,
+        LiftedAir, MidenAir,
         logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
     };
 
     let air = MidenAir::AND8_LOOKUP;
     let preprocessed = air.preprocessed_trace().expect("And8 lookup has a preprocessed table");
     let num_rows = preprocessed.height();
-    let width = air.width();
+    let width = air.spec().main_width;
     let mut main = RowMajorMatrix::new(
         (0..num_rows * width).map(|i| Felt::from_usize(i % 17 + 1)).collect(),
         width,
@@ -38,7 +38,7 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
         &air,
         &main,
         Some(&preprocessed),
-        &air.periodic_columns(),
+        &air.spec().periodic_columns,
         &lookup_challenges,
     );
     let (expected, sigma_prime) = accumulate_slow(&fractions);
@@ -61,11 +61,12 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
 
 #[test]
 fn borrowed_logup_rejects_missing_or_malformed_setup_windows() {
-    use crate::vm::BaseAir;
+    use crate::vm::LiftedAir;
 
     let air = crate::vm::MidenAir::AND8_LOOKUP;
-    let main = RowMajorMatrix::new(Felt::zero_vec(8 * air.width()), air.width());
-    let width = air.preprocessed_width();
+    let main =
+        RowMajorMatrix::new(Felt::zero_vec(8 * air.spec().main_width), air.spec().main_width);
+    let width = air.spec().preprocessed_width();
     let challenges = [QuadFelt::from_u32(7), QuadFelt::from_u32(13)];
     let assert_rejected = |air: crate::vm::MidenAir,
                            main: &RowMajorMatrix<Felt>,
@@ -104,7 +105,10 @@ fn borrowed_logup_rejects_missing_or_malformed_setup_windows() {
         assert_rejected(air, &main, preprocessed.as_ref(), expected);
     }
     let no_table_air = crate::vm::MidenAir::EIDOS_COMPRESSION;
-    let main = RowMajorMatrix::new(Felt::zero_vec(32 * no_table_air.width()), no_table_air.width());
+    let main = RowMajorMatrix::new(
+        Felt::zero_vec(32 * no_table_air.spec().main_width),
+        no_table_air.spec().main_width,
+    );
     let unexpected = RowMajorMatrix::new(Felt::zero_vec(32), 1);
     assert_rejected(no_table_air, &main, Some(&unexpected), "LogUp preprocessed presence");
 }

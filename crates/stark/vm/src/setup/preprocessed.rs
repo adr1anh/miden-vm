@@ -36,11 +36,7 @@ where
         TypeId::of::<SC>(),
         config.pcs().log_blowup(),
         config.lmcs().alignment(),
-        statement
-            .airs()
-            .iter()
-            .map(|air| AirKernel::<Felt, QuadFelt>::descriptor(air).fingerprint())
-            .collect(),
+        statement.airs().iter().map(|air| air.descriptor().fingerprint()).collect(),
     );
     // Hold the map lock only while finding the cell. Each setup initializes once, without
     // blocking cache hits or construction for other configurations and blowup factors.

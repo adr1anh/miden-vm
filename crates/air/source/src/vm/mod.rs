@@ -17,7 +17,7 @@ mod tests;
 
 pub use airs::{
     And8LookupAir, ChipletsAir, CoreAir, EidosCompressionAir, LOGUP_AUX_TRACE_WIDTH, MidenAir,
-    MidenAirBuilder, NativeMidenAirBuilder,
+    NativeMidenAirBuilder,
 };
 pub use constraints::{
     and8_lookup,
@@ -48,9 +48,8 @@ pub use miden_core::{
 pub use miden_stark::{
     StarkConfig,
     air::{
-        AirBuilder, AirKernel, BaseAir, ConstraintCounts, ConstraintDegrees, ExtensionBuilder,
-        LiftedAir, LiftedAirBuilder, MultiAir, PermutationAirBuilder, ProverAir, ProverStatement,
-        Statement,
+        AirKernel, ConstraintCounts, ConstraintDegrees, LiftedAir, MultiAir, ProverAir,
+        ProverStatement, Statement,
     },
     debug,
     pcs::PcsParams,

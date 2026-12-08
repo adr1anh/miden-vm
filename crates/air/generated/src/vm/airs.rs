@@ -1,6 +1,6 @@
 //! Production VM AIR adapters backed by build-generated evaluators.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::borrow::Cow;
 
 use miden_air_definitions::vm::{self as source, MidenAir as Source};
 use miden_core::{
@@ -10,8 +10,7 @@ use miden_core::{
 };
 use miden_stark::{
     air::{
-        AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
-        LiftedAirBuilder, ProverAir, UniformInputs,
+        AirKernel, AuxTrace, AuxTraceInputs, ConstraintDegrees, LiftedAir, ProverAir, UniformInputs,
     },
     lookup,
 };
@@ -22,12 +21,10 @@ mod descriptors {
     include!(concat!(env!("OUT_DIR"), "/descriptors.rs"));
 }
 
-include!(concat!(env!("OUT_DIR"), "/degrees.rs"));
-
 /// Production evaluator for an authored VM AIR.
 ///
-/// Constraint evaluation and degrees use build-generated code. Trace metadata, auxiliary-trace
-/// construction, and lookup interactions delegate to the authored definition.
+/// Constraint evaluation, degrees, and metadata use generated code. Auxiliary-trace
+/// construction and lookup interactions delegate to the authored definition.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct MidenAir(pub source::MidenAir);
 
@@ -56,42 +53,7 @@ impl MidenAir {
     }
 }
 
-impl BaseAir<Felt> for MidenAir {
-    fn width(&self) -> usize {
-        self.0.width()
-    }
-    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        self.0.preprocessed_trace()
-    }
-    fn preprocessed_width(&self) -> usize {
-        self.0.preprocessed_width()
-    }
-    fn num_public_values(&self) -> usize {
-        BaseAir::<Felt>::num_public_values(&self.0)
-    }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        self.0.periodic_columns()
-    }
-}
-impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        LiftedAir::<Felt, EF>::log_preprocessed_height(&self.0)
-    }
-
-    fn num_randomness(&self) -> usize {
-        LiftedAir::<Felt, EF>::num_randomness(&self.0)
-    }
-
-    fn aux_width(&self) -> usize {
-        LiftedAir::<Felt, EF>::aux_width(&self.0)
-    }
-
-    fn num_aux_values(&self) -> usize {
-        LiftedAir::<Felt, EF>::num_aux_values(&self.0)
-    }
-}
-
-crate::kernel::define_dispatch!(MidenAir, Source, VmPrepared, [<EF: ExtensionField<Felt>>] EF;
+crate::kernel::define_dispatch!(MidenAir, Source, VmPrepared;
     Core => (precompute_core, eval_core, CORE_PREPARED_TERMS),
     Chiplets => (precompute_chiplets, eval_chiplets, CHIPLETS_PREPARED_TERMS),
     EidosCompression => (precompute_eidos_compression, eval_eidos_compression, EIDOS_COMPRESSION_PREPARED_TERMS),

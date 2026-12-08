@@ -1,8 +1,8 @@
-//! Symbolic capture: run an AIR's `eval` against a recording builder and intern the
+//! Symbolic capture: run an AIR's `eval_row` against a symbolic sink and intern the
 //! resulting constraint expressions into a [`Graph`].
 //!
 //! Per crate invariant 1, capture that feeds artifact generation or oracle
-//! anchoring must receive an AIR whose `eval` routes to the hand-written
+//! anchoring must receive an AIR whose `eval_row` routes to the hand-written
 //! constraint definitions.
 //!
 //! The symbolic expressions form `Arc` trees; the walk memoizes on `Arc` pointer
@@ -15,12 +15,11 @@ use std::{collections::HashMap, sync::Arc};
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::BasedVectorSpace;
 use miden_stark::air::{
-    self, AirDescriptor, AirKernel, DescriptorError,
+    self, AirDescriptor, AirKernel, DescriptorError, Frame, Inputs, LiftedAir, SymbolicSink,
     native::{
         AuxInput, BaseInput, BaseLeaf as AirBaseLeaf, ExtLeaf as AirExtLeaf,
         SymbolicExpression as AirExpression, SymbolicExpressionExt as AirExpressionExt,
     },
-    symbolic::SymbolicAirBuilder,
 };
 
 use super::{
@@ -89,14 +88,14 @@ impl CapturedConstraints {
 /// See [`capture_into`] for semantics and panics.
 pub fn capture<A>(air: &A) -> (Graph, CapturedConstraints)
 where
-    A: AirKernel<Felt, EF>,
+    A: AirKernel<Felt>,
 {
     let (graph, constraints, _) = capture_checked(air).expect("invalid authored relation");
     (graph, constraints)
 }
 
 /// Derive compiler input and checked metadata from the same ordered assertions.
-pub fn capture_checked<A: AirKernel<Felt, EF>>(
+pub fn capture_checked<A: AirKernel<Felt>>(
     air: &A,
 ) -> Result<(Graph, CapturedConstraints, AirDescriptor<Felt>), DescriptorError> {
     let mut builder = GraphBuilder::new();
@@ -116,7 +115,7 @@ pub fn capture_checked<A: AirKernel<Felt, EF>>(
 /// Panics if the AIR uses main, preprocessed, or aux row offsets greater than 1.
 pub fn capture_into<A>(air: &A, builder: &mut GraphBuilder) -> CapturedConstraints
 where
-    A: AirKernel<Felt, EF>,
+    A: AirKernel<Felt>,
 {
     lower_native(air.capture::<EF>().expect("invalid authored relation"), builder).0
 }
@@ -126,28 +125,17 @@ where
 /// `eval` supplies the assertions to capture. For example, evaluating only the ordinary lookup
 /// adapter lets an analysis distinguish its assertions from the AIR's other extension constraints.
 /// The same handwritten-source requirement and row-offset restrictions as [`capture_into`] apply.
-pub fn capture_into_with<A>(
-    air: &A,
+pub fn capture_into_with(
+    air: &impl LiftedAir<Felt>,
     builder: &mut GraphBuilder,
-    eval: impl FnOnce(&mut SymbolicAirBuilder<Felt, EF>),
-) -> CapturedConstraints
-where
-    A: AirKernel<Felt, EF>,
-{
-    record(air, builder, eval).expect("invalid authored relation").0
-}
-
-fn record<A: AirKernel<Felt, EF>>(
-    air: &A,
-    builder: &mut GraphBuilder,
-    eval: impl FnOnce(&mut SymbolicAirBuilder<Felt, EF>),
-) -> Result<(CapturedConstraints, AirDescriptor<Felt>), DescriptorError> {
-    let spec = air.spec();
-    spec.validate()?;
-    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(spec.layout());
-    eval(&mut symbolic);
-    let capture = air::capture_recording(spec, &symbolic)?;
-    Ok(lower_native(capture, builder))
+    eval: impl FnOnce(
+        &Frame<'_, SymbolicSink<Felt, EF>>,
+        Inputs<'_, SymbolicSink<Felt, EF>>,
+        &mut SymbolicSink<Felt, EF>,
+    ),
+) -> CapturedConstraints {
+    let capture = air::capture_from_spec(air.spec(), eval).expect("invalid authored relation");
+    lower_native(capture, builder).0
 }
 
 fn lower_native(

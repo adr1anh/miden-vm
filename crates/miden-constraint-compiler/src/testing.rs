@@ -4,27 +4,22 @@ use std::collections::HashMap;
 
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::{Algebra, BasedVectorSpace, PrimeCharacteristicRing};
-use miden_stark::air::{
-    self, AirKernel,
-    symbolic::{AirLayout, SymbolicAirBuilder, SymbolicExpr, eval_air},
-};
+use miden_stark::air::{self, AirKernel};
 use p3_field::{PackedField, PackedValue};
 
 use crate::ir::{Class, Graph, Leaf, Node, OpKind};
 
-/// Degree of every assertion in each class, preserving its local order. This
-/// uses the builder's symbolic degree rules independently of the optimizer IR.
-pub fn constraint_degrees<A: AirKernel<Felt, QuadFelt>>(air: &A) -> [Vec<usize>; 2] {
-    let mut builder = SymbolicAirBuilder::<Felt>::new(air.air_layout());
-    eval_air(air, &mut builder);
-    [
-        builder.base_constraints().iter().map(SymbolicExpr::degree_multiple).collect(),
-        builder
-            .extension_constraints()
-            .iter()
-            .map(SymbolicExpr::degree_multiple)
-            .collect(),
-    ]
+/// Degree of every assertion in each class, independently of the optimizer IR.
+pub fn constraint_degrees<A: AirKernel<Felt>>(air: &A) -> [Vec<usize>; 2] {
+    let captured = air.capture::<QuadFelt>().expect("valid AIR capture");
+    let mut classes = [Vec::new(), Vec::new()];
+    for assertion in captured.assertions {
+        match assertion {
+            air::Assertion::Base(expression) => classes[0].push(expression.degree_multiple()),
+            air::Assertion::Extension(expression) => classes[1].push(expression.degree_multiple()),
+        }
+    }
+    classes
 }
 
 /// Canonical id per node: a second hash-cons pass with `Add`/`Mul` children
@@ -149,7 +144,7 @@ where
     P: PackedField<Scalar = Felt>,
     PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
 {
-    pub fn new(layout: AirLayout, seed: u64) -> Self {
+    pub fn new(spec: &air::AirSpec<'_, Felt>, seed: u64) -> Self {
         let base = |leaf| {
             P::from_fn(|lane| {
                 leaf_value(seed.wrapping_add(lane as u64), leaf).as_basis_coefficients_slice()[0]
@@ -165,34 +160,28 @@ where
         };
         Self {
             main: core::array::from_fn(|offset| {
-                (0..layout.main_width).map(|index| base(Leaf::Main { offset, index })).collect()
+                (0..spec.main_width).map(|index| base(Leaf::Main { offset, index })).collect()
             }),
             preprocessed: core::array::from_fn(|offset| {
-                (0..layout.preprocessed_width)
+                (0..spec.preprocessed_width())
                     .map(|index| base(Leaf::Preprocessed { offset, index }))
                     .collect()
             }),
             aux: core::array::from_fn(|offset| {
-                (0..layout.permutation_width)
-                    .map(|index| ext(Leaf::Aux { offset, index }))
-                    .collect()
+                (0..spec.aux_width).map(|index| ext(Leaf::Aux { offset, index })).collect()
             }),
-            public: (0..layout.num_public_values)
+            public: (0..spec.num_public_values)
                 .map(|index| {
                     P::broadcast(
                         leaf_value(seed, Leaf::Public(index)).as_basis_coefficients_slice()[0],
                     )
                 })
                 .collect(),
-            periodic: (0..layout.num_periodic_columns)
+            periodic: (0..spec.periodic_columns.len())
                 .map(|index| base(Leaf::Periodic(index)))
                 .collect(),
-            challenges: (0..layout.num_permutation_challenges)
-                .map(|index| ext(Leaf::Challenge(index)))
-                .collect(),
-            values: (0..layout.num_permutation_values)
-                .map(|index| ext(Leaf::PermValue(index)))
-                .collect(),
+            challenges: (0..spec.num_challenges).map(|index| ext(Leaf::Challenge(index))).collect(),
+            values: (0..spec.num_exports).map(|index| ext(Leaf::PermValue(index))).collect(),
             selectors: [base(Leaf::IsFirst), base(Leaf::IsLast), base(Leaf::IsTransition)],
         }
     }
@@ -278,7 +267,7 @@ where
 
 /// Compare scalar/SIMD evaluations with independently captured graph values,
 /// including global assertion order and class. Packed lanes receive distinct full-field inputs.
-pub fn assert_concrete_evaluation<A: AirKernel<Felt, QuadFelt>>(
+pub fn assert_concrete_evaluation<A: AirKernel<Felt>>(
     air: &A,
     graph: &Graph,
     captured: &crate::ir::CapturedConstraints,
@@ -286,8 +275,9 @@ pub fn assert_concrete_evaluation<A: AirKernel<Felt, QuadFelt>>(
 ) {
     type P = <Felt as miden_crypto::field::Field>::Packing;
     type PE = <QuadFelt as miden_crypto::field::ExtensionField<Felt>>::ExtensionPacking;
-    let scalar_inputs = EvaluationInputs::<Felt, QuadFelt>::new(air.air_layout(), seed);
-    let packed_inputs = EvaluationInputs::<P, PE>::new(air.air_layout(), seed);
+    let spec = air.spec();
+    let scalar_inputs = EvaluationInputs::<Felt, QuadFelt>::new(&spec, seed);
+    let packed_inputs = EvaluationInputs::<P, PE>::new(&spec, seed);
     let mut scalar = EvaluationBuilder::new();
     let uniforms = scalar_inputs.uniforms();
     air.eval_row(&scalar_inputs.frame(), uniforms, &mut scalar, &air.prepare(uniforms));
@@ -344,17 +334,14 @@ pub fn assert_concrete_evaluation<A: AirKernel<Felt, QuadFelt>>(
 
 /// Times scalar and packed row evaluation with prepared data and reused input/output allocations.
 /// Build in release mode; preparation, input generation and graph capture are outside the timer.
-pub fn time_evaluation<A: AirKernel<Felt, QuadFelt>>(
-    air: &A,
-    iterations: usize,
-) -> [std::time::Duration; 2] {
+pub fn time_evaluation<A: AirKernel<Felt>>(air: &A, iterations: usize) -> [std::time::Duration; 2] {
     fn measure<A, P, PE>(air: &A, iterations: usize) -> std::time::Duration
     where
-        A: AirKernel<Felt, QuadFelt>,
+        A: AirKernel<Felt>,
         P: PackedField<Scalar = Felt>,
         PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
     {
-        let inputs = EvaluationInputs::<P, PE>::new(air.air_layout(), 0x243f6a8885a308d3);
+        let inputs = EvaluationInputs::<P, PE>::new(&air.spec(), 0x243f6a8885a308d3);
         let mut builder = EvaluationBuilder::new();
         let frame = inputs.frame();
         let uniforms = inputs.uniforms();
