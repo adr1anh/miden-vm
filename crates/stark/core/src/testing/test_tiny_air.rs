@@ -3,14 +3,14 @@
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 
-use p3_field::{Algebra, PrimeCharacteristicRing};
+use p3_field::{Algebra, ExtensionField, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     ProverInstance, VerifierError, VerifierInstance,
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, InstanceError, LiftedAir, LiftedAirBuilder,
-        ProverStatement, Statement, WindowAccess,
+        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, InstanceError,
+        LiftedAir, LiftedAirBuilder, ProverStatement, Statement, WindowAccess,
     },
     domain::DomainError,
     order::{ShapeError, TraceOrder},
@@ -85,21 +85,6 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
         1
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        let (mut trace, values) = tiny_aux(
-            main,
-            challenges[0] + QuadFelt::from(air_inputs.iter().copied().sum::<Felt>()),
-        );
-        trace.values[0] += QuadFelt::from(self.aux_offset);
-        (trace, values)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let public_sum = builder
@@ -140,11 +125,25 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
     }
 }
 
+impl AirWitness<Felt> for TinyAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        let (mut trace, values) = tiny_aux(
+            inputs.main,
+            inputs.challenges[0] + EF::from(inputs.public_values.iter().copied().sum::<Felt>()),
+        );
+        trace.values[0] += EF::from(self.aux_offset);
+        AuxTrace { columns: trace, exports: values }
+    }
+}
+
 /// Aux build for TinyAir: aux column = challenge^{4^row}.
-fn tiny_aux(
+fn tiny_aux<EF: ExtensionField<Felt>>(
     main: &RowMajorMatrix<Felt>,
-    challenge: QuadFelt,
-) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+    challenge: EF,
+) -> (RowMajorMatrix<EF>, Vec<EF>) {
     let height = main.height();
 
     let mut col_values = Vec::with_capacity(height);

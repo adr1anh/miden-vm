@@ -16,15 +16,12 @@
 //! layer and consuming relations establish parameter validity, including `b ≠ 0` and the uint
 //! bindings under `bound_ptr`.
 
-use alloc::vec::Vec;
-
 use miden_core::{
     Felt,
-    field::{PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
+    field::{ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup,
@@ -95,16 +92,6 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupsAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        miden_stark::lookup::build_logup_aux_trace(&EcGroupsAir, main, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         eval_main(builder, 0);
 
@@ -112,6 +99,15 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupsAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl AirWitness<Felt> for EcGroupsAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        miden_stark::lookup::build_logup_aux_trace(self, inputs)
     }
 }
 

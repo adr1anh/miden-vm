@@ -9,7 +9,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::{BaseAir, LiftedAir},
+    air::{AirWitness, AuxTrace, AuxTraceInputs, BaseAir},
     lookup::debug::{ValidateLayout, ValidateLookupAir},
 };
 
@@ -268,7 +268,14 @@ fn build_aux(
 ) -> (RowMajorMatrix<Felt>, RowMajorMatrix<QuadFelt>, QuadFelt) {
     let main = generate_trace(requires);
     let flat = test_alpha_beta();
-    let (aux, aux_values) = BytePairLutAir.build_aux_trace(&main, &[], &[], &flat);
+    let AuxTrace { columns: aux, exports: aux_values } =
+        BytePairLutAir.build_aux_trace(AuxTraceInputs {
+            main: &main,
+            preprocessed: Some(&preprocessed_table()),
+            public_values: &[],
+            statement: &[],
+            challenges: &flat,
+        });
     assert_eq!(aux_values.len(), 1, "byte-pair table exposes one centered residue");
     (main, aux, aux_values[0])
 }

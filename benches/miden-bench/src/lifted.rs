@@ -4,7 +4,10 @@ use std::fmt;
 
 use miden_stark::{
     ProverInstance, StarkConfig, VerifierInstance,
-    air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, ProverStatement, Statement},
+    air::{
+        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, MultiAir,
+        ProverStatement, Statement,
+    },
     testing::airs::{blake3::LiftedBlake3Air, keccak::LiftedKeccakAir, miden::DummyMidenAir},
 };
 use p3_field::{Algebra, ExtensionField, Field, PrimeField64, TwoAdicField};
@@ -60,25 +63,27 @@ impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedBenchAir {
         }
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        // All-zero aux trace of the AIR's declared width.
-        let aux_width = LiftedAir::<F, EF>::aux_width(self);
-        let num_aux_values = LiftedAir::<F, EF>::num_aux_values(self);
-        let aux = RowMajorMatrix::new(EF::zero_vec(main.height() * aux_width), aux_width);
-        (aux, EF::zero_vec(num_aux_values))
-    }
-
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         match self {
             Self::Keccak(a) => LiftedAir::<F, EF>::eval(a, builder, &()),
             Self::Blake3(a) => LiftedAir::<F, EF>::eval(a, builder, &()),
             Self::Miden(a) => LiftedAir::<F, EF>::eval(a, builder, &()),
+        }
+    }
+}
+
+impl<F: PrimeField64> AirWitness<F> for LiftedBenchAir {
+    fn build_aux_trace<EF: ExtensionField<F>>(
+        &self,
+        inputs: AuxTraceInputs<'_, F, EF>,
+    ) -> AuxTrace<EF> {
+        // All-zero aux trace of the AIR's declared width.
+        let aux_width = LiftedAir::<F, EF>::aux_width(self);
+        let num_aux_values = LiftedAir::<F, EF>::num_aux_values(self);
+        let aux = RowMajorMatrix::new(EF::zero_vec(inputs.main.height() * aux_width), aux_width);
+        AuxTrace {
+            columns: aux,
+            exports: EF::zero_vec(num_aux_values),
         }
     }
 }

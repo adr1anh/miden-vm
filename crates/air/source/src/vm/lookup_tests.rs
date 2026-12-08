@@ -5,10 +5,8 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::LiftedAir,
-    lookup::{
-        Challenges, accumulate_slow, build_logup_aux_trace, build_logup_aux_trace_with_width,
-    },
+    air::{AirWitness, AuxTrace, AuxTraceInputs, BaseAir},
+    lookup::{Challenges, accumulate_slow},
 };
 
 use crate::vm::Felt;
@@ -19,7 +17,7 @@ use crate::vm::Felt;
 /// boundaries and the cyclic closing edge.
 #[test]
 fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
-    use miden_stark::{air::BaseAir, lookup::build_lookup_fractions};
+    use miden_stark::lookup::build_lookup_fractions;
 
     use crate::vm::{
         MidenAir,
@@ -46,29 +44,17 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
         &lookup_challenges,
     );
     let (expected, sigma_prime) = accumulate_slow(&fractions);
-    let (actual, aux_values) = build_logup_aux_trace(&air, &main, &challenges);
-    let borrowed =
-        air.build_aux_trace_with_preprocessed(&main, Some(&preprocessed), &[], &[], &challenges);
-    assert_eq!(borrowed.0.values, actual.values);
-    assert_eq!(borrowed.1, aux_values);
+    let AuxTrace { columns: actual, exports: aux_values } = air.build_aux_trace(AuxTraceInputs {
+        main: &main,
+        preprocessed: Some(&preprocessed),
+        public_values: &[],
+        statement: &[],
+        challenges: &challenges,
+    });
     assert_eq!(aux_values, [sigma_prime]);
     assert_eq!(actual.height(), num_rows);
     assert_eq!(actual.width(), expected.len());
-    let output_width = actual.width() + 2;
-    let (padded, padded_sums) = build_logup_aux_trace_with_width(
-        &air,
-        &main,
-        Some(&preprocessed),
-        &challenges,
-        output_width,
-    );
-    assert_eq!(padded.height(), num_rows);
-    assert_eq!(padded.width(), output_width);
-    assert_eq!(padded_sums, aux_values);
     for (row_idx, row) in actual.values.chunks_exact(actual.width()).enumerate() {
-        let padded_row = &padded.values[row_idx * output_width..(row_idx + 1) * output_width];
-        assert_eq!(&padded_row[..actual.width()], row);
-        assert_eq!(&padded_row[actual.width()..], &[QuadFelt::ZERO; 2]);
         for (column, &value) in row.iter().enumerate() {
             assert_eq!(value, expected[column][row_idx], "row {row_idx}, column {column}");
         }
@@ -76,22 +62,7 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
 }
 
 #[test]
-#[should_panic(expected = "auxiliary trace width must accommodate all LogUp columns")]
-fn logup_rejects_width_smaller_than_lookup_columns() {
-    use miden_stark::air::BaseAir;
-
-    let air = crate::vm::MidenAir::EIDOS_COMPRESSION;
-    let main = RowMajorMatrix::new(Felt::zero_vec(32 * air.width()), air.width());
-    let challenges = [QuadFelt::from_u32(7), QuadFelt::from_u32(13)];
-    let lookup_width = air.column_shape().len();
-    assert!(lookup_width > 1);
-    let _ = build_logup_aux_trace_with_width(&air, &main, None, &challenges, lookup_width - 1);
-}
-
-#[test]
 fn borrowed_logup_rejects_missing_or_malformed_setup_windows() {
-    use miden_stark::air::BaseAir;
-
     let air = crate::vm::MidenAir::AND8_LOOKUP;
     let main = RowMajorMatrix::new(Felt::zero_vec(8 * air.width()), air.width());
     let width = air.preprocessed_width();
@@ -101,7 +72,13 @@ fn borrowed_logup_rejects_missing_or_malformed_setup_windows() {
                            preprocessed: Option<&RowMajorMatrix<Felt>>,
                            expected: &str| {
         let error = std::panic::catch_unwind(|| {
-            air.build_aux_trace_with_preprocessed(main, preprocessed, &[], &[], &challenges)
+            air.build_aux_trace(AuxTraceInputs {
+                main,
+                preprocessed,
+                public_values: &[],
+                statement: &[],
+                challenges: &challenges,
+            })
         })
         .expect_err("invalid setup must fail before fraction accumulation");
         let message = error

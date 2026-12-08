@@ -25,7 +25,7 @@ use miden_crypto::field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use super::{Challenges, LookupAir, ProverLookupBuilder, prover::build_lookup_fraction_chunk};
-use crate::air::LiftedAir;
+use crate::air::{AuxTrace, AuxTraceInputs, LiftedAir};
 
 /// Rows per chunk for fraction accumulation and centered scanning.
 pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
@@ -35,71 +35,29 @@ pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
 
 /// Build the LogUp auxiliary columns and their normalized sum `sigma_prime = sigma / num_rows`.
 ///
-/// The matrix has `main.height()` rows and `air.column_shape().len()` columns.
-/// Returns `(aux_trace, vec![sigma_prime])`. The first two `challenges` are `alpha` and `beta`,
-/// in the same order as the constraint builder. Each task collects and accumulates one row
-/// chunk, releasing its fractions before the global centered prefix scan.
-pub fn build_logup_aux_trace<A, F, EF>(
-    air: &A,
-    main: &RowMajorMatrix<F>,
-    challenges: &[EF],
-) -> (RowMajorMatrix<EF>, Vec<EF>)
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
-    for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
-{
-    let preprocessed = air.preprocessed_trace();
-    build_logup_aux_trace_with_preprocessed(air, main, preprocessed.as_ref(), challenges)
-}
-
-/// Build a LogUp auxiliary trace from a setup trace already held by the prover.
+/// The legacy layout field is independent of the field used for the witness.
+/// The first two challenges are `alpha` and `beta`. The caller supplies the fixed table
+/// declared by the AIR. Each task releases its fractions before the global centered scan.
 ///
-/// Returns the auxiliary trace and normalized sum described by [`build_logup_aux_trace`], using
-/// the same challenge ordering.
-/// `preprocessed` must be the trace declared by `air`, or `None` when the AIR
-/// has no preprocessed columns.
-pub fn build_logup_aux_trace_with_preprocessed<A, F, EF>(
-    air: &A,
-    main: &RowMajorMatrix<F>,
-    preprocessed: Option<&RowMajorMatrix<F>>,
-    challenges: &[EF],
-) -> (RowMajorMatrix<EF>, Vec<EF>)
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
-    for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
-{
-    let aux_width = air.column_shape().len();
-    build_logup_aux_trace_with_width(air, main, preprocessed, challenges, aux_width)
-}
-
-/// Build a LogUp auxiliary trace with the requested final width.
-///
-/// The matrix has `main.height()` rows and `aux_width` columns. LogUp columns occupy the prefix
-/// `0..air.column_shape().len()`. Any trailing columns are zero-filled and excluded from the
-/// LogUp recurrence and its normalized sum. The caller fills any trailing registers, and the
-/// owning AIR supplies their constraints. The return value, setup trace and challenges follow
-/// [`build_logup_aux_trace_with_preprocessed`].
+/// The returned matrix has the full declared auxiliary width. The lookup columns occupy
+/// its prefix, with any remaining registers initialized to zero for the caller to fill.
+/// The only export is the normalized sum over the lookup prefix.
 ///
 /// # Panics
 ///
-/// Panics if `aux_width` is smaller than `air.column_shape().len()`.
-pub fn build_logup_aux_trace_with_width<A, F, EF>(
+/// Panics for empty traces, inconsistent fixed tables or insufficient auxiliary width.
+pub fn build_logup_aux_trace<A, F, EF, LayoutEF>(
     air: &A,
-    main: &RowMajorMatrix<F>,
-    preprocessed: Option<&RowMajorMatrix<F>>,
-    challenges: &[EF],
-    aux_width: usize,
-) -> (RowMajorMatrix<EF>, Vec<EF>)
+    inputs: AuxTraceInputs<'_, F, EF>,
+) -> AuxTrace<EF>
 where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: LiftedAir<F, LayoutEF>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
 {
+    let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
+    let aux_width = air.aux_width();
     let _span = tracing::trace_span!(target: "miden::vm::prove", "build_aux_trace_logup").entered();
 
     debug_assert!(
@@ -162,7 +120,10 @@ where
     });
 
     let sigma_prime = write_centered_accumulator(&row_totals, &mut output, aux_width);
-    (RowMajorMatrix::new(output, aux_width), vec![sigma_prime])
+    AuxTrace {
+        columns: RowMajorMatrix::new(output, aux_width),
+        exports: vec![sigma_prime],
+    }
 }
 
 // LOOKUP FRACTIONS
@@ -726,9 +687,7 @@ mod tests {
         }
     }
 
-    /// Minimal `LookupAir` used to drive `LookupFractions::from_shape` without pulling in the
-    /// real Miden AIR. Only `column_shape()` is relevant; the other methods return sentinel values
-    /// and `eval` is a no-op.
+    /// Minimal lookup fixture with two declared lookup columns and an undersized auxiliary trace.
     struct FakeAir {
         shape: [usize; 2],
     }
@@ -744,6 +703,42 @@ mod tests {
             0
         }
         fn eval(&self, _builder: &mut LB) {}
+    }
+
+    impl crate::air::BaseAir<Felt> for FakeAir {
+        fn width(&self) -> usize {
+            1
+        }
+    }
+    impl LiftedAir<Felt, QuadFelt> for FakeAir {
+        type EvalData<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
+        fn eval<AB: crate::air::LiftedAirBuilder<F = Felt>>(&self, _: &mut AB, _: &()) {}
+
+        fn aux_width(&self) -> usize {
+            1
+        }
+        fn num_randomness(&self) -> usize {
+            2
+        }
+        fn num_aux_values(&self) -> usize {
+            1
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "auxiliary trace width must accommodate all LogUp columns")]
+    fn logup_rejects_width_smaller_than_lookup_columns() {
+        let air = FakeAir { shape: [1, 1] };
+        build_logup_aux_trace(
+            &air,
+            AuxTraceInputs {
+                main: &RowMajorMatrix::new(vec![Felt::ZERO; 2], 1),
+                preprocessed: None,
+                public_values: &[],
+                statement: &[],
+                challenges: &[QuadFelt::ONE; 2],
+            },
+        );
     }
 
     fn fixture(shape: [usize; 2], num_rows: usize) -> LookupFractions<Felt, QuadFelt> {

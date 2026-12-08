@@ -2,13 +2,13 @@
 
 use alloc::{vec, vec::Vec};
 
-use p3_field::{Algebra, PrimeCharacteristicRing};
+use p3_field::{Algebra, ExtensionField, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
-        ProverStatement, Statement, WindowAccess,
+        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
+        LiftedAirBuilder, MultiAir, ProverStatement, Statement, WindowAccess,
     },
     lmcs::Lmcs,
     testing::configs::goldilocks_poseidon2::{
@@ -55,23 +55,6 @@ impl LiftedAir<Felt, QuadFelt> for PaddingAir {
         0
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        // Column 0 holds the challenge; the rest pad with zeros up to `aux_width`.
-        let challenge = challenges[0];
-        let mut values = Vec::with_capacity(main.height() * self.aux_width);
-        for _ in 0..main.height() {
-            values.push(challenge);
-            values.extend(core::iter::repeat_n(QuadFelt::ZERO, self.aux_width - 1));
-        }
-        (RowMajorMatrix::new(values, self.aux_width), vec![])
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let start = builder.public_values()[0];
@@ -86,6 +69,25 @@ impl LiftedAir<Felt, QuadFelt> for PaddingAir {
         let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
         builder.when_first_row().assert_eq_ext(aux_local[0].into(), challenge);
         builder.when_transition().assert_eq_ext(aux_next[0].into(), aux_local[0].into());
+    }
+}
+
+impl AirWitness<Felt> for PaddingAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        // Column 0 holds the challenge; the rest pad with zeros up to `aux_width`.
+        let challenge = inputs.challenges[0];
+        let mut values = Vec::with_capacity(inputs.main.height() * self.aux_width);
+        for _ in 0..inputs.main.height() {
+            values.push(challenge);
+            values.extend(core::iter::repeat_n(EF::ZERO, self.aux_width - 1));
+        }
+        AuxTrace {
+            columns: RowMajorMatrix::new(values, self.aux_width),
+            exports: vec![],
+        }
     }
 }
 
