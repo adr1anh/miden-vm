@@ -10,6 +10,8 @@ use miden_stark::air::{
 };
 use p3_field::Algebra;
 
+// The shared emitter imports field constants even for fixtures without literals.
+#[allow(unused_imports)]
 mod preparation_fixture {
     include!("fixtures/prepared_evaluators.rs");
 }
