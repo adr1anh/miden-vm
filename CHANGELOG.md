@@ -6,8 +6,12 @@
 
 #### Changes
 
+- [BREAKING] ACE builders take `LayoutKind` directly. Quotient widths come from `AirAnalysis::max_quotient_chunks`. Read raw degree multiples through `descriptor().analysis().raw_degrees()`.
 - [BREAKING] Implement `AirWitness<F>` and let `build_aux_trace` infer the extension field from the challenges. Pass `AuxTraceInputs` with the borrowed fixed table and read the resulting `AuxTrace` columns and exports.
-- [BREAKING] Moved preparation, row evaluation and degree analysis to `AirKernel`. Implement `LiftedAir` for layout metadata. Preparation now takes `UniformInputs` and returns `AirKernel::Prepared<E>`.
+- [BREAKING] Implement `Air::spec` and `Air::eval` to author an AIR. Fixed tables and auxiliary traces are built by `AirWitness`. Every `Air` automatically implements `AirKernel` for direct execution. Optimized kernels implement `AirKernel` and bind inputs with `EvaluationSession::bind`. The compiler and ACE require authored AIRs.
+- [BREAKING] Unified auxiliary witness construction in `ProverAir::build_aux_trace`. Pass `AuxTraceInputs` with the borrowed fixed table and read the resulting `AuxTrace` columns and exports.
+- [BREAKING] Implement `LiftedAir::spec` and `Air::eval` to author an AIR. Every `Air` automatically implements `AirKernel` for direct execution. Optimized kernels implement `AirKernel` and bind inputs with `EvaluationSession::bind`. The compiler and ACE require authored AIRs.
+- [BREAKING] Removed the batch comparison and the Keccak and BLAKE3 AIR workloads from the benchmark CLI. The default workload is `miden:18`.
 - [BREAKING] Lookup declarations read borrowed expressions through `LookupFrame`. Declare degrees on groups and columns. Use encoded batches for shared denominator arithmetic.
 - [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
 - [BREAKING] Configure `miden-vm` with `miden-vm.toml`, `--config PATH` and repeatable `--set KEY=VALUE`. Execution and proving limits, display settings and bundle release mode replace their dedicated flags. The CLI now uses Eidos for proving by default. Set `proving.hasher = "blake3-256"` to keep the former hash selection. See the [migration table](docs/src/usage.md#migrating-command-lines) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
