@@ -58,10 +58,11 @@ use thiserror::Error;
 use crate::{
     StarkConfig,
     air::{AirFrame, BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, Rows, Statement},
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    domain::{Coset, DomainError},
     lmcs::Lmcs,
     order::{ShapeError, TraceOrder},
     pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
+    plan::ExecutionPlan,
     preprocessed::PreprocessedValidationError,
     proof::{StarkDigest, StarkProofData},
     transcript::{Channel, TranscriptError, VerifierChannel, VerifierTranscript},
@@ -250,25 +251,19 @@ where
         proof.log_trace_heights.clone(),
     )?;
 
-    // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
-    // heights — the same ones the prover used.
-    let preprocessed_trace_to_air =
-        trace_order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
-    let air_to_preprocessed_trace =
-        trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
-
+    let log_blowup = config.pcs().log_blowup();
+    let log_max_trace_height = trace_order.max_log_height();
+    let ExecutionPlan {
+        preprocessed_trace_to_air,
+        air_to_preprocessed_trace,
+        max_log_quotient_degree,
+        max_lde_domain,
+        domains: instance_domains,
+        ..
+    } = ExecutionPlan::new::<EF, _>(statement.airs(), &trace_order, log_blowup)?;
     let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
     let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
     let air_inputs = statement.air_inputs();
-
-    let log_blowup = config.pcs().log_blowup();
-    let log_max_trace_height = trace_order.max_log_height();
-    let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
-    let instance_domains: Vec<_> = trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
-        .collect::<Result<_, _>>()?;
 
     // Observe the preprocessed commitment first (when present); mirrors the
     // prover. It is a trusted statement input, not read from the proof.
@@ -282,23 +277,6 @@ where
     trace_order.observe_shape::<F, _>(&mut challenger);
 
     let mut channel = VerifierTranscript::from_data(challenger, &proof.transcript);
-
-    // Infer constraint degree from symbolic AIR analysis (max across all AIRs).
-    // NOTE: `log_quotient_degree` runs symbolic eval and may panic if the AIR is
-    // invalid. The AIR is trusted (see `crate::air::debug::assert_multi_air_valid`
-    // for the debug-only structural check).
-    let max_log_quotient_degree = proof_ordered_airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .max()
-        .expect("TraceOrder construction rejects empty AIR sets");
-    if max_log_quotient_degree > log_blowup {
-        return Err(DomainError::ConstraintDegreeTooHigh {
-            log_quotient: max_log_quotient_degree,
-            log_blowup,
-        }
-        .into());
-    }
 
     // Pair the max LDE domain with the constraint degree for the constraint layer.
     let max_eval_domain = max_lde_domain.evaluation_domain(max_log_quotient_degree);

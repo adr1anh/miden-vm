@@ -13,6 +13,10 @@ use miden_stark::air::{
     MultiAir, ProverAir, ReductionError, UniformInputs,
 };
 
+mod descriptors {
+    include!(concat!(env!("OUT_DIR"), "/pvm_descriptors.rs"));
+}
+
 include!(concat!(env!("OUT_DIR"), "/pvm_degrees.rs"));
 
 #[allow(clippy::eq_op)]
@@ -168,6 +172,10 @@ impl AirKernel<Felt, QuadFelt> for ChipletAir {
         }
     }
 
+    fn descriptor(&self) -> Cow<'_, miden_stark::air::AirDescriptor<Felt>> {
+        Cow::Borrowed(descriptors::get(*self))
+    }
+
     fn constraint_degree(&self) -> ConstraintDegrees {
         generated_degrees(*self)
     }
@@ -199,6 +207,9 @@ impl MultiAir<Felt, QuadFelt> for ChipletMultiAir {
     type Air = ChipletAir;
     fn airs(&self) -> &[ChipletAir] {
         &self.airs
+    }
+    fn max_quotient_chunks(&self) -> Option<usize> {
+        Some(super::protocol::PROTOCOL.num_quotient_chunks)
     }
     fn eval_external(
         &self,

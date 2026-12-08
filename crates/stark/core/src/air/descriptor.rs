@@ -6,7 +6,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 use thiserror::Error;
 
 use super::{
-    AirSpec, SpecError,
+    AirSpec, ConstraintLayout, SpecError,
     analysis::{AirAnalysis, AnalysisError, analyze_with_identity},
     capture::{Assertion, RawCapture, SymbolicSink, capture_raw_from_spec},
 };
@@ -68,6 +68,10 @@ impl<F: Field> AirDescriptor<F> {
 
     pub fn analysis(&self) -> &AirAnalysis {
         &self.analysis
+    }
+
+    pub(crate) fn into_layout(self) -> ConstraintLayout {
+        self.analysis.into_layout()
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {

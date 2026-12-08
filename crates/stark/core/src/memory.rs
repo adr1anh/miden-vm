@@ -8,11 +8,10 @@
 //! allocations such as FRI, DEEP, and per-AIR scratch. This is a capacity estimate, not a bound
 //! on total process RSS or concurrent proofs and cached setups for other configurations.
 
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
     air::{LiftedAir, MultiAir},
-    log_quotient_degree,
     pcs::PcsParams,
 };
 
@@ -60,7 +59,7 @@ where
 /// Shared proof and preprocessing costs, independent of the supplied heights.
 fn shared_memory_costs<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<(u64, u64)>
 where
-    F: Field,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
@@ -68,22 +67,20 @@ where
     if airs.is_empty() {
         return Some((0, 0));
     }
-    let mut log_degree = 0u8;
     let mut has_preprocessed = false;
     for air in airs {
         // Reject unrepresentable trace geometry before degree inference can allocate.
         let cost = air_memory_cost::<F, EF, _>(air, params)?;
         has_preprocessed |= cost.has_preprocessed;
-        log_degree = log_degree.max(log_quotient_degree::<F, EF, _>(air));
     }
+    let quotient_chunks = multi_air.max_quotient_chunks()?;
     let extension_bytes = u64::try_from(size_of::<F>())
         .ok()?
         .checked_mul(u64::try_from(EF::DIMENSION).ok()?)?;
     let blowup = 1u64.checked_shl(u32::from(params.log_blowup()))?;
-    let quotient_degree = 1u64.checked_shl(u32::from(log_degree))?;
     // Three proof trees coexist. Each is built separately, so charge one leaf scratch buffer.
     let proof_bytes_per_max_row = extension_bytes
-        .checked_mul(quotient_degree)?
+        .checked_mul(u64::try_from(quotient_chunks).ok()?)?
         .checked_add(PROOF_LMCS_TREES_AT_PEAK * TREE_BYTES_PER_LEAF + EXTRA_LEAF_SCRATCH_BYTES)?
         .checked_mul(blowup)?;
     let setup_bytes_per_preprocessed_row = if has_preprocessed {
@@ -134,7 +131,7 @@ pub fn prover_peak_bytes<F, EF, MA>(
     params: &PcsParams,
 ) -> Option<u64>
 where
-    F: Field,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
@@ -161,7 +158,7 @@ pub fn max_any_height_for_budget<F, EF, MA>(
     params: &PcsParams,
 ) -> usize
 where
-    F: Field,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
@@ -247,7 +244,7 @@ impl<const N: usize> ProverMemoryModel<N> {
     /// Returns `None` on arithmetic overflow or if the relation does not contain exactly `N` AIRs.
     pub fn from_multi_air<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<Self>
     where
-        F: Field,
+        F: TwoAdicField,
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
     {
@@ -327,6 +324,7 @@ mod tests {
     use super::*;
     use crate::{
         air::{AirKernel, BaseAir, LiftedAirBuilder, WindowAccess},
+        log_quotient_degree,
         testing::configs::{Felt, QuadFelt},
     };
 

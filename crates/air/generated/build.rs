@@ -36,6 +36,27 @@ fn main() {
         })
         .collect();
     write("evaluators.rs", emit_optimized_module("", &evals));
+    use miden_constraint_compiler::backend::rust_descriptor::{AirDescriptorEmitter, emit_module};
+    let descriptors: Vec<_> = captured
+        .iter()
+        .map(|(air, c)| (air, c))
+        .map(|(air, c)| AirDescriptorEmitter {
+            name: air.file_token(),
+            air_label: air.file_token(),
+            descriptor: c.descriptor(),
+        })
+        .collect();
+    let mut data = emit_module("", &descriptors);
+    data.push_str(
+        "pub(super) fn get(air: super::MidenAir) -> &'static AirDescriptor<Felt> { match air.0 {",
+    );
+    for (air, _) in captured.iter().map(|(air, c)| (air, c)) {
+        let token = air.file_token();
+        let variant = air.name();
+        data.push_str(&format!("super::source::MidenAir::{variant} => {{ static VALUE: miden_utils_sync::LazyLock<AirDescriptor<Felt>> = miden_utils_sync::LazyLock::new(descriptor_{token}); &VALUE }},"));
+    }
+    data.push_str("}}");
+    write("descriptors.rs", data);
     let degree_arms = captured
         .iter()
         .map(|(air, captured)| {
