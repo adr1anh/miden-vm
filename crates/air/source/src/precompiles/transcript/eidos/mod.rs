@@ -4,6 +4,8 @@
 //! at a fresh chain head, an initial chaining value. It returns the terminal chaining value bound
 //! to the physical head and tail IDs of that chain.
 
+use miden_stark::{air, air::AssertionSink as _};
+use p3_field::Dup;
 pub mod compression;
 pub mod digest;
 pub mod messages;
@@ -28,8 +30,7 @@ use miden_core::{
 };
 use miden_stark::{
     air::{
-        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
-        WindowAccess,
+        AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir, WindowAccess,
     },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
@@ -109,6 +110,29 @@ impl BaseAir<Felt> for EidosCompressionAir {
     }
 }
 
+impl crate::equations::Equations for EidosCompressionAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        let local = &frame.main.current[..NUM_EIDOS_COMPRESSION_COLS];
+        let next = &frame.main.next[..NUM_EIDOS_COMPRESSION_COLS];
+        let selectors = EidosCompressionSelectors::new(frame.periodic, 0);
+        enforce_fused_rows(frame, builder, local, next, &selectors);
+        enforce_footer_rows(frame, builder, local, next, &selectors);
+        enforce_interface_constraints(frame, builder);
+        enforce_inactive_block_aux(frame, builder);
+        crate::shared::eidos::enforce_register_constraints(
+            frame,
+            inputs,
+            builder,
+            AUX_REGISTER_COL,
+        );
+    }
+}
+
 impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
@@ -125,21 +149,7 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        {
-            let main = builder.main();
-            let local = &main.current_slice()[..NUM_EIDOS_COMPRESSION_COLS];
-            let next = &main.next_slice()[..NUM_EIDOS_COMPRESSION_COLS];
-            let periodic_values: Vec<AB::Expr> =
-                builder.periodic_values().iter().map(|value| (*value).into()).collect();
-            let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
-            enforce_fused_rows(builder, local, next, &selectors);
-            enforce_footer_rows(builder, local, next, &selectors);
-        }
-
-        enforce_interface_constraints(builder);
-        enforce_inactive_block_aux(builder);
-        crate::shared::eidos::enforce_register_constraints(builder, AUX_REGISTER_COL);
-
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
@@ -218,6 +228,17 @@ impl BaseAir<Felt> for EidosCompressionInterfaceAir {
     }
 }
 
+impl crate::equations::Equations for EidosCompressionInterfaceAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        enforce_interface_constraints(frame, builder);
+    }
+}
+
 impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
@@ -234,8 +255,7 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        enforce_interface_constraints(builder);
-
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
@@ -253,30 +273,34 @@ impl ProverAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
 
 // The composed AIR's block denominator can vanish even at zero multiplicity. The two selected
 // columns have denominator one outside their active rows and are pinned by their lookup equations.
-fn enforce_inactive_block_aux<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
-    let periodic: Vec<AB::Expr> = builder.periodic_values().iter().map(|&v| v.into()).collect();
-    let selectors = EidosCompressionSelectors::new(&periodic, 0);
+fn enforce_inactive_block_aux<AB: air::AssertionSink<F = Felt>>(
+    frame: &air::Frame<'_, AB>,
+    builder: &mut AB,
+) {
+    let selectors = EidosCompressionSelectors::new(frame.periodic, 0);
     let inactive = AB::Expr::ONE - selectors.is_footer_row(3);
-    let aux = builder.permutation();
-    let value: AB::ExprEF = aux.current_slice()[INTERFACE_AUX_BEGIN].into();
+    let value = frame.aux.current[INTERFACE_AUX_BEGIN].dup();
     builder.assert_zero_ext(value * inactive);
 }
 
-fn enforce_interface_constraints<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
-    let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-    let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-    let periodic_values: Vec<AB::Expr> =
-        builder.periodic_values().iter().map(|value| (*value).into()).collect();
-    let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
+fn enforce_interface_constraints<AB: air::AssertionSink<F = Felt>>(
+    frame: &air::Frame<'_, AB>,
+    builder: &mut AB,
+) {
+    let local = frame.main.current;
+    let next = frame.main.next;
+    let selectors = EidosCompressionSelectors::new(frame.periodic, 0);
     let footer2 = selectors.is_footer_row(2);
     let footer3 = selectors.is_footer_row(3);
-    let is_continuation: AB::Expr = local[COL_IS_CONTINUATION].into();
-    let compression_id: AB::Expr = local[F_COMPRESSION_CYCLE_ID_COL].into();
+    let is_continuation: AB::Expr = local[COL_IS_CONTINUATION].dup();
+    let compression_id: AB::Expr = local[F_COMPRESSION_CYCLE_ID_COL].dup();
     // Each footer uses this core mode cell for its own link bit.
-    builder.when(footer2.clone() + footer3).assert_bool(local[COL_IS_CONTINUATION]);
+    builder
+        .when(footer2.clone() + footer3)
+        .assert_bool(local[COL_IS_CONTINUATION].dup());
     builder
         .when(footer2.clone())
-        .assert_eq(local[COL_INITIAL_MULTIPLICITY], next[COL_IN_MULTIPLICITY]);
+        .assert_eq(local[COL_INITIAL_MULTIPLICITY].dup(), next[COL_IN_MULTIPLICITY].dup());
 
     // Continuation keys carry the head ID. Without an incoming link, the head is this cycle.
     // Canonical physical IDs leave no provider before cycle zero or consumer after the last
@@ -284,15 +308,15 @@ fn enforce_interface_constraints<AB: LiftedAirBuilder<F = Felt>>(builder: &mut A
     builder.assert_zero(
         footer2
             * (AB::Expr::ONE - is_continuation)
-            * (AB::Expr::from(next[COL_CHAIN_HEAD_ID]) - compression_id),
+            * (next[COL_CHAIN_HEAD_ID].dup() - compression_id),
     );
 
     // The initial-CV lookup uses footer 2. Bind its two additional CV words to footer 3,
     // where the compression core checks their byte representation and canonicality.
     for i in 6..8 {
         builder.when(selectors.is_footer_row(2)).assert_eq(
-            footer_cv_word(|col| AB::Expr::from(local[col]), i),
-            footer_cv_word(|col| AB::Expr::from(next[col]), i),
+            footer_cv_word(|col| local[col].dup(), i),
+            footer_cv_word(|col| next[col].dup(), i),
         );
     }
 }
