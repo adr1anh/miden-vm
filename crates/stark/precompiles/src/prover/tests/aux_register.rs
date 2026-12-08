@@ -1,8 +1,9 @@
 //! Tests for an extension-field register that shares the auxiliary trace with LogUp columns.
 //!
 //! A beta-dependent accumulator must be committed after the Fiat-Shamir challenge is sampled, so
-//! it belongs in the auxiliary trace. [`eval_lookup_builder`] uses the declared lookup-column
-//! prefix to keep such registers out of the LogUp sum while preserving their AIR constraints.
+//! it belongs in the auxiliary trace. [`miden_stark::lookup::eval_lookup`] uses the declared
+//! lookup-column prefix to keep such registers out of the LogUp sum while preserving their AIR
+//! constraints.
 
 use std::{vec, vec::Vec};
 
@@ -12,18 +13,16 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::air::{
-    AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
-    LiftedAirBuilder,
+    Air, AirSpec, AirWitness, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs,
 };
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::prover::{
     logup::{
         Deg, LookupAir, LookupBuilder, LookupFrame, NUM_LOGUP_VALUES, NUM_RANDOMNESS,
-        build_logup_aux_trace, eval_lookup_builder,
+        build_logup_aux_trace,
     },
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, next_main},
 };
 
 const COL_X: usize = 0;
@@ -41,49 +40,32 @@ const COLUMN_SHAPE: [usize; NUM_LOGUP_COLS] = [0];
 #[derive(Debug, Default, Clone, Copy)]
 struct AuxRegisterAir;
 
-impl BaseAir<Felt> for AuxRegisterAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
+impl Air<Felt> for AuxRegisterAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: NUM_MAIN_COLS,
+            aux_width: AUX_WIDTH,
+            num_public_values: 0,
+            num_challenges: NUM_RANDOMNESS,
+            num_exports: NUM_LOGUP_VALUES,
+            preprocessed: None,
+            periodic_columns: Default::default(),
+        }
     }
 
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for AuxRegisterAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        // Phase 1: the extension-field Horner register on aux col 1.
-        //   reg[0] = 0,  reg[r+1] = reg[r]·β + x[r].
-        let x_local: AB::Var = current_main::<_, AB::Var, NUM_MAIN_COLS>(builder.main(), 0)[COL_X];
-        let beta: AB::ExprEF = builder.permutation_randomness()[1].into();
-        let acc: AB::ExprEF =
-            current_main::<_, AB::VarEF, 1>(builder.permutation(), REGISTER_COL)[0].into();
-        let acc_next: AB::ExprEF =
-            next_main::<_, AB::VarEF, 1>(builder.permutation(), REGISTER_COL)[0].into();
-
-        // Boundary: the register seeds at 0.
-        builder.when_first_row().assert_zero_ext(acc.clone());
-        // Transition: acc_next − acc·β − x = 0 (the wrap row is excluded).
-        let x_expr: AB::Expr = x_local.into();
-        builder.when_transition().assert_zero_ext(acc_next - acc * beta - x_expr);
-
-        // Phase 2: LogUp over one empty column, so the normalized sum is zero.
-        eval_lookup_builder(builder, self);
+    fn eval<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+    ) {
+        let x = frame.main.current[COL_X].clone();
+        let beta = inputs.challenge(1);
+        let acc = frame.aux.current[REGISTER_COL].clone();
+        let next = frame.aux.next[REGISTER_COL].clone();
+        sink.when(frame.first_row()).assert_zero_ext(acc.clone());
+        sink.when(frame.transition()).assert_zero_ext(next - acc * beta - x);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, sink);
     }
 }
 

@@ -47,7 +47,7 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{AirKernel, AirWitness, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement},
+    air::{Air, AirKernel, AirWitness, MultiAir, ProverStatement, ReductionError, Statement},
     check_constraints,
     lookup::{Challenges, LookupAir, LookupFractions, ProverLookupBuilder, build_lookup_fractions},
 };
@@ -102,7 +102,7 @@ struct LocalAir<A>(Vec<A>);
 
 impl<A> MultiAir<Felt, QuadFelt> for LocalAir<A>
 where
-    A: AirKernel<Felt, QuadFelt>,
+    A: AirKernel<Felt>,
 {
     type Air = A;
 
@@ -125,7 +125,7 @@ where
 /// Check one AIR's local constraints on `main` with its public inputs.
 pub(crate) fn check_local_inputs<A>(air: A, main: &RowMajorMatrix<Felt>, air_inputs: Vec<Felt>)
 where
-    A: AirKernel<Felt, QuadFelt> + AirWitness<Felt>,
+    A: AirKernel<Felt> + AirWitness<Felt>,
 {
     let statement = Statement::new(LocalAir(vec![air]), vec![(0, air_inputs)], Vec::new())
         .expect("local check statement inputs are valid");
@@ -140,18 +140,18 @@ where
 /// with its real root.
 pub(crate) fn check_local<A>(air: A, main: &RowMajorMatrix<Felt>)
 where
-    A: AirKernel<Felt, QuadFelt> + AirWitness<Felt>,
+    A: Air<Felt> + AirWitness<Felt>,
 {
-    let n = air.num_public_values();
+    let n = air.spec().num_public_values;
     check_local_inputs(air, main, vec![Felt::ZERO; n]);
 }
 
 /// Assert that this local AIR check fails with a constraint diagnostic.
 fn assert_local_rejects<A>(air: A, main: &RowMajorMatrix<Felt>)
 where
-    A: AirKernel<Felt, QuadFelt> + AirWitness<Felt>,
+    A: Air<Felt> + AirWitness<Felt>,
 {
-    let n = air.num_public_values();
+    let n = air.spec().num_public_values;
     assert_local_rejects_inputs(air, main, vec![Felt::ZERO; n]);
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn assert_local_rejects_inputs<A>(
     main: &RowMajorMatrix<Felt>,
     air_inputs: Vec<Felt>,
 ) where
-    A: AirKernel<Felt, QuadFelt> + AirWitness<Felt>,
+    A: Air<Felt> + AirWitness<Felt>,
 {
     assert_constraint_failure(std::panic::AssertUnwindSafe(|| {
         check_local_inputs(air, main, air_inputs)
@@ -171,9 +171,9 @@ pub(crate) fn assert_local_rejects_inputs<A>(
 /// The per-AIR quotient degree used by the design-target smoke tests.
 pub(crate) fn log_quotient_degree<A>(air: &A) -> u8
 where
-    A: AirKernel<Felt, QuadFelt>,
+    A: Air<Felt>,
 {
-    miden_stark::log_quotient_degree::<Felt, QuadFelt, A>(air)
+    miden_stark::log_quotient_degree::<Felt, _>(air)
 }
 
 /// Return an AIR's LogUp column shape without exposing its private backing constant.
@@ -191,10 +191,10 @@ pub(crate) fn lookup_fractions<A>(
     challenges: &Challenges<QuadFelt>,
 ) -> LookupFractions<Felt, QuadFelt>
 where
-    A: LiftedAir<Felt, QuadFelt> + Sync,
+    A: Air<Felt> + AirWitness<Felt>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>>,
 {
-    let periodic = air.periodic_columns();
+    let periodic = air.spec().periodic_columns;
     let preprocessed = air.preprocessed_trace();
     build_lookup_fractions(air, main, preprocessed.as_ref(), &periodic, challenges)
 }

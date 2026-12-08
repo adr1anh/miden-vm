@@ -13,7 +13,7 @@ pub mod prover;
 pub use aux_builder::{LookupFractions, accumulate, accumulate_slow, build_logup_aux_trace};
 pub use builder::{BoundaryBuilder, Deg, LookupBatch, LookupColumn, LookupGroup};
 pub use challenges::Challenges;
-pub use constraint::{ConstraintLookupBuilder, eval_lookup, eval_lookup_builder};
+pub use constraint::{ConstraintLookupBuilder, eval_lookup};
 pub use contracts::{LookupAir, LookupBuilder, LookupFrame, LookupShapeError};
 #[cfg(feature = "std")]
 pub use debug::{ValidationBuilder, validate_lookup};

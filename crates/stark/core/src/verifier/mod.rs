@@ -22,7 +22,7 @@
 //!
 //! All trace heights must satisfy the protocol's shape checks. An AIR's main trace must also match
 //! the fixed native height of its preprocessed trace, when present, as declared by
-//! [`LiftedAir::log_preprocessed_height`].
+//! [`crate::air::PreprocessedSpec::log_height`].
 //!
 //! Applications that additionally require a specific trace size must check
 //! [`StarkProofData::log_trace_heights`] against that requirement alongside successful
@@ -57,11 +57,12 @@ use thiserror::Error;
 
 use crate::{
     StarkConfig,
-    air::{BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, RowWindow, Statement},
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    air::{AirFrame, AirKernel, InstanceError, MultiAir, ReductionError, Rows, Statement},
+    domain::{Coset, DomainError},
     lmcs::Lmcs,
     order::{ShapeError, TraceOrder},
     pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
+    plan::ExecutionPlan,
     preprocessed::PreprocessedValidationError,
     proof::{StarkDigest, StarkProofData},
     transcript::{Channel, TranscriptError, VerifierChannel, VerifierTranscript},
@@ -108,7 +109,7 @@ where
         statement: &'a Statement<F, EF, MA>,
         preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
     ) -> Result<Self, PreprocessedValidationError> {
-        let expected = statement.airs().iter().any(|a| a.preprocessed_width() > 0);
+        let expected = statement.airs().iter().any(|a| a.kernel_spec().preprocessed_width() > 0);
         let actual = preprocessed_commitment.is_some();
         if expected != actual {
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
@@ -245,30 +246,22 @@ where
     // (later code dereferences `1usize << log_h` and would otherwise overflow on
     // a malicious proof) and checks per-AIR periodic lengths and fixed preprocessing heights.
     // Statement::new already enforced the input-side contracts before construction.
-    let trace_order = TraceOrder::from_log_heights::<F, EF, _>(
-        statement.airs(),
-        proof.log_trace_heights.clone(),
-    )?;
-
-    // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
-    // heights — the same ones the prover used.
-    let preprocessed_trace_to_air =
-        trace_order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
-    let air_to_preprocessed_trace =
-        trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
-
-    let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
-    let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
-    let air_inputs = statement.air_inputs();
+    let trace_order =
+        TraceOrder::from_log_heights::<F, _>(statement.airs(), proof.log_trace_heights.clone())?;
 
     let log_blowup = config.pcs().log_blowup();
     let log_max_trace_height = trace_order.max_log_height();
-    let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
-    let instance_domains: Vec<_> = trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
-        .collect::<Result<_, _>>()?;
+    let ExecutionPlan {
+        preprocessed_trace_to_air,
+        air_to_preprocessed_trace,
+        max_log_quotient_degree,
+        max_lde_domain,
+        domains: instance_domains,
+        ..
+    } = ExecutionPlan::new(statement.airs(), &trace_order, log_blowup)?;
+    let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
+    let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
+    let air_inputs = statement.air_inputs();
 
     // Observe the preprocessed commitment first (when present); mirrors the
     // prover. It is a trusted statement input, not read from the proof.
@@ -283,23 +276,6 @@ where
 
     let mut channel = VerifierTranscript::from_data(challenger, &proof.transcript);
 
-    // Infer constraint degree from symbolic AIR analysis (max across all AIRs).
-    // NOTE: `log_quotient_degree` runs symbolic eval and may panic if the AIR is
-    // invalid. The AIR is trusted (see `crate::air::debug::assert_multi_air_valid`
-    // for the debug-only structural check).
-    let max_log_quotient_degree = proof_ordered_airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .max()
-        .expect("TraceOrder construction rejects empty AIR sets");
-    if max_log_quotient_degree > log_blowup {
-        return Err(DomainError::ConstraintDegreeTooHigh {
-            log_quotient: max_log_quotient_degree,
-            log_blowup,
-        }
-        .into());
-    }
-
     // Pair the max LDE domain with the constraint degree for the constraint layer.
     let max_eval_domain = max_lde_domain.evaluation_domain(max_log_quotient_degree);
 
@@ -311,8 +287,11 @@ where
     let main_commit = channel.receive_commitment()?.clone();
 
     // 2. Sample randomness for aux traces
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = proof_ordered_airs
+        .iter()
+        .map(|air| air.kernel_spec().num_challenges)
+        .max()
+        .unwrap_or(0);
 
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
@@ -326,7 +305,7 @@ where
     let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
         .iter()
         .map(|air| {
-            let count = air.num_aux_values();
+            let count = air.kernel_spec().num_exports;
             (0..count)
                 .map(|_| channel.receive_algebra_element::<EF>())
                 .collect::<Result<Vec<_>, _>>()
@@ -346,9 +325,12 @@ where
     let z_next = z * h;
 
     // 7. Widths per commitment group (unpadded data widths).
-    let main_widths: Vec<usize> = proof_ordered_airs.iter().map(|air| air.width()).collect();
-    let aux_widths: Vec<usize> =
-        proof_ordered_airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect();
+    let main_widths: Vec<usize> =
+        proof_ordered_airs.iter().map(|air| air.kernel_spec().main_width).collect();
+    let aux_widths: Vec<usize> = proof_ordered_airs
+        .iter()
+        .map(|air| air.kernel_spec().aux_width * EF::DIMENSION)
+        .collect();
     let quotient_widths: Vec<usize> = vec![quotient_degree * EF::DIMENSION];
 
     // Build commitments with original (unpadded) widths.
@@ -367,7 +349,7 @@ where
     if let Some(commitment) = preprocessed_commitment {
         let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
             .iter()
-            .map(|&air_idx| statement.airs()[air_idx as usize].preprocessed_width())
+            .map(|&air_idx| statement.airs()[air_idx as usize].kernel_spec().preprocessed_width())
             .collect();
         // The preprocessed tree is committed at its own setup-fixed depth, determined by the
         // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
@@ -424,10 +406,10 @@ where
         let domain_j = instance_domains[j];
 
         // opened[main_g][j] is a 2-row RowMajorMatrix (local, next) already truncated.
-        let main_window = RowWindow::from_view(&opened[main_g][j].as_view());
+        let main_window = Rows::from_view(&opened[main_g][j].as_view());
 
         // Extract aux trace opened values (reconstitute EF from base field components).
-        // Row widths were validated against `air.aux_width() * EF::DIMENSION`
+        // Row widths were validated against `air.kernel_spec().aux_width * EF::DIMENSION`
         // by `verify_aligned` upstream; reaching here with a mismatch would
         // indicate a framework bug.
         let aux_mat = &opened[aux_g][j];
@@ -435,7 +417,7 @@ where
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
         let aux_next = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(1).expect("aux row 1"))
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
-        let aux_window = RowWindow::from_two_rows(&aux_local, &aux_next);
+        let aux_window = Rows { current: &aux_local, next: &aux_next };
 
         // Selectors at the lifted OOD point yⱼ = z^{rⱼ} (encapsulated in LiftedDomain).
         let selectors = domain_j.selectors_at(z);
@@ -444,11 +426,12 @@ where
         // Using (max_trace_height, z) gives z^{max_n / p}, which equals
         // y_j^{n_j / p} = (z^{max_n/n_j})^{n_j/p} = z^{max_n/p}. This avoids
         // computing y_j = z^{r_j} explicitly.
-        let periodic_polys = PeriodicPolys::new(&air.periodic_columns());
+        let spec = air.kernel_spec();
+        let periodic_polys = PeriodicPolys::new(&spec.periodic_columns);
         let periodic_values = periodic_polys.eval_at::<EF>(max_trace_height, z);
 
         let aux_values_j = &all_aux_values[j];
-        let num_rand = air.num_randomness();
+        let num_rand = spec.num_challenges;
 
         // Extract the opened preprocessed window when this AIR declares
         // preprocessed columns. The preprocessed trace index comes from the inverse
@@ -457,11 +440,11 @@ where
         // is a zero-copy view (mirrors the main window above).
         let instance_idx = trace_order.instance_indices()[j] as usize;
         let preprocessed_window = match air_to_preprocessed_trace[instance_idx] {
-            Some(preprocessed_trace_idx) => RowWindow::from_view(
+            Some(preprocessed_trace_idx) => Rows::from_view(
                 &opened[preproc_g.expect("preproc group present")][preprocessed_trace_idx]
                     .as_view(),
             ),
-            None => RowWindow::from_two_rows(&[], &[]),
+            None => Rows { current: &[], next: &[] },
         };
 
         let public_values: Vec<EF> =
@@ -474,17 +457,19 @@ where
                 exports: aux_values_j,
             },
         );
-        let folder = session.eval(|inputs| ConstraintFolder::<F, EF> {
+        let frame = AirFrame {
             main: main_window,
             preprocessed: preprocessed_window,
             aux: aux_window,
-            inputs,
-            periodic_values: &periodic_values,
-            selectors,
+            periodic: &periodic_values,
+            selectors: selectors.into(),
+        };
+        let mut folder = ConstraintFolder::<F, EF> {
             alpha,
             accumulator: EF::ZERO,
             _phantom: PhantomData,
-        });
+        };
+        session.eval(&frame, &mut folder);
 
         // Accumulate: acc = acc * beta + folded_j
         accumulated = accumulated * beta + folder.accumulator;

@@ -7,7 +7,7 @@
 //!
 //! The lifted STARK has three trust domains:
 //!
-//! 1. **AIR = trusted** — [`air::LiftedAir`] / [`air::MultiAir`] implementations are application
+//! 1. **AIR = trusted** — [`air::AirKernel`] / [`air::MultiAir`] implementations are application
 //!    code. Structural mistakes, including an empty AIR collection, may panic; check them in
 //!    tests/setup with [`crate::air::debug::assert_multi_air_valid`] or
 //!    [`debug::assert_prover_setup`].
@@ -29,14 +29,14 @@
 //!
 //! - **Shape well-formedness** — ≤ 256 instances, with the maximum LDE order `log_trace_height +
 //!   log_blowup` bounded by the field's two-adicity and the host's `usize` width.
-//! - **Compat** — `log_quotient_degree(air) ≤ log_blowup`, per AIR.
-//! - **Per-AIR instance dimensions** — public values length matches `num_public_values()`, trace
-//!   height is at least 2 rows, trace height ≥ max periodic column length, trace width matches
-//!   `width()` (prover-only), raw height is a power of two (prover-only), `aux_inputs.len() ≤
-//!   max_aux_inputs`.
+//! - **Quotient capacity** — each AIR's allocation covers its analyzed degree at the actual trace
+//!   height and fits the PCS blowup.
+//! - **Per-AIR instance dimensions** — public values length matches `AirSpec::num_public_values`,
+//!   trace height is at least 2 rows, trace height ≥ max periodic column length, trace width
+//!   matches `AirSpec::main_width` (prover-only), raw height is a power of two (prover-only),
+//!   `aux_inputs.len() ≤ max_aux_inputs`.
 //! - **Preprocessed table ownership** — each preprocessed AIR's log trace height equals its
-//!   declared [`log_preprocessed_height`](air::LiftedAir::log_preprocessed_height) before deriving
-//!   proof order.
+//!   declared [`air::PreprocessedSpec::log_height`] before deriving proof order.
 //!
 //! ## Trusted AIR contracts
 //!
@@ -47,12 +47,12 @@
 //!    periodic column lengths, and matching override helpers. Checked by
 //!    [`crate::air::debug::assert_multi_air_valid`]. These are not typed `Statement::new` errors.
 //! 2. **Window size** — only transition window size 2.
-//! 3. **Deterministic constraints** — `eval()` emits the same number and types of constraints
-//!    regardless of builder implementation.
+//! 3. **Deterministic constraints** — `eval_row()` emits the same number and types of constraints
+//!    across all assertion sinks.
 //! 4. **Aux trace output** — [`build_aux_trace`](air::AirWitness::build_aux_trace) returns, per
-//!    AIR, a trace of width `aux_width()`, height matching the main trace, and exactly
-//!    `num_aux_values()` aux values. A malformed output is caught by the prover (LDE/commit panic)
-//!    or by verification, since the verifier re-derives these shapes from the AIR contract.
+//!    AIR, a trace of width `AirSpec::aux_width`, height matching the main trace, and exactly
+//!    `AirSpec::num_exports` exports. The prover and local checker assert these dimensions before
+//!    consuming the witness.
 //! 5. **Sound [`Statement::eval_external`](air::Statement::eval_external)** — Returns cross-AIR
 //!    assertion values that are zero iff the proof's cross-AIR interactions are well-formed for the
 //!    given aux values and public inputs.
@@ -77,6 +77,7 @@ pub mod lookup;
 pub mod memory;
 mod order;
 pub mod pcs;
+mod plan;
 mod preprocessed;
 pub mod proof;
 pub mod prover;

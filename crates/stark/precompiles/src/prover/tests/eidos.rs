@@ -12,7 +12,7 @@ use miden_core::{
 use miden_crypto::hash::eidos::Eidos;
 use miden_precompiles::{CurvePrecompile, Keccak256Precompile};
 use miden_stark::{
-    air::{ConstraintDegrees, LiftedAir},
+    air::{Air, ConstraintDegrees},
     lookup::validate_lookup,
 };
 
@@ -339,7 +339,7 @@ fn air_layout_matches_32_row_eidos_compression_spec() {
 
 #[test]
 fn constraint_degree_remains_three() {
-    let degree = ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&EidosCompressionAir);
+    let degree = ConstraintDegrees::from_air::<Felt, _>(&EidosCompressionAir);
     assert_eq!(degree, ConstraintDegrees { base: 3, ext: 3 });
     assert_eq!(crate::prover::tests::log_quotient_degree(&EidosCompressionAir), 1);
 }

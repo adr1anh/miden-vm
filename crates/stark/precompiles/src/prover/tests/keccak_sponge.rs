@@ -1,12 +1,12 @@
 //! Tests for the Keccak sponge chiplet.
 //!
 //! [`KeccakSpongeMsg`] encoding + main-column-layout invariants +
-//! [`LiftedAir`] structural smoke checks (validate, layout dimensions,
+//! [`Air`] structural smoke checks (validate, layout dimensions,
 //! log-quotient-degree target) + trace-driven constraint checks
 //! across the canonical edge cases (empty input, single-byte, full
 //! block, multi-block, padding-only trailing block).
 
-use std::{borrow::Cow, vec, vec::Vec};
+use std::{vec, vec::Vec};
 
 use miden_core::{
     Felt,
@@ -14,7 +14,7 @@ use miden_core::{
 };
 use miden_crypto::hash::keccak::Keccak256;
 use miden_stark::{
-    air::{AirKernel, ConstraintDegrees, LiftedAir},
+    air::{Air, ConstraintDegrees},
     lookup::validate_lookup,
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -142,7 +142,7 @@ fn main_column_layout_matches_sponge_band() {
 }
 
 #[test]
-fn lifted_air_validates_and_layout_matches_spec() {
+fn air_validates_and_layout_matches_spec() {
     let air = KeccakSpongeAir;
     let layout = air.spec();
     assert_eq!(layout.preprocessed_width(), 0);
@@ -156,7 +156,7 @@ fn lifted_air_validates_and_layout_matches_spec() {
     assert_eq!(crate::prover::tests::lookup_column_shape(&air), &[3, 3, 4, 4, 2]);
 
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air),
+        ConstraintDegrees::from_air::<Felt, _>(&air),
         ConstraintDegrees { base: 5, ext: 5 },
     );
     validate_lookup(&air, &air.spec())
@@ -443,7 +443,7 @@ fn corruption_aux_cell_breaks_logup_recurrence() {
     // `check_local` obtains the auxiliary trace through `AirWitness::build_aux_trace`, so the test
     // wrapper overrides that method to inject the corruption.
     use miden_stark::air::{
-        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
+        AirSpec, AirWitness, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs,
     };
 
     use crate::prover::hash::keccak::sponge::NUM_AUX_COLS;
@@ -451,43 +451,18 @@ fn corruption_aux_cell_breaks_logup_recurrence() {
     #[derive(Debug, Clone, Copy)]
     struct AuxCorruptAir;
 
-    impl BaseAir<Felt> for AuxCorruptAir {
-        fn width(&self) -> usize {
-            <KeccakSpongeAir as BaseAir<Felt>>::width(&KeccakSpongeAir)
+    impl Air<Felt> for AuxCorruptAir {
+        fn spec(&self) -> AirSpec<'_, Felt> {
+            KeccakSpongeAir.spec()
         }
 
-        fn num_public_values(&self) -> usize {
-            <KeccakSpongeAir as BaseAir<Felt>>::num_public_values(&KeccakSpongeAir)
-        }
-
-        fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-            Cow::Owned(
-                <KeccakSpongeAir as BaseAir<Felt>>::periodic_columns(&KeccakSpongeAir).into_owned(),
-            )
-        }
-    }
-
-    impl LiftedAir<Felt, QuadFelt> for AuxCorruptAir {
-        fn num_randomness(&self) -> usize {
-            <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::num_randomness(&KeccakSpongeAir)
-        }
-
-        fn aux_width(&self) -> usize {
-            <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::aux_width(&KeccakSpongeAir)
-        }
-
-        fn num_aux_values(&self) -> usize {
-            <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::num_aux_values(&KeccakSpongeAir)
-        }
-    }
-
-    impl AirKernel<Felt, QuadFelt> for AuxCorruptAir {
-        type Prepared<E> = ();
-
-        fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-        fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-            <KeccakSpongeAir as AirKernel<Felt, QuadFelt>>::eval(&KeccakSpongeAir, builder, &());
+        fn eval<S: AssertionSink<F = Felt>>(
+            &self,
+            frame: &Frame<'_, S>,
+            inputs: Inputs<'_, S>,
+            sink: &mut S,
+        ) {
+            Air::eval(&KeccakSpongeAir, frame, inputs, sink);
         }
     }
 

@@ -22,7 +22,7 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{field::QuadFelt, utils::RowMajorMatrix};
 use miden_stark::{
-    air::BaseAir,
+    air::{Air, AirWitness},
     lookup::{Challenges, LookupFractions, LookupMessage, build_lookup_fractions},
 };
 
@@ -64,9 +64,8 @@ impl InteractionLog {
         and8_matrix: &RowMajorMatrix<Felt>,
     ) -> Self {
         // Core has no periodic columns.
-        let chip_periodic = BaseAir::<Felt>::periodic_columns(&MidenAir::CHIPLETS);
-        let eidos_compression_periodic =
-            BaseAir::<Felt>::periodic_columns(&MidenAir::EIDOS_COMPRESSION);
+        let chip_periodic = MidenAir::CHIPLETS.spec().periodic_columns;
+        let eidos_compression_periodic = MidenAir::EIDOS_COMPRESSION.spec().periodic_columns;
         let and8_preprocessed = MidenAir::AND8_LOOKUP
             .preprocessed_trace()
             .expect("AND8 lookup AIR declares a preprocessed table");
