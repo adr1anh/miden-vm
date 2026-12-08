@@ -84,13 +84,12 @@ fn emit_registry<A: std::fmt::Debug>(
     for (air, item) in airs.iter().zip(&kernels) {
         let spec = item.capture.descriptor().spec();
         let widths = (spec.preprocessed_width(), spec.main_width, spec.aux_width);
-        let degrees = item.capture.descriptor().analysis().raw_degrees();
         let token = item.name;
         writeln!(
             data,
             "Source::{air:?} => {{
             static VALUE: Metadata = Metadata {{
-                widths: {widths:?}, degrees: {degrees:?},
+                widths: {widths:?},
                 descriptor: miden_utils_sync::LazyLock::new(descriptor_{token}),
             }};
             &VALUE
