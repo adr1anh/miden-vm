@@ -18,8 +18,8 @@ pub use miden_core::{Felt, serde::DeserializationError};
 pub use miden_stark::{
     StarkConfig,
     air::{
-        AirBuilder, BaseAir, ConstraintCounts, ConstraintDegrees, ExtensionBuilder, LiftedAir,
-        LiftedAirBuilder, MultiAir, PermutationAirBuilder, ProverStatement, Statement,
+        AirBuilder, AirWitness, BaseAir, ConstraintCounts, ConstraintDegrees, ExtensionBuilder,
+        LiftedAir, LiftedAirBuilder, MultiAir, PermutationAirBuilder, ProverStatement, Statement,
     },
     debug,
     pcs::PcsParams,

@@ -142,7 +142,6 @@ where
     /// use miden_crypto::Felt;
     /// use miden_stark::air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement};
     /// use p3_challenger::CanObserve;
-    /// use p3_matrix::{Matrix, dense::RowMajorMatrix};
     ///
     /// #[derive(Clone)]
     /// struct ExampleAir;
@@ -170,16 +169,6 @@ where
     ///
     ///     fn num_aux_values(&self) -> usize {
     ///         0
-    ///     }
-    ///
-    ///     fn build_aux_trace(
-    ///         &self,
-    ///         main: &RowMajorMatrix<Felt>,
-    ///         _air_inputs: &[Felt],
-    ///         _aux_inputs: &[Felt],
-    ///         _challenges: &[Felt],
-    ///     ) -> (RowMajorMatrix<Felt>, Vec<Felt>) {
-    ///         (RowMajorMatrix::new(vec![Felt::ZERO; main.height()], 1), Vec::new())
     ///     }
     ///
     ///     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, _builder: &mut AB, _data: &()) {}

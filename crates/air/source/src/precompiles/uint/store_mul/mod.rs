@@ -23,11 +23,13 @@ use core::array;
 
 use miden_core::{
     Felt,
-    field::{PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
+    field::{ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
+    air::{
+        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
+        LiftedAirBuilder,
+    },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup,
@@ -164,16 +166,6 @@ impl LiftedAir<Felt, QuadFelt> for UintStoreMulAir {
 
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
-    }
-
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        aux::build_aux(main, challenges)
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
@@ -424,6 +416,15 @@ impl LiftedAir<Felt, QuadFelt> for UintStoreMulAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl AirWitness<Felt> for UintStoreMulAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        aux::build_aux(inputs)
     }
 }
 

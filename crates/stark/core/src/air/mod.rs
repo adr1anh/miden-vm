@@ -1,8 +1,8 @@
 //! AIR traits for the Miden lifted STARK protocol.
 //!
 //! This module provides:
-//! - [`LiftedAir`]: super-trait for AIR definitions (inherits upstream + adds aux trace support and
-//!   periodic column data)
+//! - [`LiftedAir`]: trace layout and constraint evaluation
+//! - [`AirWitness`]: concrete auxiliary witness construction
 //! - [`LiftedAirBuilder`]: super-trait for constraint builders
 //! - [`MultiAir`]: trusted statement definition for a multi-AIR proof
 //! - [`Statement`]: validated per-proof caller inputs over a `MultiAir`
@@ -19,7 +19,8 @@ mod util;
 
 pub use builder::LiftedAirBuilder;
 pub use contracts::{
-    ConstraintCounts, ConstraintDegrees, EvalInputs, LiftedAir, MultiAir, ReductionError,
+    AirWitness, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees, EvalInputs,
+    LiftedAir, MultiAir, ReductionError,
 };
 pub use encoding::StatementEncoding;
 // Re-export upstream p3-air types so downstream crates never need to depend on p3-air
