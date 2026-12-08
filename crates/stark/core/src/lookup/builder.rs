@@ -5,17 +5,10 @@
 //! - [`LookupBuilder`](super::LookupBuilder) — the mutable per-column handle. Declarations read
 //!   immutable rows through a separate [`LookupFrame`](super::LookupFrame); the handle keeps
 //!   assertion emission, auxiliary columns and verifier challenges with the adapter.
-//! - [`LookupColumn`] — per-column handle returned by [`super::LookupBuilder::next_column`]. It
-//!   owns the boundary between groups; its only job is to open a group (either the simple path or
-//!   the cached-encoding dual path).
-//! - [`LookupGroup`] — the simple, challenge-free interaction API used by bus authors. Every method
-//!   here takes a `LookupMessage`; the enclosing adapter is responsible for encoding it under α + Σ
-//!   βⁱ · payload.
-//! - [`LookupBatch`] — a short-lived handle returned inside [`LookupGroup::batch`]. Represents a
-//!   set of simultaneous interactions that share the outer group's flag.
-//! - [`LookupGroup`] also exposes optional encoding primitives (`bus_prefix`, `beta_powers`,
-//!   `insert_encoded`) for the cached-encoding path. Default implementations panic; only the
-//!   constraint-path adapter overrides them with real bodies.
+//! - [`LookupColumn`] combines the contributions of its groups.
+//! - [`LookupGroup`] emits mutually exclusive interactions, including batches of simultaneous
+//!   messages. It supplies the challenge powers and bus prefixes used by Eidos.
+//! - [`LookupBatch`] accepts messages or their encoded denominators under one shared flag.
 //!
 //! These callback bounds support both symbolic constraint expressions and concrete witness
 //! field values. The top-level adapter owns row inputs and assertion emission separately.
@@ -27,36 +20,10 @@ use super::message::LookupMessage;
 // DEGREE ANNOTATION
 // ================================================================================================
 
-/// Expected post-flag `(V, U)` contribution for one interaction or scope.
+/// Expected degrees of a completed group's or column's numerator `V` and denominator `U`.
 ///
-/// Every builder method takes a `Deg` so debug adapters can check declared degrees against the
-/// symbolic expression they just accumulated. Production adapters ignore it.
-///
-/// - `v`: degree of the numerator (`V`) contribution after multiplying by the surrounding flag.
-/// - `u`: degree of the denominator (`U`) contribution after multiplying by the surrounding flag.
-///
-/// Field order mirrors the `(V, U)` tuple convention used throughout the
-/// adapter code: numerator first, denominator second.
-///
-/// ## Semantics by call site
-///
-/// - **Single interactions** ([`LookupGroup::add`], `remove`, `insert`, `insert_encoded`, and the
-///   corresponding [`LookupBatch`] methods): `(v, u) = (deg(m) + deg(f), deg(D) + deg(f))`, where
-///   `m` is the signed multiplicity, `D` is the denominator, and `f` is the gate. For batch
-///   entries, `f` is the batch gate. These values describe the interaction itself; the batch fold
-///   later multiplies its numerator by the other entries' denominators.
-///
-/// - **Batch outer** ([`LookupGroup::batch`]): the post-flag contribution the *whole* batch makes
-///   to the enclosing group's `(V_g, U_g)` — `(deg(N) + deg(f), deg(D) + deg(f))` where `(N, D)` is
-///   the running pair the inner-loop body accumulates and `f` is the batch flag. The pre-flag `(N,
-///   D)` follows from the inner-loop body — `((k − 1) · d_v, k · d_v)` for `k` interactions of
-///   inner denominator degree `d_v` — so it is documented inline at each batch site rather than
-///   carried in the struct.
-///
-/// - **Group / column scope** ([`LookupColumn::group`], `group_with_cached_encoding`,
-///   [`super::LookupBuilder::next_column`]): the total post-flag `(V, U)` contribution of the group
-///   / column to the surrounding accumulator. Useful as a budget audit number when the author wants
-///   to assert what the scope as a whole contributes.
+/// These include the gates applied to interactions and batches. Lookup validation checks both
+/// values against the accumulated symbolic expressions. Production adapters ignore them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Deg {
     pub v: usize,
@@ -67,10 +34,6 @@ pub struct Deg {
 // ================================================================================================
 
 /// Per-column handle returned by [`super::LookupBuilder::next_column`].
-///
-/// The only decision a column makes is how to open a group: either the
-/// simple path via [`group`](Self::group) or the dual cached-encoding path
-/// via [`group_with_cached_encoding`](Self::group_with_cached_encoding).
 ///
 /// Multiple groups may be opened per column; the adapter is responsible
 /// for composing them according to the column accumulator algebra
@@ -88,47 +51,23 @@ pub trait LookupColumn {
     /// β-power without manually lifting.
     type ExprEF: PrimeCharacteristicRing + Clone + Algebra<Self::Expr>;
 
-    /// Per-group handle used for the simple (challenge-free) path.
+    /// Per-group handle for this column.
     type Group<'a>: LookupGroup<Expr = Self::Expr, ExprEF = Self::ExprEF>
     where
         Self: 'a;
 
-    /// Open a group using the simple, challenge-free API.
+    /// Open a group of mutually exclusive interactions.
     ///
     /// Every interaction added inside the closure is folded into this
     /// group's `(V_g, U_g)` pair; on close, the column composes the pair
     /// into its running accumulator.
     fn group<'a>(&'a mut self, name: &'static str, f: impl FnOnce(&mut Self::Group<'a>), deg: Deg);
-
-    /// Open a group with two sibling descriptions for the same
-    /// interaction set.
-    ///
-    /// - `canonical` runs on the prover path. It sees the simple [`LookupGroup`] surface — no
-    ///   challenges, no `insert_encoded`. Zero-valued flag closures are skipped by the backing
-    ///   fraction collector.
-    /// - `encoded` runs on the constraint path. It sees the same [`LookupGroup`] surface, plus the
-    ///   encoding primitives `beta_powers()`, `bus_prefix()`, and `insert_encoded()`. Authors use
-    ///   this to precompute shared encoding fragments (e.g. a common `α + β·addr` prefix) and reuse
-    ///   them across mutually-exclusive variants.
-    ///
-    /// Both closures must produce mathematically identical `(V, U)`
-    /// pairs; the split is purely an optimization for expensive
-    /// extension-field arithmetic on the symbolic path. Adapters are
-    /// free to drop whichever closure they do not use.
-    fn group_with_cached_encoding<'a>(
-        &'a mut self,
-        name: &'static str,
-        canonical: impl FnOnce(&mut Self::Group<'a>),
-        encoded: impl FnOnce(&mut Self::Group<'a>),
-        deg: Deg,
-    );
 }
 
 // LOOKUP GROUP
 // ================================================================================================
 
-/// Simple, challenge-free interaction API opened inside a
-/// [`LookupColumn`].
+/// Interaction API opened inside a [`LookupColumn`].
 ///
 /// Authors call `add` / `remove` / `insert` to describe one flag-gated
 /// interaction at a time, or `batch` to describe several simultaneous
@@ -165,21 +104,21 @@ pub trait LookupGroup {
     /// The default delegates to [`insert`](Self::insert) with multiplicity `ONE`.
     /// Adapters may override for optimization (e.g. the constraint path avoids
     /// the redundant `flag * ONE` symbolic node).
-    fn add<M>(&mut self, name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M, deg: Deg)
+    fn add<M>(&mut self, name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
-        self.insert(name, flag, Self::Expr::ONE, msg, deg);
+        self.insert(name, flag, Self::Expr::ONE, msg);
     }
 
     /// Add a single interaction with multiplicity `-1`, gated by `flag`.
     ///
     /// The default delegates to [`insert`](Self::insert) with multiplicity `NEG_ONE`.
-    fn remove<M>(&mut self, name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M, deg: Deg)
+    fn remove<M>(&mut self, name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
-        self.insert(name, flag, Self::Expr::NEG_ONE, msg, deg);
+        self.insert(name, flag, Self::Expr::NEG_ONE, msg);
     }
 
     /// Add a single interaction with explicit signed multiplicity, gated
@@ -193,7 +132,6 @@ pub trait LookupGroup {
         flag: Self::Expr,
         multiplicity: Self::Expr,
         msg: impl FnOnce() -> M,
-        deg: Deg,
     ) where
         M: LookupMessage<Self::Expr, Self::ExprEF>;
 
@@ -206,13 +144,12 @@ pub trait LookupGroup {
     ///
     /// Multiple batches inside the same [`LookupGroup`] are **not**
     /// checked for mutual exclusion; adapters assume the author upholds
-    /// this invariant (matching the existing `RationalSet` contract).
+    /// this invariant.
     fn batch<'a>(
         &'a mut self,
         name: &'static str,
         flag: Self::Expr,
         build: impl FnOnce(&mut Self::Batch<'a>),
-        deg: Deg,
     );
 
     /// Open an ungated batch of two pre-encoded linear denominators.
@@ -229,98 +166,21 @@ pub trait LookupGroup {
         slot1_multiplicity: Self::Expr,
         slot1_encoded: impl FnOnce() -> Self::ExprEF,
     ) {
-        self.batch(
-            name,
-            Self::Expr::ONE,
-            |batch| {
-                batch.insert_encoded(
-                    slot0_name,
-                    slot0_multiplicity,
-                    slot0_encoded,
-                    Deg { v: 1, u: 1 },
-                );
-                batch.insert_encoded(
-                    slot1_name,
-                    slot1_multiplicity,
-                    slot1_encoded,
-                    Deg { v: 1, u: 1 },
-                );
-            },
-            Deg { v: 2, u: 2 },
-        );
+        self.batch(name, Self::Expr::ONE, |batch| {
+            batch.insert_encoded(slot0_name, slot0_multiplicity, slot0_encoded);
+            batch.insert_encoded(slot1_name, slot1_multiplicity, slot1_encoded);
+        });
     }
 
-    // ---- encoding primitives (cached-encoding path only) ----
+    /// The powers `[β⁰, …, β^(W-1)]` used to encode messages of maximum width `W`.
+    fn beta_powers(&self) -> &[Self::ExprEF];
 
-    /// Precomputed powers `[β⁰, β¹, …, β^(W-1)]`, where
-    /// `W = max_message_width` from the enclosing
-    /// [`LookupAir`](super::LookupAir).
-    ///
-    /// The slice length is exactly `W` — there is **no** trailing `β^W`
-    /// entry, because that power is the per-bus step baked into every
-    /// [`Challenges::bus_prefix`](super::Challenges) entry
-    /// at builder-construction time. Authors that want to build their
-    /// own encoded denominator loop should iterate over `beta_powers()`
-    /// directly and slice to their own message width.
-    ///
-    /// Returned as extension-field expressions; the adapter materializes
-    /// the powers once at construction time (as `AB::ExprEF` on the
-    /// constraint path) and serves them back by reference.
+    /// The prefix `α + (bus_id + 1) · β^W` for an encoded batch entry.
     ///
     /// # Panics
     ///
-    /// Default implementation panics — only valid inside the `encoded`
-    /// closure of [`LookupColumn::group_with_cached_encoding`].
-    fn beta_powers(&self) -> &[Self::ExprEF] {
-        panic!(
-            "beta_powers() is only available inside the `encoded` closure of group_with_cached_encoding"
-        )
-    }
-
-    /// Look up the precomputed bus prefix
-    /// `bus_prefix[bus_id] = α + (bus_id + 1) · β^W` for the given
-    /// coarse bus ID.
-    ///
-    /// Returns an owned [`Self::ExprEF`] by cloning the adapter entry.
-    ///
-    /// # Panics
-    ///
-    /// Default implementation panics — only valid inside the `encoded`
-    /// closure of [`LookupColumn::group_with_cached_encoding`].
-    /// Also panics if `bus_id` is out of bounds of the adapter's
-    /// `num_bus_ids`.
-    fn bus_prefix(&self, bus_id: usize) -> Self::ExprEF {
-        let _ = bus_id;
-        panic!(
-            "bus_prefix() is only available inside the `encoded` closure of group_with_cached_encoding"
-        )
-    }
-
-    /// Add a flag-gated interaction whose denominator is already an
-    /// extension-field expression.
-    ///
-    /// - `flag`: base-field selector. Zero flags are skipped by the prover-path adapter
-    ///   (constraint-path evaluates unconditionally).
-    /// - `multiplicity`: base-field signed multiplicity.
-    /// - `encoded`: closure producing the final denominator. Run once on the constraint path. On
-    ///   the prover path the adapter may skip the call entirely when `flag == 0`.
-    ///
-    /// # Panics
-    ///
-    /// Default implementation panics — only valid inside the `encoded`
-    /// closure of [`LookupColumn::group_with_cached_encoding`].
-    fn insert_encoded(
-        &mut self,
-        _name: &'static str,
-        _flag: Self::Expr,
-        _multiplicity: Self::Expr,
-        _encoded: impl FnOnce() -> Self::ExprEF,
-        _deg: Deg,
-    ) {
-        panic!(
-            "insert_encoded() is only available inside the `encoded` closure of group_with_cached_encoding"
-        )
-    }
+    /// Panics if `bus_id` is outside the declared bus range.
+    fn bus_prefix(&self, bus_id: usize) -> Self::ExprEF;
 }
 
 // LOOKUP BATCH
@@ -333,12 +193,6 @@ pub trait LookupGroup {
 /// is performed once by the group when the batch opens, so within the
 /// batch the message can be built unconditionally and is taken by value
 /// (not through a closure).
-///
-/// Kept as a separate trait rather than a concrete helper struct because
-/// the constraint-path and prover-path adapters need different backing
-/// storage (`RationalSet` vs `FractionCollector`) and expressing that
-/// split through a GAT on [`LookupGroup::Batch`] is cleaner than bolting
-/// a second generic parameter onto a shared struct.
 pub trait LookupBatch {
     /// Expression type over base-field elements. Must match the
     /// enclosing group's `Expr`. `PrimeCharacteristicRing` is required
@@ -356,25 +210,25 @@ pub trait LookupBatch {
     /// Absorb an interaction with multiplicity `+1`.
     ///
     /// The default delegates to [`insert`](Self::insert) with multiplicity `ONE`.
-    fn add<M>(&mut self, name: &'static str, msg: M, deg: Deg)
+    fn add<M>(&mut self, name: &'static str, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
-        self.insert(name, Self::Expr::ONE, msg, deg);
+        self.insert(name, Self::Expr::ONE, msg);
     }
 
     /// Absorb an interaction with multiplicity `-1`.
     ///
     /// The default delegates to [`insert`](Self::insert) with multiplicity `NEG_ONE`.
-    fn remove<M>(&mut self, name: &'static str, msg: M, deg: Deg)
+    fn remove<M>(&mut self, name: &'static str, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
-        self.insert(name, Self::Expr::NEG_ONE, msg, deg);
+        self.insert(name, Self::Expr::NEG_ONE, msg);
     }
 
     /// Absorb an interaction with arbitrary signed multiplicity.
-    fn insert<M>(&mut self, name: &'static str, multiplicity: Self::Expr, msg: M, deg: Deg)
+    fn insert<M>(&mut self, name: &'static str, multiplicity: Self::Expr, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>;
 
@@ -384,7 +238,6 @@ pub trait LookupBatch {
         name: &'static str,
         multiplicity: Self::Expr,
         encoded: impl FnOnce() -> Self::ExprEF,
-        deg: Deg,
     );
 }
 

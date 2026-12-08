@@ -153,7 +153,7 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
                                 v0: v_0.0.dup(),
                                 v1: v_0.1.dup(),
                             };
-                            b.insert("wire_0", m_0, wire_0, Deg { v: 5, u: 5 });
+                            b.insert("wire_0", m_0, wire_0);
 
                             let wire_1 = AceWireMsg {
                                 clk: ace_clk.dup(),
@@ -162,7 +162,7 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
                                 v0: v_1.0.dup(),
                                 v1: v_1.1.dup(),
                             };
-                            b.insert("wire_1", wire_1_mult, wire_1, Deg { v: 6, u: 5 });
+                            b.insert("wire_1", wire_1_mult, wire_1);
 
                             let wire_2 = AceWireMsg {
                                 clk: ace_clk.dup(),
@@ -171,25 +171,19 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
                                 v0: v_2.0.dup(),
                                 v1: v_2.1.dup(),
                             };
-                            b.insert("wire_2", wire_2_mult, wire_2, Deg { v: 5, u: 5 });
-                        },
-                        Deg { v: 8, u: 7 }, // (V, U) = (4 + 4, 3 + 4); ace_flag deg 4
+                            b.insert("wire_2", wire_2_mult, wire_2);
+                        }, // (V, U) = (4 + 4, 3 + 4); ace_flag deg 4
                     );
 
                     // ---- Hasher compression link (BusId::HasherCompressionLink) ----
 
                     // Hash compression: +1 / encode(block, cv_in, cv_out).
-                    g.add(
-                        "hash_compression",
-                        f_hash_compression,
-                        || {
-                            let block = array::from_fn(|i| ctrl_state[i].dup());
-                            let cv_in = array::from_fn(|i| ctrl_state[8 + i].dup());
-                            let cv_out = array::from_fn(|i| ctrl_row_data[i].dup());
-                            HasherCompressionLinkMsg { block, cv_in, cv_out }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("hash_compression", f_hash_compression, || {
+                        let block = array::from_fn(|i| ctrl_state[i].dup());
+                        let cv_in = array::from_fn(|i| ctrl_state[8 + i].dup());
+                        let cv_out = array::from_fn(|i| ctrl_row_data[i].dup());
+                        HasherCompressionLinkMsg { block, cv_in, cv_out }
+                    });
 
                     merkle::emit_compression::<LB, _>(g, ctx);
 

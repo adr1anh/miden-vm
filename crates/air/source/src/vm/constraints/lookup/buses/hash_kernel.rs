@@ -112,39 +112,28 @@ pub(in crate::vm::constraints::lookup) fn emit_hash_kernel_table<LB>(
 
                     // --- ACE MEMORY READS ---
                     // Word read on READ rows.
-                    g.remove(
-                        "ace_mem_read_word",
-                        f_ace_read,
-                        || {
-                            let clk = ace_clk.dup();
-                            let ctx = ace_ctx.dup();
-                            let addr = ace_ptr.dup();
-                            let word =
-                                [ace_v0.0.dup(), ace_v0.1.dup(), ace_v1.0.dup(), ace_v1.1.dup()];
-                            MemoryMsg::read_word(ctx, addr, clk, word)
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("ace_mem_read_word", f_ace_read, || {
+                        let clk = ace_clk.dup();
+                        let ctx = ace_ctx.dup();
+                        let addr = ace_ptr.dup();
+                        let word = [ace_v0.0.dup(), ace_v0.1.dup(), ace_v1.0.dup(), ace_v1.1.dup()];
+                        MemoryMsg::read_word(ctx, addr, clk, word)
+                    });
 
                     // Element read on EVAL rows.
-                    g.remove(
-                        "ace_mem_eval_element",
-                        f_ace_eval,
-                        || {
-                            let clk = ace_clk.dup();
-                            let ctx = ace_ctx.dup();
-                            let addr = ace_ptr.dup();
-                            let id_1: LB::Expr = ace_id_1.dup();
-                            let id_2: LB::Expr = ace_id_2.dup();
-                            let eval_op: LB::Expr = ace_eval_op.dup();
-                            let element = id_1
-                                + id_2 * LB::Expr::from(ACE_INSTRUCTION_ID1_OFFSET)
-                                + (eval_op + LB::Expr::ONE)
-                                    * LB::Expr::from(ACE_INSTRUCTION_ID2_OFFSET);
-                            MemoryMsg::read_element(ctx, addr, clk, element)
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("ace_mem_eval_element", f_ace_eval, || {
+                        let clk = ace_clk.dup();
+                        let ctx = ace_ctx.dup();
+                        let addr = ace_ptr.dup();
+                        let id_1: LB::Expr = ace_id_1.dup();
+                        let id_2: LB::Expr = ace_id_2.dup();
+                        let eval_op: LB::Expr = ace_eval_op.dup();
+                        let element = id_1
+                            + id_2 * LB::Expr::from(ACE_INSTRUCTION_ID1_OFFSET)
+                            + (eval_op + LB::Expr::ONE)
+                                * LB::Expr::from(ACE_INSTRUCTION_ID2_OFFSET);
+                        MemoryMsg::read_element(ctx, addr, clk, element)
+                    });
 
                     aead_stream::emit_memory_io::<LB, _>(g, ctx, &aead_phase);
 
@@ -153,24 +142,18 @@ pub(in crate::vm::constraints::lookup) fn emit_hash_kernel_table<LB>(
                     // The response column emits `BitwiseMsg`. This column carries the four AND8
                     // removals, reusing row-disjoint capacity instead of widening the chiplet
                     // lookup shape.
-                    g.batch(
-                        "bitwise_and8_lookups",
-                        normal_bitwise_gate,
-                        |b| {
-                            for idx in 0..4 {
-                                b.remove(
-                                    "bitwise_and8_byte",
-                                    BytePairLookupMsg::from_and(
-                                        bitwise.a_bytes[idx].dup(),
-                                        bitwise.b_bytes[idx].dup(),
-                                        bitwise.and_bytes[idx].dup(),
-                                    ),
-                                    Deg { v: 2, u: 3 },
-                                );
-                            }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.batch("bitwise_and8_lookups", normal_bitwise_gate, |b| {
+                        for idx in 0..4 {
+                            b.remove(
+                                "bitwise_and8_byte",
+                                BytePairLookupMsg::from_and(
+                                    bitwise.a_bytes[idx].dup(),
+                                    bitwise.b_bytes[idx].dup(),
+                                    bitwise.and_bytes[idx].dup(),
+                                ),
+                            );
+                        }
+                    });
 
                     // --- MEMORY-SIDE RANGE CHECKS (BusId::RangeCheck) ---
                     // Five removes per memory-active row:
@@ -183,28 +166,15 @@ pub(in crate::vm::constraints::lookup) fn emit_hash_kernel_table<LB>(
                         "memory_range_checks",
                         mem_active,
                         |b| {
-                            b.remove(
-                                "mem_d0",
-                                RangeMsg { value: mem_d0.dup() },
-                                Deg { v: 3, u: 4 },
-                            );
-                            b.remove(
-                                "mem_d1",
-                                RangeMsg { value: mem_d1.dup() },
-                                Deg { v: 3, u: 4 },
-                            );
+                            b.remove("mem_d0", RangeMsg { value: mem_d0.dup() });
+                            b.remove("mem_d1", RangeMsg { value: mem_d1.dup() });
                             let w0: LB::Expr = mem_w0.dup();
                             let w1: LB::Expr = mem_w1.dup();
                             let w1_mul4 = w1.clone() * LB::Expr::from_u16(4);
-                            b.remove("mem_w0", RangeMsg { value: w0 }, Deg { v: 3, u: 4 });
-                            b.remove("mem_w1", RangeMsg { value: w1 }, Deg { v: 3, u: 4 });
-                            b.remove(
-                                "mem_w1_mul4",
-                                RangeMsg { value: w1_mul4 },
-                                Deg { v: 3, u: 4 },
-                            );
-                        },
-                        Deg { v: 7, u: 8 }, // (V, U) = (4 + 3, 5 + 3); mem_active flag deg 3
+                            b.remove("mem_w0", RangeMsg { value: w0 });
+                            b.remove("mem_w1", RangeMsg { value: w1 });
+                            b.remove("mem_w1_mul4", RangeMsg { value: w1_mul4 });
+                        }, // (V, U) = (4 + 3, 5 + 3); mem_active flag deg 3
                     );
                 },
                 Deg { v: 7, u: 8 },

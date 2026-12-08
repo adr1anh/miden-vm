@@ -255,28 +255,15 @@ mod tests {
     use miden_core::{Felt, field::QuadFelt};
     use miden_stark::{
         air::LiftedAir,
-        lookup::{
-            LookupAir,
-            debug::{ValidateLayout, ValidateLookupAir, ValidationBuilder},
-        },
+        lookup::{LookupAir, ValidationBuilder, validate_lookup},
     };
 
     fn validate_degrees<A>(air: A)
     where
-        A: LiftedAir<Felt, QuadFelt>,
-        for<'r> A: LookupAir<ValidationBuilder<'r>>,
+        A: LiftedAir<Felt, QuadFelt> + LookupAir<ValidationBuilder>,
     {
-        let layout = air.air_layout();
-        air.validate(ValidateLayout {
-            trace_width: layout.main_width,
-            preprocessed_width: layout.preprocessed_width,
-            num_public_values: layout.num_public_values,
-            num_periodic_columns: layout.num_periodic_columns,
-            permutation_width: layout.permutation_width,
-            num_permutation_challenges: layout.num_permutation_challenges,
-            num_permutation_values: layout.num_permutation_values,
-        })
-        .expect("SHA-512 lookup degree annotations must match their symbolic expressions");
+        validate_lookup(&air, &air.spec())
+            .expect("SHA-512 lookup degree annotations must match their symbolic expressions");
     }
 
     #[test]

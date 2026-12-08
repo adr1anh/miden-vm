@@ -9,7 +9,7 @@
 use core::array;
 
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::lookup::{Deg, LookupBatch, LookupGroup};
+use miden_stark::lookup::{LookupBatch, LookupGroup};
 use p3_field::Dup;
 
 use crate::vm::constraints::{
@@ -55,7 +55,6 @@ pub(in crate::vm::constraints::lookup) fn emit_core_requests<LB, G>(
                 "aead_eidos_input",
                 LB::Expr::ONE,
                 AeadEidosCompressionInputMsg { clk: clk.dup(), state },
-                Deg { v: 4, u: 5 },
             );
             for (name, src_offset, dst_offset, lane_base) in
                 [("aead_stream_low", 0, 0, 0), ("aead_stream_high", 4, 8, 8)]
@@ -72,11 +71,9 @@ pub(in crate::vm::constraints::lookup) fn emit_core_requests<LB, G>(
                         dst_ptr: dst_ptr.dup() + LB::Expr::from_u16(dst_offset),
                         lane_base: LB::Expr::from_u16(lane_base),
                     },
-                    Deg { v: 4, u: 5 },
                 );
             }
-        },
-        Deg { v: 7, u: 8 }, // (V, U) = (3 + 4, 4 + 4)
+        }, // (V, U) = (3 + 4, 4 + 4)
     );
 }
 
@@ -91,31 +88,25 @@ pub(in crate::vm::constraints::lookup) fn emit_byte_checks<LB, G>(
     let stream = ctx.local.aead_stream_cols();
     let mut remove_stream_row = |name: &'static str, phase_idx: usize| {
         let gate = ctx.chiplet_active.aead_stream.clone() * aead_phase[phase_idx].clone();
-        g.batch(
-            name,
-            gate,
-            |b| {
-                let bytes = match phase_idx % 4 {
-                    0 => &stream.read().bytes,
-                    1 => &stream.high_first().bytes,
-                    2 => &stream.low_second().bytes,
-                    3 => &stream.high_second().bytes,
-                    _ => unreachable!(),
-                };
-                for idx in 0..4 {
-                    b.remove(
-                        "aead_stream_byte",
-                        BytePairLookupMsg::from_and(
-                            bytes[idx].dup(),
-                            bytes[4 + idx].dup(),
-                            bytes[8 + idx].dup(),
-                        ),
-                        Deg { v: 2, u: 3 },
-                    );
-                }
-            },
-            Deg { v: 3, u: 4 },
-        );
+        g.batch(name, gate, |b| {
+            let bytes = match phase_idx % 4 {
+                0 => &stream.read().bytes,
+                1 => &stream.high_first().bytes,
+                2 => &stream.low_second().bytes,
+                3 => &stream.high_second().bytes,
+                _ => unreachable!(),
+            };
+            for idx in 0..4 {
+                b.remove(
+                    "aead_stream_byte",
+                    BytePairLookupMsg::from_and(
+                        bytes[idx].dup(),
+                        bytes[4 + idx].dup(),
+                        bytes[8 + idx].dup(),
+                    ),
+                );
+            }
+        });
     };
     remove_stream_row("aead_stream_row0", 0);
     remove_stream_row("aead_stream_row1", 1);
@@ -141,37 +132,27 @@ pub(in crate::vm::constraints::lookup) fn emit_memory_io<LB, G>(
     // memory chiplet. Phases 3 and 7 write the two ciphertext words.
     let mut remove_stream_read = |name: &'static str, phase_idx: usize| {
         let gate = stream_gate.clone() * aead_phase[phase_idx].clone();
-        g.remove(
-            name,
-            gate,
-            || {
-                let row = stream.read();
-                let word = row.plaintext.clone();
-                MemoryMsg::read_word(row.ctx.dup(), row.src_ptr.dup(), row.clk.dup(), word)
-            },
-            Deg { v: 4, u: 5 },
-        );
+        g.remove(name, gate, || {
+            let row = stream.read();
+            let word = row.plaintext.clone();
+            MemoryMsg::read_word(row.ctx.dup(), row.src_ptr.dup(), row.clk.dup(), word)
+        });
     };
     remove_stream_read("aead_stream_read0", 0);
     remove_stream_read("aead_stream_read1", 4);
 
     let mut remove_stream_write = |name: &'static str, phase_idx: usize| {
         let gate = stream_gate.clone() * aead_phase[phase_idx].clone();
-        g.remove(
-            name,
-            gate,
-            || {
-                let row = stream.high_second();
-                let word = [
-                    row.c_prev0.dup(),
-                    row.c_prev1.dup(),
-                    row.c_prev2.dup(),
-                    pack_u32_xor_bytes_le::<_, LB::Expr>(row.bytes.clone()),
-                ];
-                MemoryMsg::write_word(row.ctx.dup(), row.dst_ptr.dup(), row.clk.dup(), word)
-            },
-            Deg { v: 4, u: 5 },
-        );
+        g.remove(name, gate, || {
+            let row = stream.high_second();
+            let word = [
+                row.c_prev0.dup(),
+                row.c_prev1.dup(),
+                row.c_prev2.dup(),
+                pack_u32_xor_bytes_le::<_, LB::Expr>(row.bytes.clone()),
+            ];
+            MemoryMsg::write_word(row.ctx.dup(), row.dst_ptr.dup(), row.clk.dup(), word)
+        });
     };
     remove_stream_write("aead_stream_write0", 3);
     remove_stream_write("aead_stream_write1", 7);
@@ -189,51 +170,22 @@ pub(in crate::vm::constraints::lookup) fn emit_wiring<LB, G>(
     let stream_next = ctx.next.aead_stream_cols();
     let stream_gate = ctx.chiplet_active.aead_stream.clone();
     let mut add_stream_pair = |name: &'static str, phase_idx: usize, first_lane_offset: u16| {
-        g.add(
-            name,
-            stream_gate.clone() * aead_phase[phase_idx].clone(),
-            || aead_stream_pair_msg::<LB>(stream, stream_next, phase_idx, first_lane_offset),
-            Deg { v: 3, u: 4 },
-        );
+        g.add(name, stream_gate.clone() * aead_phase[phase_idx].clone(), || {
+            aead_stream_pair_msg::<LB>(stream, stream_next, phase_idx, first_lane_offset)
+        });
     };
     add_stream_pair("aead_stream_pair0", 0, 0);
     add_stream_pair("aead_stream_pair2", 4, 0);
 
-    g.batch(
-        "aead_stream_pair1_request",
-        stream_gate.clone() * aead_phase[2].clone(),
-        |b| {
-            b.add(
-                "aead_stream_pair1",
-                aead_stream_pair_msg::<LB>(stream, stream_next, 2, 2),
-                Deg { v: 3, u: 4 },
-            );
-            b.add(
-                "aead_stream_request",
-                aead_stream_request_msg::<LB>(stream, 0),
-                Deg { v: 3, u: 4 },
-            );
-        },
-        Deg { v: 4, u: 7 },
-    );
+    g.batch("aead_stream_pair1_request", stream_gate.clone() * aead_phase[2].clone(), |b| {
+        b.add("aead_stream_pair1", aead_stream_pair_msg::<LB>(stream, stream_next, 2, 2));
+        b.add("aead_stream_request", aead_stream_request_msg::<LB>(stream, 0));
+    });
 
-    g.batch(
-        "aead_stream_pair3_request",
-        stream_gate.clone() * aead_phase[6].clone(),
-        |b| {
-            b.add(
-                "aead_stream_pair3",
-                aead_stream_pair_msg::<LB>(stream, stream_next, 6, 2),
-                Deg { v: 3, u: 4 },
-            );
-            b.add(
-                "aead_stream_request",
-                aead_stream_request_msg::<LB>(stream, 4),
-                Deg { v: 3, u: 4 },
-            );
-        },
-        Deg { v: 4, u: 7 },
-    );
+    g.batch("aead_stream_pair3_request", stream_gate.clone() * aead_phase[6].clone(), |b| {
+        b.add("aead_stream_pair3", aead_stream_pair_msg::<LB>(stream, stream_next, 6, 2));
+        b.add("aead_stream_request", aead_stream_request_msg::<LB>(stream, 4));
+    });
 }
 
 fn aead_stream_pair_msg<LB>(

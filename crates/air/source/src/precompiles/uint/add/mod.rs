@@ -490,12 +490,11 @@ impl AirWitness<Felt> for UintAddAir {
 
 /// Emit one flattened LogUp column carrying a small batch of UintVal
 /// consumes at their full multiplicities. With ≤ 2 degree-2 consumes per
-/// column, every closing constraint stays at degree ≤ 3 → lqd 1. `col_deg`
-/// is an ignored hint on the constraint path.
+/// column, every closing constraint stays at degree ≤ 3 → lqd 1.
 fn consume_column<LB>(
     builder: &mut LB,
     bound_ptr: &LB::Expr,
-    consumes: Vec<(LB::Expr, LB::Expr, [LB::Expr; 8], Deg)>,
+    consumes: impl IntoIterator<Item = (LB::Expr, LB::Expr, [LB::Expr; 8])>,
     col_deg: Deg,
 ) where
     LB: LookupBuilder<F = Felt>,
@@ -505,25 +504,19 @@ fn consume_column<LB>(
             col.group(
                 "uintadd",
                 |g| {
-                    g.batch(
-                        "frac",
-                        LB::Expr::ONE,
-                        |b| {
-                            for (mult, ptr, msg_limbs, deg) in consumes {
-                                b.insert(
-                                    "consume-uintval",
-                                    mult,
-                                    UintValMsg {
-                                        ptr,
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: msg_limbs,
-                                    },
-                                    deg,
-                                );
-                            }
-                        },
-                        col_deg,
-                    );
+                    g.batch("frac", LB::Expr::ONE, |b| {
+                        for (mult, ptr, msg_limbs) in consumes {
+                            b.insert(
+                                "consume-uintval",
+                                mult,
+                                UintValMsg {
+                                    ptr,
+                                    bound_ptr: bound_ptr.clone(),
+                                    limbs: msg_limbs,
+                                },
+                            );
+                        }
+                    });
                 },
                 col_deg,
             );
@@ -580,18 +573,17 @@ where
         let c_on: LB::Expr = local[CELL_C_ON].dup();
 
         let consume_deg = Deg { v: 2, u: 1 };
-        let provide_deg = Deg { v: 2, u: 1 };
         // Flattened columns hold ≤ 2 fractions; the mixed p+provide column
         // is a 2-denominator batch (degree-3 numerator, degree-2 denominator).
-        let cp_col_deg = Deg { v: 3, u: 2 };
+        let pair_deg = Deg { v: 3, u: 2 };
 
         // Each operand consumes its whole `UintVal` from its own row in
         // one message. Every multiplicity is degree 2: a/p carry
-        // `sel·act`, the gated b/c carry `sel·on`. (mult, ptr, limbs, deg).
-        let a_full = (ab_sel.clone() * act.clone(), a_ptr.clone(), lo.clone(), consume_deg);
-        let b_full = (ab_sel * b_on, b_ptr.clone(), hi.clone(), consume_deg);
-        let c_full = (cp_sel.clone() * c_on, c_ptr.clone(), lo, consume_deg);
-        let p_full = (cp_sel.clone() * act, bound_ptr.clone(), hi, consume_deg);
+        // `sel·act`, the gated b/c carry `sel·on`. (mult, ptr, limbs).
+        let a_full = (ab_sel.clone() * act.clone(), a_ptr.clone(), lo.clone());
+        let b_full = (ab_sel * b_on, b_ptr.clone(), hi.clone());
+        let c_full = (cp_sel.clone() * c_on, c_ptr.clone(), lo);
+        let p_full = (cp_sel.clone() * act, bound_ptr.clone(), hi);
 
         // Flattened LogUp (lqd 1). Four merged consumes (one per operand)
         // plus the provide fit in three columns: col 0 hosts `a` alone
@@ -600,50 +592,49 @@ where
         // mixed with the `UintAdd` provide.
 
         // col 0: a (running sum, one degree-2 consume).
-        consume_column(builder, &bound_ptr, vec![a_full], consume_deg);
+        consume_column(builder, &bound_ptr, [a_full], consume_deg);
         // col 1: b + c (two degree-2 gated consumes).
-        consume_column(builder, &bound_ptr, vec![b_full, c_full], consume_deg);
+        consume_column(builder, &bound_ptr, [b_full, c_full], pair_deg);
         // col 2: p's consume + the UintAdd provide (mixed batch, both deg-2).
         builder.next_column(
             |col| {
                 col.group(
                     "uintadd-pp",
                     |g| {
-                        g.batch(
-                            "pp",
-                            LB::Expr::ONE,
-                            |b| {
-                                let (mult, ptr, msg_limbs, deg) = p_full;
-                                b.insert(
-                                    "consume-uintval",
-                                    mult,
-                                    UintValMsg {
-                                        ptr,
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: msg_limbs,
-                                    },
-                                    deg,
-                                );
-                                b.insert(
-                                    "provide-uintadd",
-                                    neg_mult.clone() * cp_sel.clone(),
-                                    UintAddMsg {
-                                        bound_ptr: bound_ptr.clone(),
-                                        a_ptr: a_ptr.clone(),
-                                        b_ptr: b_ptr.clone(),
-                                        c_ptr: c_ptr.clone(),
-                                        nz: nz.clone(),
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            cp_col_deg,
-                        );
+                        g.batch("pp", LB::Expr::ONE, |b| {
+                            let (mult, ptr, msg_limbs) = p_full;
+                            b.insert(
+                                "consume-uintval",
+                                mult,
+                                UintValMsg {
+                                    ptr,
+                                    bound_ptr: bound_ptr.clone(),
+                                    limbs: msg_limbs,
+                                },
+                            );
+                            b.insert(
+                                "provide-uintadd",
+                                neg_mult.clone() * cp_sel.clone(),
+                                UintAddMsg {
+                                    bound_ptr: bound_ptr.clone(),
+                                    a_ptr: a_ptr.clone(),
+                                    b_ptr: b_ptr.clone(),
+                                    c_ptr: c_ptr.clone(),
+                                    nz: nz.clone(),
+                                },
+                            );
+                        });
                     },
-                    cp_col_deg,
+                    pair_deg,
                 );
             },
-            cp_col_deg,
+            pair_deg,
         );
     }
+}
+
+#[cfg(all(test, feature = "std"))]
+#[test]
+fn uint_add_lookup_degrees_match_single_and_paired_consumes() {
+    miden_stark::lookup::validate_lookup(&UintAddAir, &UintAddAir.spec()).unwrap();
 }

@@ -636,27 +636,15 @@ pub(super) fn eval_lookup_group<G>(
         };
         let selected =
             |term: &&Term| continuation || !matches!(term, Term::Resume | Term::Continue);
-        let count = pair.iter().filter(selected).count();
-        if count == 0 {
+        let mut selected_terms = pair.iter().filter(selected).peekable();
+        if selected_terms.peek().is_none() {
             continue;
         }
-        let mult = pair
-            .iter()
-            .filter(selected)
-            .map(|term| term.multiplicity_degree())
-            .max()
-            .unwrap();
-        let degree = Deg { v: 2 + mult + count - 1, u: 2 + count };
-        group.batch(
-            "io-phase",
-            act.dup() * mask,
-            |batch| {
-                for &term in pair.iter().filter(selected) {
-                    eval_term(batch, term, local, next, p);
-                }
-            },
-            degree,
-        );
+        group.batch("io-phase", act.dup() * mask, |batch| {
+            for &term in selected_terms {
+                eval_term(batch, term, local, next, p);
+            }
+        });
     }
 }
 
@@ -674,7 +662,6 @@ fn eval_term<B>(
 {
     let e = |i: usize| -> B::Expr { local[i].dup() };
     let final_block = e(COL_FINAL_BLOCK);
-    let degree = Deg { v: term.multiplicity_degree(), u: 1 };
     let word = |block_id, addr, lo, hi| Sha512WordMsg { block_id, addr, lo, hi };
     match term {
         Term::Input => batch.insert(
@@ -686,7 +673,6 @@ fn eval_term<B>(
                 e(COL_WORD_LO),
                 e(COL_WORD_HI),
             ),
-            degree,
         ),
         Term::Incoming => batch.insert(
             "incoming",
@@ -697,7 +683,6 @@ fn eval_term<B>(
                 e(COL_STATE_LO),
                 e(COL_STATE_HI),
             ),
-            degree,
         ),
         // Incoming publishes this block's initial state. Non-first blocks authenticate the same
         // words against the preceding block's outputs, enforcing SHA chaining.
@@ -710,7 +695,6 @@ fn eval_term<B>(
                 e(COL_STATE_LO),
                 e(COL_STATE_HI),
             ),
-            degree,
         ),
         Term::DigestWord => {
             let bytes: &[B::Expr; 8] = local[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
@@ -726,7 +710,6 @@ fn eval_term<B>(
                     lo,
                     hi,
                 ),
-                degree,
             );
         },
         Term::RawBlock => batch.insert(
@@ -742,7 +725,6 @@ fn eval_term<B>(
                     COL_RAW_BEGIN,
                 ),
             },
-            degree,
         ),
         Term::DigestBlock => batch.insert(
             "digest-block",
@@ -757,7 +739,6 @@ fn eval_term<B>(
                     COL_DIGEST_BEGIN,
                 ),
             },
-            degree,
         ),
         // On the binding row, INPUT_EIDOS is the chain tail. INPUT_EIDOS - INPUT_HEAD + 1
         // counts the zero-padded chunks; each contributes eight felts to the CHUNKS frame length.
@@ -770,7 +751,6 @@ fn eval_term<B>(
                     (e(COL_INPUT_EIDOS) - e(COL_INPUT_HEAD) + B::Expr::ONE) * B::Expr::from_u8(8),
                 ),
             },
-            degree,
         ),
         Term::DigestInit => batch.insert(
             "digest-init",
@@ -779,7 +759,6 @@ fn eval_term<B>(
                 compression_id: e(COL_DIGEST_EIDOS),
                 initial_cv: chunks_initial_cv(B::Expr::from_u8(16)),
             },
-            degree,
         ),
         Term::RawDigest => batch.insert(
             "raw-digest",
@@ -789,7 +768,6 @@ fn eval_term<B>(
                 compression_id: e(COL_INPUT_EIDOS),
                 digest: array::from_fn(|i| e(COL_H_INPUT + i)),
             },
-            degree,
         ),
         Term::FullDigest => batch.insert(
             "full-digest",
@@ -799,7 +777,6 @@ fn eval_term<B>(
                 compression_id: e(COL_DIGEST_EIDOS) + B::Expr::ONE,
                 digest: array::from_fn(|i| e(COL_H_DIGEST + i)),
             },
-            degree,
         ),
         // Bind the exact byte length: CHUNKS zero-padding alone cannot distinguish a message
         // from the same bytes followed by zeros.
@@ -815,7 +792,6 @@ fn eval_term<B>(
                     B::Expr::ZERO,
                 ]),
             },
-            degree,
         ),
         // Hash the authenticated input commitment followed by the digest commitment.
         Term::NodeBlock => batch.insert(
@@ -825,7 +801,6 @@ fn eval_term<B>(
                 compression_id: e(COL_NODE_EIDOS),
                 block: array::from_fn(|i| e(COL_H_INPUT + i)),
             },
-            degree,
         ),
         Term::NodeOut => batch.insert(
             "node-out",
@@ -835,16 +810,10 @@ fn eval_term<B>(
                 compression_id: e(COL_NODE_EIDOS),
                 digest: H_SHA512_COLS.map(e),
             },
-            degree,
         ),
         Term::Truth => {
             // The local out_mult pin makes this zero outside the final binding row.
-            batch.insert(
-                "truth",
-                -e(COL_OUT_MULT),
-                BindingMsg::truth(H_SHA512_COLS.map(e)),
-                degree,
-            );
+            batch.insert("truth", -e(COL_OUT_MULT), BindingMsg::truth(H_SHA512_COLS.map(e)));
         },
         Term::RawByte(i) | Term::DigestByte(i) => {
             let mult = if matches!(term, Term::DigestByte(_)) {
@@ -856,7 +825,6 @@ fn eval_term<B>(
                 "byte",
                 mult,
                 BytePairLutMsg::from_xor(B::Expr::ZERO, e(COL_RAW_BEGIN + i), e(COL_RAW_BEGIN + i)),
-                degree,
             );
         },
         Term::LeftLow | Term::LeftHigh => {
@@ -865,10 +833,10 @@ fn eval_term<B>(
             } else {
                 COL_LEFT_HI16
             };
-            batch.insert("left", B::Expr::ONE, Range16Msg { w: e(col) }, degree);
+            batch.insert("left", B::Expr::ONE, Range16Msg { w: e(col) });
         },
         Term::LengthHigh => {
-            batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD_HI) }, degree)
+            batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD_HI) })
         },
         Term::Resume | Term::Continue => {
             // Resume compares the preceding block's tail ID, before this block's first active
@@ -894,7 +862,6 @@ fn eval_term<B>(
                     before: e(COL_BEFORE),
                     input_head: e(COL_INPUT_HEAD),
                 },
-                degree,
             );
         },
     }

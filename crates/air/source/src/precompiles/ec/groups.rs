@@ -192,7 +192,6 @@ pub(crate) fn eval_lookups<LB>(
     // Pads zero the mult cell, so the provide needs no act gate.
     let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].dup();
 
-    let provide_deg = Deg { v: 1, u: 1 };
     let col_deg = Deg { v: 1, u: 1 };
 
     builder.next_column(
@@ -200,27 +199,21 @@ pub(crate) fn eval_lookups<LB>(
             col.group(
                 "ec-groups",
                 |g| {
-                    g.batch(
-                        "ec-groups-fractions",
-                        LB::Expr::ONE,
-                        |b| {
-                            b.insert(
-                                "provide-ecgroup",
-                                neg_mult,
-                                EcGroupMsg {
-                                    group_ptr: local[COL_PTR].dup(),
-                                    a_ptr: local[COL_A_PTR].dup(),
-                                    b_ptr: local[COL_B_PTR].dup(),
-                                    bound_ptr: local[COL_BOUND_PTR].dup(),
-                                    scalar_bound_ptr: local[COL_SBOUND_PTR].dup(),
-                                    beta_ptr: local[COL_BETA_PTR].dup(),
-                                    lambda_ptr: local[COL_LAMBDA_PTR].dup(),
-                                },
-                                provide_deg,
-                            );
-                        },
-                        col_deg,
-                    );
+                    g.batch("ec-groups-fractions", LB::Expr::ONE, |b| {
+                        b.insert(
+                            "provide-ecgroup",
+                            neg_mult,
+                            EcGroupMsg {
+                                group_ptr: local[COL_PTR].dup(),
+                                a_ptr: local[COL_A_PTR].dup(),
+                                b_ptr: local[COL_B_PTR].dup(),
+                                bound_ptr: local[COL_BOUND_PTR].dup(),
+                                scalar_bound_ptr: local[COL_SBOUND_PTR].dup(),
+                                beta_ptr: local[COL_BETA_PTR].dup(),
+                                lambda_ptr: local[COL_LAMBDA_PTR].dup(),
+                            },
+                        );
+                    });
                 },
                 col_deg,
             );

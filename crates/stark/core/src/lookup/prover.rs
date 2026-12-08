@@ -368,18 +368,6 @@ where
         };
         f(&mut group)
     }
-
-    fn group_with_cached_encoding<'g>(
-        &'g mut self,
-        name: &'static str,
-        canonical: impl FnOnce(&mut Self::Group<'g>),
-        _encoded: impl FnOnce(&mut Self::Group<'g>),
-        deg: Deg,
-    ) {
-        // The prover path runs only the canonical closure. Cached encodings are a
-        // constraint-path optimization; concrete rows encode each active message directly.
-        self.group(name, canonical, deg);
-    }
 }
 
 // PROVER GROUP
@@ -420,14 +408,8 @@ where
     where
         Self: 'b;
 
-    fn insert<M>(
-        &mut self,
-        _name: &'static str,
-        flag: F,
-        multiplicity: F,
-        msg: impl FnOnce() -> M,
-        _deg: Deg,
-    ) where
+    fn insert<M>(&mut self, _name: &'static str, flag: F, multiplicity: F, msg: impl FnOnce() -> M)
+    where
         M: LookupMessage<F, EF>,
     {
         // The prover path short-circuits on `flag == F::ZERO`, while the constraint path
@@ -451,7 +433,6 @@ where
         _name: &'static str,
         flag: F,
         build: impl FnOnce(&mut Self::Batch<'b>),
-        _deg: Deg,
     ) {
         // Same boolean-flag invariant as `insert`; see comment above.
         debug_assert!(
@@ -459,14 +440,12 @@ where
             "ProverGroup::batch flag must be in {{0, 1}}; non-boolean flag would diverge \
              from the constraint path",
         );
-        // When `active == false` every push inside the batch is a no-op — the
-        // `msg.encode()` call is skipped too. The `build` closure still runs so
-        // it can produce its `R` return value without requiring `R: Default`.
-        let active = flag != F::ZERO;
+        if flag == F::ZERO {
+            return;
+        }
         let mut batch = ProverBatch {
             challenges: self.challenges,
             fractions: &mut *self.fractions,
-            active,
         };
         build(&mut batch)
     }
@@ -503,12 +482,8 @@ where
 
 /// Transient handle returned by [`LookupGroup::batch`] on the prover path.
 ///
-/// Holds the same mutable borrow of the column's fraction `Vec` as the
-/// enclosing [`ProverGroup`], plus an `active` flag copied from the
-/// outer `batch(flag, …)` call. Inactive batches skip message encoding and do not push.
-///
-/// Each push appends one fraction entry when active and its multiplicity is nonzero. There's no
-/// `(N, D)` state inside the batch — LogUp's aux-trace builder handles the combination downstream.
+/// The group skips inactive batches before constructing this handle. Each nonzero
+/// multiplicity contributes one fraction to the enclosing column.
 pub struct ProverBatch<'b, F, EF>
 where
     F: Field,
@@ -516,7 +491,6 @@ where
 {
     challenges: &'b Challenges<EF>,
     fractions: &'b mut Vec<(F, EF)>,
-    active: bool,
 }
 
 impl<'b, F, EF> LookupBatch for ProverBatch<'b, F, EF>
@@ -527,11 +501,11 @@ where
     type Expr = F;
     type ExprEF = EF;
 
-    fn insert<M>(&mut self, _name: &'static str, multiplicity: F, msg: M, _deg: Deg)
+    fn insert<M>(&mut self, _name: &'static str, multiplicity: F, msg: M)
     where
         M: LookupMessage<F, EF>,
     {
-        if !self.active || multiplicity == F::ZERO {
+        if multiplicity == F::ZERO {
             return;
         }
         let v = msg.encode(self.challenges);
@@ -543,9 +517,8 @@ where
         _name: &'static str,
         multiplicity: F,
         encoded: impl FnOnce() -> EF,
-        _deg: Deg,
     ) {
-        if !self.active || multiplicity == F::ZERO {
+        if multiplicity == F::ZERO {
             return;
         }
         let v = encoded();
@@ -569,7 +542,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        air::{Rows, WindowAccess},
+        air::Rows,
         lookup::{Deg, LookupAir, LookupFrame, accumulate_slow, message::LookupMessage},
     };
 
@@ -616,18 +589,10 @@ mod tests {
                     col.group(
                         "smoke_grp_0",
                         |g| {
-                            g.add(
-                                "smoke_add",
-                                Felt::ONE,
-                                || SmokeMsg { value: Felt::ONE },
-                                Deg { v: 0, u: 0 },
-                            );
-                            g.remove(
-                                "smoke_remove",
-                                Felt::ONE,
-                                || SmokeMsg { value: Felt::new_unchecked(2) },
-                                Deg { v: 0, u: 0 },
-                            );
+                            g.add("smoke_add", Felt::ONE, || SmokeMsg { value: Felt::ONE });
+                            g.remove("smoke_remove", Felt::ONE, || SmokeMsg {
+                                value: Felt::new_unchecked(2),
+                            });
                         },
                         Deg { v: 0, u: 0 },
                     );
@@ -639,19 +604,14 @@ mod tests {
                     col.group(
                         "smoke_grp_1",
                         |g| {
-                            g.batch(
-                                "smoke_batch",
-                                Felt::ONE,
-                                |b| {
-                                    b.insert(
-                                        "smoke_batch_insert",
-                                        Felt::ONE,
-                                        SmokeMsg { value: Felt::new_unchecked(3) },
-                                        Deg { v: 0, u: 0 },
-                                    );
-                                },
-                                Deg { v: 0, u: 0 },
-                            );
+                            g.batch("inactive", Felt::ZERO, |_| panic!("inactive batch evaluated"));
+                            g.batch("smoke_batch", Felt::ONE, |b| {
+                                b.insert(
+                                    "smoke_batch_insert",
+                                    Felt::ONE,
+                                    SmokeMsg { value: Felt::new_unchecked(3) },
+                                );
+                            });
                         },
                         Deg { v: 0, u: 0 },
                     );
@@ -770,19 +730,14 @@ mod tests {
         }
 
         fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
-            let row_tag = frame.main.current_slice()[0];
-            let active = frame.main.current_slice()[1];
+            let row_tag = frame.main.current[0];
+            let active = frame.main.current[1];
             builder.next_column(
                 |col| {
                     col.group(
                         "row_tagged",
                         |group| {
-                            group.add(
-                                "row_tag",
-                                active,
-                                || SmokeMsg { value: row_tag },
-                                Deg { v: 0, u: 0 },
-                            );
+                            group.add("row_tag", active, || SmokeMsg { value: row_tag });
                         },
                         Deg { v: 0, u: 0 },
                     );
@@ -817,13 +772,13 @@ mod tests {
             builder: &mut ProverLookupBuilder<'a, Felt, QuadFelt>,
         ) {
             let main = frame.main;
-            let value = main.current_slice()[0] + main.next_slice()[0].double() + frame.periodic[0];
+            let value = main.current[0] + main.next[0].double() + frame.periodic[0];
             builder.next_column(
                 |col| {
                     col.group(
                         "window",
                         |group| {
-                            group.add("row", Felt::ONE, || SmokeMsg { value }, Deg { v: 0, u: 0 });
+                            group.add("row", Felt::ONE, || SmokeMsg { value });
                         },
                         Deg { v: 0, u: 0 },
                     );

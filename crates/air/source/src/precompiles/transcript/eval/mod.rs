@@ -823,8 +823,6 @@ where
 
         // Exact (numerator, denominator) degrees for the interaction forms
         // below. Native lookup validation checks the group and column declarations.
-        let linear_deg = Deg { v: 1, u: 1 };
-        let selected_mult_deg = Deg { v: 2, u: 1 };
         let selected_relation_deg = Deg { v: 1, u: 2 };
         let value_provide_deg = Deg { v: 3, u: 1 };
         let group_provide_deg = Deg { v: 3, u: 1 };
@@ -850,8 +848,7 @@ where
                     value_tag: child_tag.clone(),
                     ptr: a_ptr.clone(),
                     bound_ptr: bound_ptr.clone(),
-                },
-                linear_deg
+                }
             ),
             (
                 "consume-rhs",
@@ -861,8 +858,7 @@ where
                     value_tag: child_tag,
                     ptr: b_ptr.clone(),
                     bound_ptr: bound_ptr.clone(),
-                },
-                linear_deg
+                }
             ),
         );
         // Terminal Eidos output and True binding share a degree-three product batch.
@@ -877,10 +873,9 @@ where
                     chain_head_id,
                     compression_id: absorption_id.clone(),
                     digest: h.clone(),
-                },
-                linear_deg
+                }
             ),
-            ("provide-h", and_provide, BindingMsg::truth(h.clone()), selected_mult_deg),
+            ("provide-h", and_provide, BindingMsg::truth(h.clone())),
         );
 
         // col 2: every hashing row supplies a block; chain heads also supply the initial CV.
@@ -896,8 +891,7 @@ where
                 EidosBlockMsg {
                     compression_id: absorption_id.clone(),
                     block: message,
-                },
-                linear_deg
+                }
             ),
             (
                 "eidos-init",
@@ -905,8 +899,7 @@ where
                 EidosInitMsg {
                     compression_id: absorption_id.clone(),
                     initial_cv,
-                },
-                linear_deg
+                }
             ),
         );
 
@@ -921,79 +914,54 @@ where
                 col.group(
                     "typed-value-relations",
                     |g| {
-                        g.add(
-                            "consume-uint",
-                            uint_gate,
-                            || UintValMsg {
-                                ptr: ptr.clone(),
-                                bound_ptr: bound_ptr.clone(),
-                                limbs: array::from_fn(|i| {
-                                    if i < 4 { lhs[i].clone() } else { rhs[i - 4].clone() }
-                                }),
-                            },
-                            selected_relation_deg,
-                        );
-                        g.add(
-                            "consume-uintmul",
-                            is_mul.clone(),
-                            || UintMulMsg {
-                                kappa_a: LB::Expr::ONE,
-                                kappa_c: LB::Expr::ZERO,
-                                a_ptr: a_ptr.clone(),
-                                b_ptr: b_ptr.clone(),
-                                c_ptr: bound_ptr.clone(),
-                                r_ptr: ptr.clone(),
-                                bound_ptr: bound_ptr.clone(),
-                                is_sub: LB::Expr::ZERO,
-                            },
-                            selected_relation_deg,
-                        );
-                        g.add(
-                            "consume-ecpoint",
-                            is_create.clone(),
-                            || EcPointMsg {
-                                point_ptr: local[COL_EC_CREATE_POINT_PTR].dup(),
-                                group_ptr: local[COL_EC_CREATE_GROUP_PTR].dup(),
-                                x_ptr: local[COL_EC_CREATE_X_PTR].dup(),
-                                y_ptr: local[COL_EC_CREATE_Y_PTR].dup(),
-                                is_pai: local[COL_IS_EC_PAI].dup(),
-                            },
-                            selected_relation_deg,
-                        );
+                        g.add("consume-uint", uint_gate, || UintValMsg {
+                            ptr: ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            limbs: array::from_fn(|i| {
+                                if i < 4 { lhs[i].clone() } else { rhs[i - 4].clone() }
+                            }),
+                        });
+                        g.add("consume-uintmul", is_mul.clone(), || UintMulMsg {
+                            kappa_a: LB::Expr::ONE,
+                            kappa_c: LB::Expr::ZERO,
+                            a_ptr: a_ptr.clone(),
+                            b_ptr: b_ptr.clone(),
+                            c_ptr: bound_ptr.clone(),
+                            r_ptr: ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            is_sub: LB::Expr::ZERO,
+                        });
+                        g.add("consume-ecpoint", is_create.clone(), || EcPointMsg {
+                            point_ptr: local[COL_EC_CREATE_POINT_PTR].dup(),
+                            group_ptr: local[COL_EC_CREATE_GROUP_PTR].dup(),
+                            x_ptr: local[COL_EC_CREATE_X_PTR].dup(),
+                            y_ptr: local[COL_EC_CREATE_Y_PTR].dup(),
+                            is_pai: local[COL_IS_EC_PAI].dup(),
+                        });
                         // For subtraction, UintAdd checks b + result = a.
                         // The EC relation below checks result + Q = P.
                         for (flag, a, b, c) in [
                             (uint_add, a_ptr.clone(), b_ptr.clone(), ptr.clone()),
                             (uint_sub, b_ptr.clone(), ptr.clone(), a_ptr.clone()),
                         ] {
-                            g.add(
-                                "consume-uintadd",
-                                flag,
-                                || UintAddMsg {
-                                    bound_ptr: bound_ptr.clone(),
-                                    a_ptr: a,
-                                    b_ptr: b,
-                                    c_ptr: c,
-                                    nz: LB::Expr::ZERO,
-                                },
-                                selected_relation_deg,
-                            );
+                            g.add("consume-uintadd", flag, || UintAddMsg {
+                                bound_ptr: bound_ptr.clone(),
+                                a_ptr: a,
+                                b_ptr: b,
+                                c_ptr: c,
+                                nz: LB::Expr::ZERO,
+                            });
                         }
                         for (flag, p, r) in [
                             (ec_add, a_ptr.clone(), ptr.clone()),
                             (ec_sub, ptr.clone(), a_ptr.clone()),
                         ] {
-                            g.add(
-                                "consume-ecgroupadd",
-                                flag,
-                                || EcGroupAddMsg {
-                                    group_ptr: local[COL_EC_CONTEXT_GROUP_PTR].dup(),
-                                    p_ptr: p,
-                                    q_ptr: b_ptr.clone(),
-                                    r_ptr: r,
-                                },
-                                selected_relation_deg,
-                            );
+                            g.add("consume-ecgroupadd", flag, || EcGroupAddMsg {
+                                group_ptr: local[COL_EC_CONTEXT_GROUP_PTR].dup(),
+                                p_ptr: p,
+                                q_ptr: b_ptr.clone(),
+                                r_ptr: r,
+                            });
                         }
                     },
                     selected_relation_deg,
@@ -1014,8 +982,7 @@ where
                     value_tag: LB::Expr::from(Felt::from(ValueTag::Uint as u8)),
                     ptr: ptr.clone(),
                     bound_ptr: bound_ptr.clone(),
-                },
-                value_provide_deg
+                }
             ),
         );
 
@@ -1045,8 +1012,7 @@ where
             (
                 "provide-group",
                 g_neg_out_mult * (is_create.clone() + ec_result.clone() + g_is_msm_last.clone()),
-                BindingMsg::group(g_h.clone(), ec_value_ptr.clone()),
-                group_provide_deg
+                BindingMsg::group(g_h.clone(), ec_value_ptr.clone())
             ),
         );
 
@@ -1072,12 +1038,7 @@ where
             builder,
             "ec-msm-absorb",
             linear_pair_deg,
-            (
-                "consume-base-group",
-                m_msm.clone(),
-                BindingMsg::group(m_lhs, m_a.clone()),
-                linear_deg
-            ),
+            ("consume-base-group", m_msm.clone(), BindingMsg::group(m_lhs, m_a.clone())),
             (
                 "consume-scalar-uint",
                 m_msm.clone(),
@@ -1086,8 +1047,7 @@ where
                     value_tag: LB::Expr::from(Felt::from(ValueTag::Uint as u8)),
                     ptr: m_b.clone(),
                     bound_ptr: m_bound.clone(),
-                },
-                linear_deg
+                }
             ),
         );
         frac_col!(
@@ -1104,8 +1064,7 @@ where
                     base_ptr: m_a,
                     scalar_ptr: m_b,
                     scalar_bound_ptr: m_bound,
-                },
-                linear_deg
+                }
             ),
             (
                 "consume-msmexpr",
@@ -1115,8 +1074,7 @@ where
                     group_ptr: m_group,
                     val_ptr: m_val,
                     k: m_idx + LB::Expr::ONE,
-                },
-                linear_deg
+                }
             ),
         );
     }

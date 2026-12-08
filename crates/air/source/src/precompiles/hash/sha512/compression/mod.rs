@@ -491,48 +491,31 @@ pub(super) fn eval_lookup_group<G>(
     G::Expr: Algebra<Felt>,
 {
     let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].dup() };
-    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind], degree| {
-        group.batch(
-            "compression",
-            flag,
-            |batch| {
-                for &kind in kinds {
-                    eval_lookup_batch(batch, kind, local, periodic);
-                }
-            },
-            degree,
-        );
+    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind]| {
+        group.batch("compression", flag, |batch| {
+            for &kind in kinds {
+                eval_lookup_batch(batch, kind, local, periodic);
+            }
+        });
     };
     match index {
-        0 => emit(group, act, &[LookupKind::Destination], lookup_column_degree(index)),
-        1 => emit(
-            group,
-            act,
-            &[LookupKind::Sources, LookupKind::Input],
-            lookup_column_degree(index),
-        ),
-        2 => emit(
-            group,
-            act,
-            &[LookupKind::MetadataProvider, LookupKind::MetadataConsumer],
-            lookup_column_degree(index),
-        ),
+        0 => emit(group, act, &[LookupKind::Destination]),
+        1 => emit(group, act, &[LookupKind::Sources, LookupKind::Input]),
+        2 => emit(group, act, &[LookupKind::MetadataProvider, LookupKind::MetadataConsumer]),
         3..=6 => {
             let pair = index - 3;
-            let degree = lookup_column_degree(index);
             let logic = opcode(program::T_IS_XOR)
                 + opcode(program::T_IS_AND)
                 + opcode(program::T_IS_ANDNOT);
-            emit(group, act.dup() * logic, &[LookupKind::LogicPair(pair)], degree);
+            emit(group, act.dup() * logic, &[LookupKind::LogicPair(pair)]);
             if pair < 2 {
                 emit(
                     group,
                     act.dup() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
                     &[LookupKind::ValuePair(pair)],
-                    degree,
                 );
             }
-            emit(group, act * opcode(program::T_IS_ROL), &[LookupKind::RangePair(pair)], degree);
+            emit(group, act * opcode(program::T_IS_ROL), &[LookupKind::RangePair(pair)]);
         },
         _ => unreachable!(),
     }
@@ -553,12 +536,6 @@ pub(super) fn eval_lookup_batch<B>(
     let v = |index: usize| -> B::Expr { local[index].dup() };
     let p = |index: usize| -> B::Expr { periodic[index].dup() };
     let act = B::Expr::ONE;
-    let entry_degree = match kind {
-        LookupKind::Destination => Deg { v: 3, u: 3 },
-        LookupKind::Sources | LookupKind::Input => Deg { v: 1, u: 1 },
-        LookupKind::MetadataProvider | LookupKind::MetadataConsumer => Deg { v: 2, u: 1 },
-        _ => Deg { v: 0, u: 1 },
-    };
 
     match kind {
         LookupKind::Destination => {
@@ -632,7 +609,6 @@ pub(super) fn eval_lookup_batch<B>(
                     lo: out_lo,
                     hi: out_hi,
                 },
-                entry_degree,
             );
         },
         LookupKind::Sources => {
@@ -662,7 +638,6 @@ pub(super) fn eval_lookup_batch<B>(
                     lo: a_lo,
                     hi: a_hi,
                 },
-                entry_degree,
             );
             batch.insert(
                 "src_b",
@@ -673,7 +648,6 @@ pub(super) fn eval_lookup_batch<B>(
                     lo: b_lo,
                     hi: b_hi,
                 },
-                entry_degree,
             );
         },
         LookupKind::Input => {
@@ -694,7 +668,6 @@ pub(super) fn eval_lookup_batch<B>(
                     lo: r_lo,
                     hi: r_hi,
                 },
-                entry_degree,
             );
         },
         LookupKind::LogicPair(index) => {
@@ -709,7 +682,6 @@ pub(super) fn eval_lookup_batch<B>(
                         v(COL_B_BEGIN + i),
                         v(COL_R_BEGIN + i),
                     ),
-                    entry_degree,
                 );
             }
         },
@@ -720,7 +692,7 @@ pub(super) fn eval_lookup_batch<B>(
                 COL_ROT_BEGIN
             };
             for i in [2 * index, 2 * index + 1] {
-                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) }, entry_degree);
+                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) });
             }
         },
         LookupKind::MetadataProvider => {
@@ -746,7 +718,6 @@ pub(super) fn eval_lookup_batch<B>(
                     k_lo: p(program::COL_META_K_LO),
                     k_hi: p(program::COL_META_K_HI),
                 },
-                entry_degree,
             );
         },
         LookupKind::MetadataConsumer => {
@@ -770,7 +741,6 @@ pub(super) fn eval_lookup_batch<B>(
                     k_lo: v(COL_META_K_LO),
                     k_hi: v(COL_META_K_HI),
                 },
-                entry_degree,
             );
         },
     }

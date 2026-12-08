@@ -165,37 +165,12 @@ where
         let ConstraintGroup { u, v, .. } = group;
         self.fold_group(u, v);
     }
-
-    fn group_with_cached_encoding<'g>(
-        &'g mut self,
-        _name: &'static str,
-        _canonical: impl FnOnce(&mut Self::Group<'g>),
-        encoded: impl FnOnce(&mut Self::Group<'g>),
-        _deg: Deg,
-    ) {
-        // Constraint path: only the `encoded` closure runs; the
-        // `canonical` closure is dropped unused. This matches the plan's
-        // split where `canonical` is the prover-path description.
-        let mut group = ConstraintGroup {
-            challenges: self.challenges,
-            u: EE::ONE,
-            v: EE::ZERO,
-            _phantom: PhantomData,
-        };
-        encoded(&mut group);
-        let ConstraintGroup { u, v, .. } = group;
-        self.fold_group(u, v);
-    }
 }
 
 // CONSTRAINT GROUP
 // ================================================================================================
 
 /// Per-group handle for the constraint path.
-///
-/// Implements [`LookupGroup`] with working `beta_powers`, `bus_prefix`,
-/// and `insert_encoded` overrides (the constraint path always has the
-/// precomputed challenge tables available).
 ///
 /// Accumulates an internal `(V_g, U_g)` pair as the author calls
 /// `add` / `remove` / `insert` / `batch`. The column consumes the pair
@@ -216,6 +191,14 @@ where
     _phantom: PhantomData<E>,
 }
 
+#[cfg(feature = "std")]
+impl<E: PrimeCharacteristicRing, EE: Algebra<E>> ConstraintGroup<'_, E, EE> {
+    /// Validation observes the same arithmetic that is folded into the column.
+    pub(super) fn pair(&self) -> (&EE, &EE) {
+        (&self.u, &self.v)
+    }
+}
+
 impl<'a, E, EE> LookupGroup for ConstraintGroup<'a, E, EE>
 where
     E: PrimeCharacteristicRing,
@@ -231,7 +214,7 @@ where
         E: 'b,
         EE: 'b;
 
-    fn add<M>(&mut self, _name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M, _deg: Deg)
+    fn add<M>(&mut self, _name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -243,13 +226,8 @@ where
         self.v += flag;
     }
 
-    fn remove<M>(
-        &mut self,
-        _name: &'static str,
-        flag: Self::Expr,
-        msg: impl FnOnce() -> M,
-        _deg: Deg,
-    ) where
+    fn remove<M>(&mut self, _name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M)
+    where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
         // `remove` = multiplicity −1. `V_g += flag · (−1) = −flag`.
@@ -264,7 +242,6 @@ where
         flag: Self::Expr,
         multiplicity: Self::Expr,
         msg: impl FnOnce() -> M,
-        _deg: Deg,
     ) where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -279,7 +256,6 @@ where
         _name: &'static str,
         flag: Self::Expr,
         build: impl FnOnce(&mut Self::Batch<'b>),
-        _deg: Deg,
     ) {
         // Batch algebra: start with `(N, D) = (0, 1)`, run `build`,
         // then fold the final `(N, D)` into `(V_g, U_g)` via
@@ -302,22 +278,6 @@ where
 
     fn bus_prefix(&self, bus_id: usize) -> Self::ExprEF {
         self.challenges.bus_prefix[bus_id].dup()
-    }
-
-    fn insert_encoded(
-        &mut self,
-        _name: &'static str,
-        flag: Self::Expr,
-        multiplicity: Self::Expr,
-        encoded: impl FnOnce() -> Self::ExprEF,
-        _deg: Deg,
-    ) {
-        // Same `(V_g, U_g)` update as `insert`, but the denominator
-        // comes straight from the user's pre-computed closure instead
-        // of a `LookupMessage::encode` call.
-        let v = encoded();
-        self.u += (v - EE::ONE) * flag.dup();
-        self.v += flag * multiplicity;
     }
 }
 
@@ -354,7 +314,7 @@ where
     type Expr = E;
     type ExprEF = EE;
 
-    fn add<M>(&mut self, _name: &'static str, msg: M, _deg: Deg)
+    fn add<M>(&mut self, _name: &'static str, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -365,7 +325,7 @@ where
         self.d = self.d.dup() * v;
     }
 
-    fn remove<M>(&mut self, _name: &'static str, msg: M, _deg: Deg)
+    fn remove<M>(&mut self, _name: &'static str, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -376,7 +336,7 @@ where
         self.d = self.d.dup() * v;
     }
 
-    fn insert<M>(&mut self, _name: &'static str, multiplicity: Self::Expr, msg: M, _deg: Deg)
+    fn insert<M>(&mut self, _name: &'static str, multiplicity: Self::Expr, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -392,7 +352,6 @@ where
         _name: &'static str,
         multiplicity: Self::Expr,
         encoded: impl FnOnce() -> Self::ExprEF,
-        _deg: Deg,
     ) {
         // Same as `insert`, but the denominator is a user-supplied
         // pre-encoded `ExprEF` instead of a `LookupMessage::encode`
@@ -435,10 +394,13 @@ impl<'rows, 'sink, B: AssertionSink> ConstraintLookupBuilder<'rows, 'sink, B> {
         A: LookupAir<Self>,
     {
         let num_columns = air.column_shape().len();
-        assert!(num_columns > 0, "a LogUp argument must declare at least one column");
-        assert!(inputs.challenges.len() >= 2, "LogUp requires alpha and beta challenges");
-        assert!(!inputs.exports.is_empty(), "LogUp requires normalized export zero");
-        assert!(frame.aux.current.len() >= num_columns, "LogUp auxiliary prefix is missing");
+        super::contracts::check_lookup_shape(
+            num_columns,
+            frame.aux.current.len(),
+            inputs.challenges.len(),
+            inputs.exports.len(),
+        )
+        .expect("invalid LogUp inputs");
         assert!(frame.aux.next.len() >= num_columns, "LogUp next auxiliary prefix is missing");
         let challenges = Challenges::new(
             inputs.challenge(0),

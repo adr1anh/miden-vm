@@ -35,14 +35,9 @@ fn emit_byte_table_single<LB, M>(
             col.group(
                 "byte_pair_table",
                 |g| {
-                    g.batch(
-                        "byte_pair_table",
-                        LB::Expr::ONE,
-                        |batch| {
-                            batch.insert(row_name, multiplicity, msg(), BYTE_TABLE_DEG);
-                        },
-                        BYTE_TABLE_DEG,
-                    );
+                    g.batch("byte_pair_table", LB::Expr::ONE, |batch| {
+                        batch.insert(row_name, multiplicity, msg());
+                    });
                 },
                 BYTE_TABLE_DEG,
             );
@@ -70,15 +65,10 @@ fn emit_byte_table_pair<LB, M0, M1>(
             col.group(
                 group_name,
                 |g| {
-                    g.batch(
-                        group_name,
-                        LB::Expr::ONE,
-                        |batch| {
-                            batch.insert(row0_name, multiplicity0, msg0(), BYTE_TABLE_DEG);
-                            batch.insert(row1_name, multiplicity1, msg1(), BYTE_TABLE_DEG);
-                        },
-                        BYTE_TABLE_PAIR_DEG,
-                    );
+                    g.batch(group_name, LB::Expr::ONE, |batch| {
+                        batch.insert(row0_name, multiplicity0, msg0());
+                        batch.insert(row1_name, multiplicity1, msg1());
+                    });
                 },
                 BYTE_TABLE_PAIR_DEG,
             );

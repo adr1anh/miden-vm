@@ -471,19 +471,15 @@ pub(super) fn eval_lookup_group<G>(
         p[P_LAST].dup(),
     ];
     for (phase, mask) in masks.into_iter().enumerate() {
-        let Some(degree) = phase_degree(phase, index, continuation) else {
+        let mut batches = selected_batches(phase, index, continuation).peekable();
+        if batches.peek().is_none() {
             continue;
-        };
-        group.batch(
-            "io-phase",
-            act.dup() * mask,
-            |batch| {
-                for kind in selected_batches(phase, index, continuation) {
-                    eval_batch(batch, kind, local, next, p);
-                }
-            },
-            degree,
-        );
+        }
+        group.batch("io-phase", act.dup() * mask, |batch| {
+            for kind in batches {
+                eval_batch(batch, kind, local, next, p);
+            }
+        });
     }
 }
 fn eval_batch<B>(
@@ -500,8 +496,6 @@ fn eval_batch<B>(
     let final_block = e(COL_FINAL_BLOCK);
     let word = |bid, addr, value| Sha256WordMsg { block_id: bid, addr, value };
     let one = B::Expr::ONE;
-    let d0 = Deg { v: 0, u: 1 };
-    let d1 = Deg { v: 1, u: 1 };
     match kind {
         Batch::Word => batch.insert(
             "input",
@@ -511,7 +505,6 @@ fn eval_batch<B>(
                 B::Expr::from_u32(INPUT_ADDR_BASE) + p[program::P_IDX].dup(),
                 e(COL_WORD),
             ),
-            d0,
         ),
         Batch::StateHi | Batch::StateLo => {
             let (off, col) = if matches!(kind, Batch::StateHi) {
@@ -524,7 +517,6 @@ fn eval_batch<B>(
                 "incoming",
                 -one.dup(),
                 word(e(COL_BLOCK_ID), B::Expr::from_u32(INPUT_ADDR_BASE + 16) + addr.dup(), e(col)),
-                d0,
             );
             batch.insert(
                 "previous",
@@ -534,7 +526,6 @@ fn eval_batch<B>(
                     B::Expr::from_u32(OUTPUT_SLOTS[0]) + addr,
                     e(col),
                 ),
-                d1,
             );
         },
         Batch::Init => {
@@ -547,7 +538,6 @@ fn eval_batch<B>(
                         (e(COL_INPUT_EIDOS) - e(COL_INPUT_HEAD) + one) * Felt::from_u8(8),
                     ),
                 },
-                d1,
             );
             batch.insert(
                 "digest-init",
@@ -556,7 +546,6 @@ fn eval_batch<B>(
                     compression_id: e(COL_DIGEST_EIDOS),
                     initial_cv: chunks_initial_cv(B::Expr::from_u8(8)),
                 },
-                d1,
             );
         },
         Batch::Out => {
@@ -568,7 +557,6 @@ fn eval_batch<B>(
                     compression_id: e(COL_INPUT_EIDOS),
                     digest: array::from_fn(|i| e(COL_H_INPUT + i)),
                 },
-                d1,
             );
             batch.insert(
                 "digest-out",
@@ -578,7 +566,6 @@ fn eval_batch<B>(
                     compression_id: e(COL_DIGEST_EIDOS),
                     digest: array::from_fn(|i| e(COL_H_DIGEST + i)),
                 },
-                d1,
             );
         },
         Batch::NodeIn => {
@@ -597,7 +584,6 @@ fn eval_batch<B>(
                     compression_id: e(COL_NODE_EIDOS),
                     initial_cv: initial_cv_from_frame(frame),
                 },
-                d1,
             );
             batch.insert(
                 "node-block",
@@ -606,7 +592,6 @@ fn eval_batch<B>(
                     compression_id: e(COL_NODE_EIDOS),
                     block: array::from_fn(|i| e(COL_H_INPUT + i)),
                 },
-                d1,
             );
         },
         Batch::NodeOut => {
@@ -619,14 +604,8 @@ fn eval_batch<B>(
                     compression_id: e(COL_NODE_EIDOS),
                     digest: digest.clone(),
                 },
-                d1,
             );
-            batch.insert(
-                "truth",
-                -final_block * e(COL_OUT_MULT),
-                BindingMsg::truth(digest),
-                Deg { v: 2, u: 1 },
-            );
+            batch.insert("truth", -final_block * e(COL_OUT_MULT), BindingMsg::truth(digest));
         },
         Batch::RawBytes(offset) => {
             for i in offset..offset + 2 {
@@ -638,7 +617,6 @@ fn eval_batch<B>(
                         e(COL_RAW_BEGIN + i),
                         e(COL_RAW_BEGIN + i),
                     ),
-                    d0,
                 );
             }
         },
@@ -653,13 +631,12 @@ fn eval_batch<B>(
                         e(COL_DIGEST_BEGIN + 2 * i + 1),
                         e(column),
                     ),
-                    d1,
                 );
             }
         },
         Batch::Left => {
-            batch.insert("left-low", one.dup(), Range16Msg { w: e(COL_LEFT_LO16) }, d0);
-            batch.insert("left-high", one, Range16Msg { w: e(COL_LEFT_HI16) }, d0);
+            batch.insert("left-low", one.dup(), Range16Msg { w: e(COL_LEFT_LO16) });
+            batch.insert("left-high", one, Range16Msg { w: e(COL_LEFT_HI16) });
         },
         Batch::RawBlock => batch.insert(
             "raw-block",
@@ -674,7 +651,6 @@ fn eval_batch<B>(
                     }
                 }),
             },
-            d1,
         ),
         Batch::DigestWords => {
             let bytes: &[B::Expr; 8] = local[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
@@ -683,12 +659,10 @@ fn eval_batch<B>(
             let [lo, hi] = halves_be(bytes);
             let addr = B::Expr::from_u32(OUTPUT_SLOTS[0])
                 + p[program::P_DIGEST_IDX].dup() * Felt::from_u8(2);
-            batch.insert("digest-hi", final_block.dup(), word(e(COL_BLOCK_ID), addr.dup(), hi), d1);
-            batch.insert("digest-lo", final_block, word(e(COL_BLOCK_ID), addr + one, lo), d1);
+            batch.insert("digest-hi", final_block.dup(), word(e(COL_BLOCK_ID), addr.dup(), hi));
+            batch.insert("digest-lo", final_block, word(e(COL_BLOCK_ID), addr + one, lo));
         },
-        Batch::Length => {
-            batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD) }, d1)
-        },
+        Batch::Length => batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD) }),
         Batch::DigestBlock => batch.insert(
             "digest-block",
             final_block,
@@ -696,7 +670,6 @@ fn eval_batch<B>(
                 compression_id: e(COL_DIGEST_EIDOS),
                 block: digest_block(local, next),
             },
-            d1,
         ),
         Batch::Resume | Batch::Continue => {
             // Resume compares the preceding block's tail ID, before this block's first active
@@ -722,7 +695,6 @@ fn eval_batch<B>(
                     before: e(COL_BEFORE),
                     input_head: e(COL_INPUT_HEAD),
                 },
-                d1,
             );
         },
     }
