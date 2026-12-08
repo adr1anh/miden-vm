@@ -161,21 +161,7 @@ impl AirKernel<Felt, QuadFelt> for EidosCompressionAir {
 
 impl ProverAir<Felt, QuadFelt> for EidosCompressionAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
-        let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
-        let (mut columns, exports) = miden_stark::lookup::build_logup_aux_trace_with_width(
-            self,
-            main,
-            preprocessed,
-            challenges,
-            NUM_AUX_COLS,
-        );
-        crate::shared::eidos::fill_aux_register(
-            main,
-            &mut columns,
-            AUX_REGISTER_COL,
-            challenges[1],
-        );
-        AuxTrace { columns, exports }
+        crate::shared::eidos::witness::build_aux_trace(self, inputs, AUX_REGISTER_COL)
     }
 }
 

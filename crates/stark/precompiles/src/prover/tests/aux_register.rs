@@ -9,7 +9,7 @@ use std::{vec, vec::Vec};
 use miden_core::{
     Felt,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::{Matrix, RowMajorMatrix},
+    utils::RowMajorMatrix,
 };
 use miden_stark::air::{
     AirKernel, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder,
@@ -89,25 +89,16 @@ impl AirKernel<Felt, QuadFelt> for AuxRegisterAir {
 
 impl ProverAir<Felt, QuadFelt> for AuxRegisterAir {
     fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
-        let AuxTraceInputs { main, challenges, .. } = inputs;
-        // Col 0: the centered running sum from the empty LogUp column.
-        let AuxTrace { columns: logup, exports } = build_logup_aux_trace(self, inputs);
-        let n = main.height();
-        let beta = challenges[1];
-
-        // Col 1: the Horner register, interleaved with col 0 into a
-        // 2-wide row-major aux trace. reg[0] = 0; reg[r+1] = reg[r]·β + x[r].
-        let mut data = Vec::with_capacity(AUX_WIDTH * n);
+        let mut aux = build_logup_aux_trace(self, inputs);
+        let beta = inputs.challenges[1];
+        // The Horner register occupies the suffix and never contributes to the lookup sum.
         let mut reg = QuadFelt::ZERO;
-        for r in 0..n {
-            data.push(logup.values[r]);
-            data.push(reg);
-            reg = reg * beta + QuadFelt::from(main.values[r]);
+        for (row, &value) in aux.columns.values.chunks_exact_mut(AUX_WIDTH).zip(&inputs.main.values)
+        {
+            row[REGISTER_COL] = reg;
+            reg = reg * beta + QuadFelt::from(value);
         }
-        AuxTrace {
-            columns: RowMajorMatrix::new(data, AUX_WIDTH),
-            exports,
-        }
+        aux
     }
 }
 

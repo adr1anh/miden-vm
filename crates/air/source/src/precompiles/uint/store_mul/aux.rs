@@ -18,14 +18,10 @@ use crate::precompiles::uint::mul::{
 };
 
 pub(crate) fn build_aux(inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
-    let AuxTraceInputs { main, challenges, .. } = inputs;
-    let (mut aux, sigma) = miden_stark::lookup::build_logup_aux_trace_with_width(
-        &UintStoreMulAir,
-        main,
-        inputs.preprocessed,
-        challenges,
-        AUX_WIDTH,
-    );
+    let main = inputs.main;
+    let challenges = inputs.challenges;
+    let mut witness = miden_stark::lookup::build_logup_aux_trace(&UintStoreMulAir, inputs);
+    let aux = &mut witness.columns;
     assert_eq!(aux.width(), AUX_WIDTH);
     let beta = challenges[1];
 
@@ -202,5 +198,5 @@ pub(crate) fn build_aux(inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<
             }
         });
 
-    AuxTrace { columns: aux, exports: sigma }
+    witness
 }
