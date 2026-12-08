@@ -18,6 +18,10 @@ use miden_stark::{
 
 use super::generated;
 
+mod descriptors {
+    include!(concat!(env!("OUT_DIR"), "/descriptors.rs"));
+}
+
 include!(concat!(env!("OUT_DIR"), "/degrees.rs"));
 
 /// Production evaluator for an authored VM AIR.
@@ -115,6 +119,10 @@ impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
             source::MidenAir::EidosCompression => generated::eval_eidos_compression(builder, terms),
             source::MidenAir::And8Lookup => generated::eval_and8_lookup(builder, terms),
         }
+    }
+
+    fn descriptor(&self) -> Cow<'_, miden_stark::air::AirDescriptor<Felt>> {
+        Cow::Borrowed(descriptors::get(*self))
     }
 
     fn constraint_degree(&self) -> ConstraintDegrees {
