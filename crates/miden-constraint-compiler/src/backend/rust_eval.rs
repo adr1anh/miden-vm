@@ -510,19 +510,6 @@ impl<'g> Emitter<'g> {
     }
 }
 
-/// Place a value at its global constraint index, validating range and
-/// uniqueness. With every index placed exactly once, index density follows by
-/// pigeonhole.
-fn place<T>(slots: &mut [Option<T>], global: usize, value: T) {
-    assert!(
-        global < slots.len(),
-        "global constraint index {global} out of range ({} constraints)",
-        slots.len()
-    );
-    assert!(slots[global].is_none(), "duplicate global constraint index {global}");
-    slots[global] = Some(value);
-}
-
 /// Binary-operator symbol; `Neg` is emitted as a prefix, never through here.
 fn sym(op: OpKind) -> char {
     match op {
@@ -540,27 +527,13 @@ fn emit_evaluator(
     preparation: &PreparationPlan<'_>,
     optimized: bool,
 ) {
-    // Order the constraint roots by global index; emission then walks them in
-    // that order, so the asserts replay the hand-written eval's layout (and
-    // alpha assignment) exactly.
-    let cons = eval.constraints;
-    let total = cons.base_roots.len() + cons.ext_roots.len();
-    let mut roots: Vec<Option<(NodeId, bool)>> = vec![None; total];
-    for (local, &global) in cons.base_global_indices.iter().enumerate() {
-        place(&mut roots, global, (cons.base_roots[local], false));
-    }
-    for (local, &global) in cons.ext_global_indices.iter().enumerate() {
-        place(&mut roots, global, (cons.ext_roots[local], true));
-    }
-
     let mut e = Emitter::new(EmissionMode::Row(preparation));
     if optimized {
-        e.plan = Some(Plan::new(eval.graph, cons, preparation.terms()));
+        e.plan = Some(Plan::new(eval.graph, eval.constraints, preparation.terms()));
     }
-    for entry in roots {
-        let (root, is_ext) = entry.expect("every global constraint index must be assigned");
+    for (class, root) in eval.constraints.ordered_roots() {
         let t = e.token(root);
-        let line = if is_ext {
+        let line = if class == Class::Ext {
             match t.class {
                 Class::Ext => format!("    builder.assert_zero_ext({});", operand(&t)),
                 Class::Base => {
@@ -801,6 +774,18 @@ pub fn eval_base_mock<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &
         let (_, tail) = out.split_once(signature).expect("prepared evaluator emitted");
         let tail = format!("{signature}{tail}");
         assert_eq!(tail, body);
+    }
+
+    #[test]
+    fn assertion_order_preserves_repeated_roots_and_their_classes() {
+        let mut builder = GraphBuilder::new();
+        let x = builder.leaf(Leaf::Main { offset: 0, index: 0 });
+        let zero = builder.leaf(Leaf::BaseConst(0));
+        let cons = constraints(vec![(x, 3), (x, 1)], vec![(x, 0), (zero, 2)]);
+        assert_eq!(
+            cons.ordered_roots().collect::<Vec<_>>(),
+            [(Class::Ext, x), (Class::Base, x), (Class::Ext, zero), (Class::Base, x)]
+        );
     }
 
     #[test]

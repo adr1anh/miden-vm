@@ -15,9 +15,9 @@ use std::{collections::HashMap, sync::Arc};
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::BasedVectorSpace;
 use miden_stark::air::{
-    BaseAir, LiftedAir,
+    LiftedAir,
     symbolic::{
-        AirLayout, BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpression,
+        BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpression,
         SymbolicExpressionExt, eval_air,
     },
 };
@@ -47,6 +47,40 @@ pub struct CapturedConstraints {
     pub naive_base: OpCounts,
     /// Ext ops as executed by the hand-written eval (see [`Self::naive_base`]).
     pub naive_ext: OpCounts,
+}
+
+impl CapturedConstraints {
+    /// Replay assertions in the order that assigns their powers of the folding challenge.
+    ///
+    /// The class belongs to the assertion. An extension assertion can use a base-valued
+    /// expression, and repeated roots must retain every position in the fold.
+    ///
+    /// # Panics
+    ///
+    /// Panics if roots and indices are not paired or the two classes' indices do not
+    /// partition the full range of assertion positions.
+    pub fn ordered_roots(&self) -> impl ExactSizeIterator<Item = (Class, NodeId)> {
+        let total = self.base_roots.len() + self.ext_roots.len();
+        let mut ordered = vec![None; total];
+        for (class, roots, indices) in [
+            (Class::Base, &self.base_roots, &self.base_global_indices),
+            (Class::Ext, &self.ext_roots, &self.ext_global_indices),
+        ] {
+            assert_eq!(roots.len(), indices.len(), "missing {class:?} root or index");
+            for (&root, &global) in roots.iter().zip(indices) {
+                assert!(
+                    global < total,
+                    "global constraint index {global} out of range ({total} constraints)"
+                );
+                assert!(ordered[global].is_none(), "duplicate global constraint index {global}");
+                ordered[global] = Some((class, root));
+            }
+        }
+        // Each of the `total` roots was assigned a distinct position in 0..total.
+        ordered
+            .into_iter()
+            .map(|entry| entry.expect("every global constraint index is assigned"))
+    }
 }
 
 /// Capture `air`'s constraints into a fresh graph.
@@ -91,16 +125,7 @@ pub fn capture_into_with<A>(
 where
     A: LiftedAir<Felt, EF>,
 {
-    let air_layout = AirLayout {
-        preprocessed_width: BaseAir::<Felt>::preprocessed_width(air),
-        main_width: BaseAir::<Felt>::width(air),
-        num_public_values: BaseAir::<Felt>::num_public_values(air),
-        permutation_width: LiftedAir::<Felt, EF>::aux_width(air),
-        num_permutation_challenges: LiftedAir::<Felt, EF>::num_randomness(air),
-        num_permutation_values: LiftedAir::<Felt, EF>::num_aux_values(air),
-        num_periodic_columns: BaseAir::<Felt>::periodic_columns(air).len(),
-    };
-    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(air_layout);
+    let mut symbolic = SymbolicAirBuilder::<Felt, EF>::new(air.air_layout());
     eval(&mut symbolic);
     let base_constraints = symbolic.base_constraints();
     let ext_constraints = symbolic.extension_constraints();
