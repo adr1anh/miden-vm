@@ -4,12 +4,13 @@
 //! single degree-9 base constraint producing 8 quotient chunks, and 8 extension-field
 //! auxiliary columns (= 16 base-field columns with Goldilocks `ext_degree=2`).
 
-use alloc::vec::Vec;
-
 use p3_field::{Algebra, Field, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
-use crate::air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess};
+use crate::air::{
+    AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+    WindowAccess,
+};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -79,21 +80,22 @@ impl<F: Field, EF: Field> LiftedAir<F, EF> for DummyMidenAir {
         self.num_aux_cols
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        // Constraints touch only the main trace: emit an all-zero aux trace.
-        let aux =
-            RowMajorMatrix::new(EF::zero_vec(main.height() * self.num_aux_cols), self.num_aux_cols);
-        (aux, EF::zero_vec(self.num_aux_cols))
-    }
-
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         eval_miden_constraints(builder);
+    }
+}
+
+impl<F: Field, EF: Field> ProverAir<F, EF> for DummyMidenAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, F, EF>) -> AuxTrace<EF> {
+        // Constraints touch only the main trace: emit an all-zero aux trace.
+        let aux = RowMajorMatrix::new(
+            EF::zero_vec(inputs.main.height() * self.num_aux_cols),
+            self.num_aux_cols,
+        );
+        AuxTrace {
+            columns: aux,
+            exports: EF::zero_vec(self.num_aux_cols),
+        }
     }
 }
 

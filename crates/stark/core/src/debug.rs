@@ -19,8 +19,9 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, MultiAir, PermutationAirBuilder,
-        ProverStatement, RowWindow, debug::assert_multi_air_valid,
+        AirBuilder, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, MultiAir,
+        PermutationAirBuilder, ProverAir, ProverStatement, RowWindow,
+        debug::assert_multi_air_valid,
     },
     order::TraceOrder,
 };
@@ -60,7 +61,7 @@ where
 /// Each AIR sees its own public-input slice from the [`ProverStatement`].
 ///
 /// Uses [`LiftedAir::prepare`], [`LiftedAir::eval`], and
-/// [`LiftedAir::build_aux_trace_with_preprocessed`], matching the prover's entry points. Each
+/// [`ProverAir::build_aux_trace`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
 ///
 /// Derives auxiliary-trace challenges from the supplied challenger using only
@@ -81,6 +82,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
     F: Field,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
+    MA::Air: ProverAir<F, EF>,
     Ch: CanObserve<F> + CanSample<F>,
 {
     let statement = prover_statement.statement();
@@ -120,15 +122,15 @@ pub fn check_constraints<F, EF, MA, Ch>(
             &challenges,
             i,
         );
-        let (aux_trace, aux_values) = air.build_aux_trace_with_preprocessed(
+        let aux = air.build_aux_trace(AuxTraceInputs {
             main,
-            preprocessed[i].as_ref(),
-            &air_inputs[i],
-            aux_inputs,
-            &challenges[..num_randomness],
-        );
-        aux_traces.push(aux_trace);
-        aux_values_per_air.push(aux_values);
+            preprocessed: preprocessed[i].as_ref(),
+            public_values: &air_inputs[i],
+            statement: aux_inputs,
+            challenges: &challenges[..num_randomness],
+        });
+        aux_traces.push(aux.columns);
+        aux_values_per_air.push(aux.exports);
     }
 
     // Mirror the verifier's external-assertion check: the cross-AIR

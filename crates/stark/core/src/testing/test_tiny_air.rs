@@ -9,8 +9,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     ProverInstance, VerifierError, VerifierInstance,
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, InstanceError, LiftedAir, LiftedAirBuilder,
-        ProverStatement, Statement, WindowAccess,
+        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, InstanceError, LiftedAir,
+        LiftedAirBuilder, ProverAir, ProverStatement, Statement, WindowAccess,
     },
     domain::DomainError,
     order::{ShapeError, TraceOrder},
@@ -85,21 +85,6 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
         1
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        let (mut trace, values) = tiny_aux(
-            main,
-            challenges[0] + QuadFelt::from(air_inputs.iter().copied().sum::<Felt>()),
-        );
-        trace.values[0] += QuadFelt::from(self.aux_offset);
-        (trace, values)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let public_sum = builder
@@ -137,6 +122,18 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
 
         let aux_pow4: AB::ExprEF = aux_local_ef.exp_power_of_2(2);
         builder.when_transition().assert_eq_ext(aux_next[0].into(), aux_pow4);
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for TinyAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        let (mut trace, values) = tiny_aux(
+            inputs.main,
+            inputs.challenges[0]
+                + QuadFelt::from(inputs.public_values.iter().copied().sum::<Felt>()),
+        );
+        trace.values[0] += QuadFelt::from(self.aux_offset);
+        AuxTrace { columns: trace, exports: values }
     }
 }
 

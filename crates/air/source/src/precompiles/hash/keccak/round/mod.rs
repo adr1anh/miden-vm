@@ -20,10 +20,9 @@ use core::{array, ops::Range};
 use miden_core::{
     Felt,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup, build_logup_aux_trace,
@@ -158,16 +157,6 @@ impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        build_logup_aux_trace(self, main, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         // Phase 1: local row constraints, replicated per lane over its
         // disjoint column band. The periodic program is shared — every lane
@@ -239,6 +228,12 @@ impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for KeccakRoundAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        build_logup_aux_trace(self, inputs)
     }
 }
 

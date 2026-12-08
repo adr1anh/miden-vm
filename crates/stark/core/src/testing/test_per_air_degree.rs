@@ -13,8 +13,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, ProverStatement, Statement,
-        WindowAccess,
+        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, MultiAir,
+        ProverAir, ProverStatement, Statement, WindowAccess,
     },
     domain::log_quotient_degree,
     testing::configs::goldilocks_poseidon2::{Felt, QuadFelt, prove_and_verify_statement},
@@ -50,17 +50,6 @@ impl LiftedAir<Felt, QuadFelt> for PowerAir {
         0
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        // Trivial aux: a single constant-challenge column.
-        (RowMajorMatrix::new(vec![challenges[0]; main.height()], 1), vec![])
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let (local, next) = (main.current_slice().to_vec(), main.next_slice().to_vec());
@@ -81,6 +70,16 @@ impl LiftedAir<Felt, QuadFelt> for PowerAir {
         let aux_expr: AB::ExprEF = aux_local[0].into();
         let challenge_expr: AB::ExprEF = challenge.into();
         builder.assert_eq_ext(aux_expr, challenge_expr);
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for PowerAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        // Trivial aux: a single constant-challenge column.
+        AuxTrace {
+            columns: RowMajorMatrix::new(vec![inputs.challenges[0]; inputs.main.height()], 1),
+            exports: vec![],
+        }
     }
 }
 
@@ -119,17 +118,6 @@ impl LiftedAir<Felt, QuadFelt> for PeriodicPowerAir {
         0
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        // Trivial aux: a single constant-challenge column.
-        (RowMajorMatrix::new(vec![challenges[0]; main.height()], 1), vec![])
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let (local, next) = (main.current_slice().to_vec(), main.next_slice().to_vec());
@@ -154,6 +142,16 @@ impl LiftedAir<Felt, QuadFelt> for PeriodicPowerAir {
         let aux_expr: AB::ExprEF = aux_local[0].into();
         let challenge_expr: AB::ExprEF = challenge.into();
         builder.assert_eq_ext(aux_expr, challenge_expr);
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for PeriodicPowerAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        // Trivial aux: a single constant-challenge column.
+        AuxTrace {
+            columns: RowMajorMatrix::new(vec![inputs.challenges[0]; inputs.main.height()], 1),
+            exports: vec![],
+        }
     }
 }
 

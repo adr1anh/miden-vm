@@ -321,8 +321,6 @@ impl<const N: usize> ProvingBudget<N> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
     use p3_field::PrimeCharacteristicRing;
     use p3_matrix::dense::RowMajorMatrix;
 
@@ -366,16 +364,6 @@ mod tests {
 
         fn num_aux_values(&self) -> usize {
             0
-        }
-
-        fn build_aux_trace(
-            &self,
-            _: &RowMajorMatrix<Felt>,
-            _: &[Felt],
-            _: &[Felt],
-            _: &[QuadFelt],
-        ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-            panic!("memory estimation must not allocate auxiliary traces")
         }
 
         fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {

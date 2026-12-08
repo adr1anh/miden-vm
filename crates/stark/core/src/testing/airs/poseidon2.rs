@@ -10,7 +10,7 @@ use p3_goldilocks::{GenericPoseidon2LinearLayersGoldilocks, Goldilocks};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_poseidon2_air::{Poseidon2Air, RoundConstants, num_cols};
 
-use crate::air::{Air, BaseAir, LiftedAir, LiftedAirBuilder};
+use crate::air::{Air, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir};
 
 /// Goldilocks Poseidon2 configuration constants.
 pub const WIDTH: usize = 12;
@@ -70,19 +70,18 @@ impl<EF: Field> LiftedAir<Goldilocks, EF> for LiftedPoseidon2Air {
         0
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Goldilocks>,
-        _air_inputs: &[Goldilocks],
-        _aux_inputs: &[Goldilocks],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        // Main-trace-only AIR: a single all-zero aux column.
-        (RowMajorMatrix::new(EF::zero_vec(main.height()), 1), Vec::new())
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Goldilocks>>(&self, builder: &mut AB, _data: &()) {
         Air::eval(&self.inner, builder);
+    }
+}
+
+impl<EF: Field> ProverAir<Goldilocks, EF> for LiftedPoseidon2Air {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Goldilocks, EF>) -> AuxTrace<EF> {
+        // Main-trace-only AIR: a single all-zero aux column.
+        AuxTrace {
+            columns: RowMajorMatrix::new(EF::zero_vec(inputs.main.height()), 1),
+            exports: Vec::new(),
+        }
     }
 }
 

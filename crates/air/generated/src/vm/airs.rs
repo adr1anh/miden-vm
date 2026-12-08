@@ -9,7 +9,10 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{BaseAir, ConstraintDegrees, EvalInputs, LiftedAir, LiftedAirBuilder},
+    air::{
+        AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, EvalInputs, LiftedAir,
+        LiftedAirBuilder, ProverAir,
+    },
     lookup,
 };
 
@@ -85,33 +88,6 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
         LiftedAir::<Felt, EF>::num_aux_values(&self.0)
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        self.0.build_aux_trace(main, air_inputs, aux_inputs, challenges)
-    }
-
-    fn build_aux_trace_with_preprocessed(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        preprocessed: Option<&RowMajorMatrix<Felt>>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        self.0.build_aux_trace_with_preprocessed(
-            main,
-            preprocessed,
-            air_inputs,
-            aux_inputs,
-            challenges,
-        )
-    }
-
     fn constraint_degree(&self) -> ConstraintDegrees {
         generated_degrees(*self)
     }
@@ -141,6 +117,12 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
             source::MidenAir::EidosCompression => generated::eval_eidos_compression(builder, terms),
             source::MidenAir::And8Lookup => generated::eval_and8_lookup(builder, terms),
         }
+    }
+}
+
+impl<EF: ExtensionField<Felt>> ProverAir<Felt, EF> for MidenAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, EF>) -> AuxTrace<EF> {
+        self.0.build_aux_trace(inputs)
     }
 }
 

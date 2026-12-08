@@ -25,10 +25,12 @@ pub use messages::{EidosBlockMsg, EidosInitMsg, EidosOutMsg};
 use miden_core::{
     Felt,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess},
+    air::{
+        AirBuilder, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir,
+        WindowAccess,
+    },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
         LookupMessage, build_logup_aux_trace,
@@ -122,24 +124,6 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        let (mut aux, sums) = miden_stark::lookup::build_logup_aux_trace_with_width(
-            self,
-            main,
-            None,
-            challenges,
-            NUM_AUX_COLS,
-        );
-        crate::shared::eidos::fill_aux_register(main, &mut aux, AUX_REGISTER_COL, challenges[1]);
-        (aux, sums)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         {
             let main = builder.main();
@@ -159,6 +143,26 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for EidosCompressionAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
+        let (mut columns, exports) = miden_stark::lookup::build_logup_aux_trace_with_width(
+            self,
+            main,
+            preprocessed,
+            challenges,
+            NUM_AUX_COLS,
+        );
+        crate::shared::eidos::fill_aux_register(
+            main,
+            &mut columns,
+            AUX_REGISTER_COL,
+            challenges[1],
+        );
+        AuxTrace { columns, exports }
     }
 }
 
@@ -229,22 +233,18 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        build_logup_aux_trace(self, main, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         enforce_interface_constraints(builder);
 
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        build_logup_aux_trace(self, inputs)
     }
 }
 
@@ -495,7 +495,10 @@ mod tests {
         utils::RowMajorMatrix,
     };
     use miden_stark::{
-        air::{AirBuilder, ExtensionBuilder, LiftedAir, PermutationAirBuilder, RowWindow},
+        air::{
+            AirBuilder, AuxTrace, AuxTraceInputs, ExtensionBuilder, LiftedAir,
+            PermutationAirBuilder, ProverAir, RowWindow,
+        },
         lookup::{Challenges, ConstraintLookupBuilder, LookupAir, LookupMessage},
     };
 
@@ -631,7 +634,13 @@ mod tests {
         let main = RowMajorMatrix::new(rows.as_flattened().to_vec(), NUM_MAIN_COLS);
         let challenges =
             [QuadFelt::from_u32(7), QuadFelt::new([Felt::from_u32(11), Felt::from_u32(13)])];
-        let (aux, sums) = air.build_aux_trace(&main, &[], &[], &challenges);
+        let AuxTrace { columns: aux, exports: sums } = air.build_aux_trace(AuxTraceInputs {
+            main: &main,
+            preprocessed: None,
+            public_values: &[],
+            statement: &[],
+            challenges: &challenges,
+        });
         assert_ne!(sums[0], QuadFelt::ZERO);
 
         for row in 0..BLOCK_PERIOD {

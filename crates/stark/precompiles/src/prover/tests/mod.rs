@@ -47,7 +47,7 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{LiftedAir, MultiAir, ProverStatement, ReductionError, Statement},
+    air::{LiftedAir, MultiAir, ProverAir, ProverStatement, ReductionError, Statement},
     check_constraints,
     lookup::{Challenges, LookupAir, LookupFractions, ProverLookupBuilder, build_lookup_fractions},
 };
@@ -133,7 +133,7 @@ where
 /// Check one AIR's local constraints on `main` with its public inputs.
 pub(crate) fn check_local_inputs<A>(air: A, main: &RowMajorMatrix<Felt>, air_inputs: Vec<Felt>)
 where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: ProverAir<Felt, QuadFelt>,
 {
     let statement = Statement::new(LocalAir(vec![air]), vec![(0, air_inputs)], Vec::new())
         .expect("local check statement inputs are valid");
@@ -148,7 +148,7 @@ where
 /// with its real root.
 pub(crate) fn check_local<A>(air: A, main: &RowMajorMatrix<Felt>)
 where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: ProverAir<Felt, QuadFelt>,
 {
     let n = air.num_public_values();
     check_local_inputs(air, main, vec![Felt::ZERO; n]);
@@ -157,7 +157,7 @@ where
 /// Assert that this local AIR check fails with a constraint diagnostic.
 pub(crate) fn assert_local_rejects<A>(air: A, main: &RowMajorMatrix<Felt>)
 where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: ProverAir<Felt, QuadFelt>,
 {
     let n = air.num_public_values();
     assert_local_rejects_inputs(air, main, vec![Felt::ZERO; n]);
@@ -169,7 +169,7 @@ pub(crate) fn assert_local_rejects_inputs<A>(
     main: &RowMajorMatrix<Felt>,
     air_inputs: Vec<Felt>,
 ) where
-    A: LiftedAir<Felt, QuadFelt>,
+    A: ProverAir<Felt, QuadFelt>,
 {
     assert_constraint_failure(std::panic::AssertUnwindSafe(|| {
         check_local_inputs(air, main, air_inputs)

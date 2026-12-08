@@ -5,7 +5,7 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
     utils::RowMajorMatrix,
 };
-use miden_stark::air::LiftedAir;
+use miden_stark::air::{AuxTrace, AuxTraceInputs, ProverAir};
 
 use super::{
     algebra::{footer_cv_word, footer_message_word},
@@ -109,19 +109,20 @@ fn native_aux_preserves_lookup_prefix_and_closes_each_cycle() {
     let main = matrix(&rows);
     let challenges =
         [QuadFelt::from_u32(7), QuadFelt::new([Felt::from_u32(11), Felt::from_u32(13)])];
-    let (aux, sums) = MidenAir::EidosCompression.build_aux_trace(&main, &[], &[], &challenges);
-    let (prefix, prefix_sums) = miden_stark::lookup::build_logup_aux_trace_with_preprocessed(
-        &MidenAir::EidosCompression,
-        &main,
-        None,
-        &challenges,
-    );
-    assert_eq!(sums, prefix_sums);
-    for row in 0..rows.len() {
-        assert_eq!(
-            &aux.values[row * AUX_COLS..row * AUX_COLS + NUM_LOGUP_COLS],
-            &prefix.values[row * NUM_LOGUP_COLS..(row + 1) * NUM_LOGUP_COLS]
-        );
+    let inputs = AuxTraceInputs {
+        main: &main,
+        preprocessed: None,
+        public_values: &[],
+        statement: &[],
+        challenges: &challenges,
+    };
+    let AuxTrace { columns: aux, exports: sums } =
+        MidenAir::EidosCompression.build_aux_trace(inputs);
+    let prefix = miden_stark::lookup::build_logup_aux_trace(&MidenAir::EidosCompression, inputs);
+    assert_eq!(sums, prefix.exports);
+    assert_eq!(prefix.columns.width, NUM_LOGUP_COLS);
+    for (row, lookup) in prefix.columns.values.chunks_exact(NUM_LOGUP_COLS).enumerate() {
+        assert_eq!(&aux.values[row * AUX_COLS..row * AUX_COLS + NUM_LOGUP_COLS], lookup);
     }
     // The register's position is independent of the matrix stride. Its writer preserves both
     // the lookup prefix and any columns that follow the register.

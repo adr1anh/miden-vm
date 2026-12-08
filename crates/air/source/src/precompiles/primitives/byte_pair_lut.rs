@@ -36,11 +36,10 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupGroup, LookupMessage, build_logup_aux_trace,
-        build_logup_aux_trace_with_preprocessed,
     },
 };
 
@@ -295,31 +294,16 @@ impl LiftedAir<Felt, QuadFelt> for BytePairLutAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        build_aux(main, challenges)
-    }
-
-    fn build_aux_trace_with_preprocessed(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        preprocessed: Option<&RowMajorMatrix<Felt>>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        build_logup_aux_trace_with_preprocessed(self, main, preprocessed, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl ProverAir<Felt, QuadFelt> for BytePairLutAir {
+    fn build_aux_trace(&self, inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+        build_logup_aux_trace(self, inputs)
     }
 }
 
@@ -454,19 +438,6 @@ where
     }
 }
 
-// PROVER
-// ================================================================================================
-
-/// Builds the chiplet's auxiliary trace from witness multiplicities. The shared driver obtains the
-/// fixed table through [`BaseAir::preprocessed_trace`], matching the constraint-side
-/// `LookupBuilder::preprocessed` window.
-pub(crate) fn build_aux(
-    main: &RowMajorMatrix<Felt>,
-    challenges: &[QuadFelt],
-) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-    build_logup_aux_trace(&BytePairLutAir, main, challenges)
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -535,7 +506,7 @@ mod tests {
         }
     }
     #[test]
-    fn borrowed_byte_table_matches_owned_aux_and_chiplet_dispatch() {
+    fn chiplet_dispatch_borrows_the_supplied_byte_table() {
         let air = BytePairLutAir;
         let preprocessed = preprocessed_table();
         let main = RowMajorMatrix::new(
@@ -545,32 +516,24 @@ mod tests {
             NUM_MAIN_COLS,
         );
         let challenges = [QuadFelt::new([Felt::from_u32(7), Felt::ONE]), QuadFelt::from_u32(13)];
-        let owned = air.build_aux_trace(&main, &[], &[], &challenges);
-        let borrowed = air.build_aux_trace_with_preprocessed(
-            &main,
-            Some(&preprocessed),
-            &[],
-            &[],
-            &challenges,
-        );
-        assert_eq!(borrowed.0.values, owned.0.values);
-        assert_eq!(borrowed.1, owned.1);
-        let dispatched = crate::precompiles::air::ChipletAir::BytePairLut
-            .build_aux_trace_with_preprocessed(&main, Some(&preprocessed), &[], &[], &challenges);
-        assert_eq!(dispatched.0.values, owned.0.values);
-        assert_eq!(dispatched.1, owned.1);
+        let inputs = AuxTraceInputs {
+            main: &main,
+            preprocessed: Some(&preprocessed),
+            public_values: &[],
+            statement: &[],
+            challenges: &challenges,
+        };
+        let direct = air.build_aux_trace(inputs);
+        let chiplet = crate::precompiles::air::ChipletAir::BytePairLut;
+        let dispatched = chiplet.build_aux_trace(inputs);
+        assert_eq!(dispatched.columns.values, direct.columns.values);
+        assert_eq!(dispatched.exports, direct.exports);
         assert!(
             std::panic::catch_unwind(|| {
-                crate::precompiles::air::ChipletAir::BytePairLut.build_aux_trace_with_preprocessed(
-                    &main,
-                    None,
-                    &[],
-                    &[],
-                    &challenges,
-                )
+                chiplet.build_aux_trace(AuxTraceInputs { preprocessed: None, ..inputs })
             })
             .is_err(),
-            "chiplet dispatch must reach the borrowed hook's setup validation"
+            "chiplet dispatch must reject a missing fixed table"
         );
     }
 }

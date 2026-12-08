@@ -5,16 +5,17 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix},
 };
-use miden_stark::lookup::build_logup_aux_trace;
+use miden_stark::{
+    air::{AuxTrace, AuxTraceInputs},
+    lookup::build_logup_aux_trace,
+};
 
 use super::{AUX_WIDTH, CARRY_HI_BEGIN, CARRY_LO_BEGIN, NUM_MAIN_COLS, PERIOD, UintStoreAir};
 
-pub(crate) fn build_aux(
-    main: &RowMajorMatrix<Felt>,
-    challenges: &[QuadFelt],
-) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+pub(crate) fn build_aux(inputs: AuxTraceInputs<'_, Felt, QuadFelt>) -> AuxTrace<QuadFelt> {
+    let AuxTraceInputs { main, challenges, .. } = inputs;
     // Col 0: LogUp running sum over the UintVal provide / consume.
-    let (logup, sigma) = build_logup_aux_trace(&UintStoreAir, main, challenges);
+    let AuxTrace { columns: logup, exports } = build_logup_aux_trace(&UintStoreAir, inputs);
     let n = main.height();
     let beta = challenges[1];
 
@@ -81,5 +82,8 @@ pub(crate) fn build_aux(
         id += contrib;
     }
 
-    (RowMajorMatrix::new(data, AUX_WIDTH), sigma)
+    AuxTrace {
+        columns: RowMajorMatrix::new(data, AUX_WIDTH),
+        exports,
+    }
 }
