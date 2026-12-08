@@ -50,25 +50,32 @@ where
         E: Algebra<EF> + Copy + Send + Sync,
         S: AssertionSink<F = F, Expr = B, ExtExpr = E>,
     {
-        let mut builder = RowBuilder {
-            frame,
-            inputs: self.inputs,
-            sink,
-            extension: PhantomData::<EF>,
-        };
         #[cfg(debug_assertions)]
-        super::debug::check_builder_shape(self.air, &builder);
-        self.air.eval(&mut builder, &self.data);
+        super::debug::check_builder_shape(
+            self.air,
+            &RowBuilder::<EF, S>::new(frame, self.inputs, sink),
+        );
+        self.air.eval_row(frame, self.inputs, sink, &self.data);
     }
 }
 
 /// Project a bound pass onto the builder interface used by compiled and custom kernels.
 /// Only the session can supply uniform inputs. The sink owns just the folding state.
-struct RowBuilder<'a, EF, S: AssertionSink> {
+pub(super) struct RowBuilder<'a, EF, S: AssertionSink> {
     frame: &'a AirFrame<'a, S::Expr, S::ExtExpr>,
     inputs: UniformInputs<'a, S::Expr, S::ExtExpr>,
     sink: &'a mut S,
     extension: PhantomData<EF>,
+}
+
+impl<'a, EF, S: AssertionSink> RowBuilder<'a, EF, S> {
+    pub(super) fn new(
+        frame: &'a AirFrame<'a, S::Expr, S::ExtExpr>,
+        inputs: UniformInputs<'a, S::Expr, S::ExtExpr>,
+        sink: &'a mut S,
+    ) -> Self {
+        Self { frame, inputs, sink, extension: PhantomData }
+    }
 }
 
 impl<'a, EF, S: AssertionSink> AirBuilder for RowBuilder<'a, EF, S>

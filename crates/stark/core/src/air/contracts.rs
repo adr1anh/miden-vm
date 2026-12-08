@@ -10,7 +10,7 @@ use p3_field::{Algebra, ExtensionField, Field};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::air::{
-    LiftedAirBuilder, UniformInputs,
+    AssertionSink, Frame, Inputs, LiftedAirBuilder, UniformInputs,
     symbolic::{
         AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
     },
@@ -131,6 +131,25 @@ pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
         builder: &mut AB,
         data: &Self::Prepared<AB::Expr, AB::ExprEF>,
     );
+
+    /// Evaluate one concrete row with the inputs and prepared data bound to this pass.
+    ///
+    /// The default forwards to [`eval`](Self::eval) through a borrowed row builder.
+    /// Generated kernels can consume the frame directly. Both paths must emit the same
+    /// assertions in the same order, including when `eval` is used for symbolic capture.
+    fn eval_row<S: AssertionSink<F = F>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        prepared: &Self::Prepared<S::Expr, S::ExtExpr>,
+    ) where
+        EF: ExtensionField<F>,
+        S::Expr: Copy + Send + Sync,
+        S::ExtExpr: Algebra<EF> + Copy + Send + Sync,
+    {
+        self.eval(&mut super::session::RowBuilder::<EF, S>::new(frame, inputs, sink), prepared);
+    }
 
     /// Symbolic constraint degree multiples, split into base-field and
     /// extension-field maxima (see [`ConstraintDegrees`]).
