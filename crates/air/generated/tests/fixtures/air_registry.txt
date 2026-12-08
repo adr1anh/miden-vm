@@ -1,0 +1,64 @@
+[vm/core]
+shape=main:48 preprocessed:0 aux:4 public:32 challenges:2 exports:1 preprocessed-log-height:None
+periods=[]
+assertions=base:257 ext:5
+[vm/chiplets]
+shape=main:24 preprocessed:0 aux:4 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[8, 8, 8, 8, 8, 8, 8, 8]
+assertions=base:172 ext:5
+[vm/eidos_compression]
+shape=main:104 preprocessed:0 aux:19 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[32, 32, 32, 32, 32, 32, 32, 32, 32, 32]
+assertions=base:157 ext:23
+[vm/and8_lookup]
+shape=main:7 preprocessed:5 aux:4 public:0 challenges:2 exports:1 preprocessed-log-height:Some(16)
+periods=[]
+assertions=base:0 ext:5
+[pvm/chunk_node_sponge]
+shape=main:47 preprocessed:0 aux:7 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32]
+assertions=base:84 ext:8
+[pvm/eidos_compression]
+shape=main:104 preprocessed:0 aux:20 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[32, 32, 32, 32, 32, 32, 32, 32, 32, 32]
+assertions=base:151 ext:23
+[pvm/keccak_round]
+shape=main:56 preprocessed:0 aux:8 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128]
+assertions=base:11 ext:9
+[pvm/byte_pair_lut]
+shape=main:7 preprocessed:5 aux:4 public:0 challenges:2 exports:1 preprocessed-log-height:Some(16)
+periods=[]
+assertions=base:0 ext:5
+[pvm/transcript_eval]
+shape=main:38 preprocessed:0 aux:8 public:4 challenges:2 exports:1 preprocessed-log-height:None
+periods=[]
+assertions=base:61 ext:9
+[pvm/uint_store_mul]
+shape=main:44 preprocessed:0 aux:24 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8]
+assertions=base:24 ext:30
+[pvm/uint_add]
+shape=main:30 preprocessed:0 aux:3 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[2]
+assertions=base:22 ext:5
+[pvm/ec_point_store_groups]
+shape=main:24 preprocessed:0 aux:4 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[]
+assertions=base:18 ext:5
+[pvm/ec_group_add]
+shape=main:21 preprocessed:0 aux:8 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[4, 4, 4, 4]
+assertions=base:32 ext:9
+[pvm/ec_msm]
+shape=main:35 preprocessed:0 aux:12 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[]
+assertions=base:54 ext:13
+[pvm/sha512]
+shape=main:54 preprocessed:0 aux:7 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[128, 128, 128, 128, 128, 128, 128, 128, 32, 32, 16, 32, 16, 32, 1, 32, 1, 1, 1, 1, 1, 1, 1, 1, 1, 32, 1, 1, 1, 1, 1, 32, 32, 1, 1, 16, 16, 1, 16, 16, 32, 1, 32, 16, 16, 16, 1, 1, 16, 16, 1, 1, 32, 1, 1, 1, 1, 1, 1, 128, 1, 1, 1, 128, 1, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 1, 32, 32, 32, 32, 1, 1, 1, 1, 1, 1, 1, 32, 1, 32, 1, 32, 1, 32, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64]
+assertions=base:116 ext:8
+[pvm/sha256]
+shape=main:40 preprocessed:0 aux:4 public:0 challenges:2 exports:1 preprocessed-log-height:None
+periods=[128, 128, 128, 128, 128, 128, 128, 32, 32, 16, 32, 16, 32, 1, 32, 1, 1, 1, 1, 1, 1, 1, 1, 1, 32, 1, 1, 1, 1, 32, 1, 1, 16, 16, 1, 16, 16, 32, 16, 32, 16, 16, 16, 1, 1, 16, 1, 32, 1, 1, 1, 1, 1, 1, 128, 1, 1, 1, 128, 1, 1, 1, 1, 1, 1, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 1, 32, 32, 32, 1, 1, 1, 1, 1, 1, 32, 1, 32, 1, 32, 1, 32, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32]
+assertions=base:100 ext:5
