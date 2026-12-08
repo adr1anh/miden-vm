@@ -5,12 +5,11 @@ use alloc::{borrow::Cow, vec::Vec};
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
     air::{
-        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
-        LiftedAirBuilder, ReductionError,
+        AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
+        ReductionError,
     },
     lookup::{BoundaryBuilder, Challenges, LookupAir, build_logup_aux_trace},
 };
-use p3_field::Algebra;
 
 use crate::vm::{
     constraints::{
@@ -44,6 +43,10 @@ pub use eidos_compression::EidosCompressionAir;
 /// `LiftedAirBuilder<F = Felt>` bound.
 pub trait MidenAirBuilder: LiftedAirBuilder<F = Felt> {}
 impl<T: LiftedAirBuilder<F = Felt>> MidenAirBuilder for T {}
+
+/// Assertion sink for ordinary VM constraints over the Miden base field.
+pub trait NativeMidenAirBuilder: miden_stark::air::AssertionSink<F = Felt> {}
+impl<T: miden_stark::air::AssertionSink<F = Felt>> NativeMidenAirBuilder for T {}
 
 /// Combined LogUp width used by constraint test harnesses: 4 core columns, 4 chiplet
 /// columns, and the byte-pair table column. Standalone Eidos compression tests size their aux
@@ -180,8 +183,6 @@ impl BaseAir<Felt> for MidenAir {
 }
 
 impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         match self {
             Self::And8Lookup => Some(trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT),
@@ -207,10 +208,12 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
         // One committed normalized LogUp sum `sigma_prime = sigma / n` per AIR instance.
         1
     }
+}
 
-    fn constraint_degree(&self) -> ConstraintDegrees {
-        ConstraintDegrees::from_air::<Felt, EF, _>(self)
-    }
+impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         match self {

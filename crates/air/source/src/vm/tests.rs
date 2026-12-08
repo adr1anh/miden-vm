@@ -26,7 +26,7 @@ fn core_shape_and_degree_match_design() {
     assert_eq!(LiftedAir::<Felt, QuadFelt>::aux_width(&air), 4);
     assert_eq!(symbolic, ConstraintDegrees { base: 9, ext: 9 });
     assert_eq!(
-        LiftedAir::<Felt, QuadFelt>::constraint_degree(&air),
+        AirKernel::<Felt, QuadFelt>::constraint_degree(&air),
         symbolic,
         "Core's declared degree must match its handwritten constraints",
     );
@@ -42,7 +42,7 @@ fn and8_lookup_shape_and_degree_match_design() {
     assert_eq!(LiftedAir::<Felt, QuadFelt>::aux_width(&air), 4);
     assert_eq!(constraints::lookup::and8_lookup_air::AND8_LOOKUP_COLUMN_SHAPE, [1, 2, 2, 2],);
     assert_eq!(
-        LiftedAir::<Felt, QuadFelt>::constraint_degree(&air),
+        AirKernel::<Felt, QuadFelt>::constraint_degree(&air),
         ConstraintDegrees { base: 0, ext: 3 }
     );
     assert_eq!(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air), 1);
