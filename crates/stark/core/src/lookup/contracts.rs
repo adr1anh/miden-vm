@@ -76,3 +76,34 @@ pub trait LookupAir<LB: LookupBuilder> {
     {
     }
 }
+
+/// LogUp requires a nonempty auxiliary prefix, the challenge pair and its normalized export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LookupShapeError {
+    #[error("LogUp needs at least two challenges, got {0}")]
+    Challenges(usize),
+    #[error("LogUp requires a normalized export")]
+    MissingExport,
+    #[error(
+        "LogUp needs a nonempty prefix that fits the auxiliary trace, got {columns} columns and width {aux_width}"
+    )]
+    Columns { columns: usize, aux_width: usize },
+}
+
+pub(super) fn check_lookup_shape(
+    columns: usize,
+    aux_width: usize,
+    challenges: usize,
+    exports: usize,
+) -> Result<(), LookupShapeError> {
+    if challenges < 2 {
+        return Err(LookupShapeError::Challenges(challenges));
+    }
+    if exports == 0 {
+        return Err(LookupShapeError::MissingExport);
+    }
+    if columns == 0 || columns > aux_width {
+        return Err(LookupShapeError::Columns { columns, aux_width });
+    }
+    Ok(())
+}
