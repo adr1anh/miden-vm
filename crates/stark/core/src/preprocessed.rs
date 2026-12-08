@@ -1,7 +1,7 @@
 //! Preprocessed data: the fixed per-AIR matrices and their committed LDE tree.
 //!
 //! Preprocessed columns are *fixed circuit data* (lookup tables, selectors)
-//! declared by the AIR via [`BaseAir::preprocessed_trace`] and committed at
+//! declared by [`LiftedAir::spec`], materialized by [`BaseAir::preprocessed_trace`] and committed at
 //! setup. The prover holds the raw matrices plus their LDE tree (the
 //! [`Preprocessed`] bundle, which can be borrowed across proofs); the
 //! verifier holds the commitment together with AIR definitions that declare each table's
@@ -76,9 +76,8 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if a preprocessed matrix's height is less than 2 or not a power of two, its presence
-    /// or log height differs from [`LiftedAir::log_preprocessed_height`], or its LDE order exceeds
-    /// the field's two-adicity. These are AIR setup errors.
+    /// Panics if the trusted AIR's specification is invalid, the matrix storage, presence, width
+    /// or height disagrees with its declaration, or the LDE order exceeds the field's two-adicity.
     pub fn build<EF, MA, C>(statement: &Statement<F, EF, MA>, config: &C) -> Option<Self>
     where
         EF: ExtensionField<F>,
@@ -90,20 +89,31 @@ where
             .iter()
             .enumerate()
             .map(|(air_idx, air)| {
+                let spec = air.spec();
+                spec.validate().unwrap_or_else(|err| panic!("AIR {air_idx}: {err}"));
                 let trace = air.preprocessed_trace();
-                let log_height = trace.as_ref().map(|trace| {
-                    let height = trace.height();
-                    assert!(
-                        height >= 2 && height.is_power_of_two(),
-                        "preprocessed matrix for AIR {air_idx} must have power-of-two height at least 2, got {height}",
-                    );
-                    log2_strict_u8(height)
-                });
                 assert_eq!(
-                    log_height,
-                    air.log_preprocessed_height(),
-                    "preprocessed matrix height for AIR {air_idx} differs from its declaration",
+                    trace.is_some(),
+                    spec.preprocessed.is_some(),
+                    "preprocessed matrix presence for AIR {air_idx} differs from its declaration",
                 );
+                if let (Some(matrix), Some(fixed)) = (&trace, spec.preprocessed) {
+                    assert_eq!(
+                        matrix.width(),
+                        fixed.width,
+                        "preprocessed matrix width for AIR {air_idx} differs from its declaration",
+                    );
+                    assert_eq!(
+                        matrix.values.len() % fixed.width,
+                        0,
+                        "preprocessed matrix for AIR {air_idx} has an incomplete row",
+                    );
+                    assert_eq!(
+                        matrix.height(),
+                        1usize << fixed.log_height,
+                        "preprocessed matrix height for AIR {air_idx} differs from its declaration",
+                    );
+                }
                 trace
             })
             .collect();
@@ -228,7 +238,8 @@ where
 
     // Raw cached matrices must line up with AIR declarations in instance order.
     for (air_idx, (air, raw_preprocessed)) in airs.iter().zip(&preprocessed.traces).enumerate() {
-        let expected_presence = air.preprocessed_width() > 0;
+        let spec = air.spec();
+        let expected_presence = spec.preprocessed.is_some();
         let actual_presence = raw_preprocessed.is_some();
         if actual_presence != expected_presence {
             return Err(PreprocessedValidationError::TracePresenceMismatch {
@@ -244,7 +255,7 @@ where
 
         let trace = air_to_preprocessed_trace[air_idx]
             .expect("presence validation guarantees a declared preprocessed AIR");
-        let expected_width = air.preprocessed_width();
+        let expected_width = spec.preprocessed_width();
         let actual_width = raw_preprocessed.width();
         if actual_width != expected_width {
             return Err(PreprocessedValidationError::WidthMismatch {

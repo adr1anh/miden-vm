@@ -1,7 +1,7 @@
 //! AIR traits for the Miden lifted STARK protocol.
 //!
 //! This module provides:
-//! - [`LiftedAir`]: trace layout
+//! - [`LiftedAir`]: trace layout and [`AirSpec`] metadata
 //! - [`AirKernel`]: preparation and row evaluation
 //! - [`ProverAir`]: concrete auxiliary witness construction
 //! - [`LiftedAirBuilder`]: super-trait for constraint builders
@@ -17,6 +17,7 @@ mod encoding;
 mod frame;
 mod session;
 mod sink;
+mod spec;
 mod statement;
 mod util;
 
@@ -35,6 +36,7 @@ pub use p3_air::{
 };
 pub(crate) use session::EvaluationSession;
 pub use sink::{AssertionSink, Filtered};
+pub use spec::{AirSpec, PreprocessedSpec, SpecError};
 pub use statement::{InstanceError, ProverStatement, Statement};
 pub use util::{log2_ceil_u8, log2_strict_u8};
 

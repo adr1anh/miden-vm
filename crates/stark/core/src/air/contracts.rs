@@ -10,7 +10,7 @@ use p3_field::{Algebra, ExtensionField, Field};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::air::{
-    AssertionSink, Frame, Inputs, LiftedAirBuilder, UniformInputs,
+    AirSpec, AssertionSink, Frame, Inputs, LiftedAirBuilder, PreprocessedSpec, UniformInputs,
     symbolic::{
         AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
     },
@@ -25,6 +25,25 @@ use crate::air::{
 /// - `F`: Base field
 /// - `EF`: Extension field (for aux trace challenges and aux values)
 pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
+    /// Describe the relation without building fixed matrices or auxiliary witnesses.
+    ///
+    /// Implementations must agree with the individual layout accessors. The default borrows
+    /// periodic definitions when available and requires a height for every fixed table.
+    fn spec(&self) -> AirSpec<'_, F> {
+        let width = self.preprocessed_width();
+        let log_height = self.log_preprocessed_height();
+        assert_eq!(width > 0, log_height.is_some(), "inconsistent preprocessed dimensions");
+        AirSpec {
+            main_width: self.width(),
+            aux_width: self.aux_width(),
+            num_public_values: self.num_public_values(),
+            num_challenges: self.num_randomness(),
+            num_exports: self.num_aux_values(),
+            preprocessed: log_height.map(|log_height| PreprocessedSpec { width, log_height }),
+            periodic_columns: self.periodic_columns(),
+        }
+    }
+
     /// Log2 of the fixed native height of this AIR's preprocessed matrix, or `None` if it has none.
     ///
     /// Return `None` when [`BaseAir::preprocessed_width`] is zero. Otherwise return

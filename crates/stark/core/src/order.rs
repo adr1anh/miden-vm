@@ -79,7 +79,7 @@ impl TraceOrder {
     /// (untrusted) proof as `u8`s. Power-of-two-ness is automatic (heights are
     /// stored as log₂). Checks: non-emptiness, at least 2 rows per trace,
     /// host-`usize` bound, the u8 instance-count limit, `airs.len()` matches the
-    /// height count, per AIR `(1 << log_h) >= air.max_periodic_length()`, and equality with
+    /// height count, per AIR `(1 << log_h) >= air.spec().max_periodic_length()`, and equality with
     /// the AIR-declared preprocessing height where present.
     /// Holding a `TraceOrder` thus guarantees the proof's heights are feasible
     /// for the AIRs.
@@ -114,26 +114,24 @@ impl TraceOrder {
         }
         for (idx, (air, &log_h)) in airs.iter().zip(log_heights.iter()).enumerate() {
             let trace_height = 1usize << log_h as usize;
-            match (air.preprocessed_width(), air.log_preprocessed_height()) {
-                (0, None) => {},
-                (1.., Some(log_preprocessed_height)) => {
-                    if log_h != log_preprocessed_height {
-                        return Err(ShapeError::PreprocessedHeightMismatch {
-                            air: idx,
-                            log_trace_height: log_h,
-                            log_preprocessed_height,
-                        });
-                    }
-                },
-                (width, log_height) => {
-                    return Err(ShapeError::InvalidPreprocessedDimensions {
-                        air: idx,
-                        width,
-                        log_height,
-                    });
-                },
+            // Check the separate accessors before combining them into a fixed-table declaration.
+            let width = air.preprocessed_width();
+            let log_height = air.log_preprocessed_height();
+            if (width > 0) != log_height.is_some() {
+                return Err(ShapeError::InvalidPreprocessedDimensions { air: idx, width, log_height });
             }
-            let max_period = air.max_periodic_length();
+            let spec = air.spec();
+            if let Some(fixed) = spec.preprocessed
+                && log_h != fixed.log_height
+            {
+                return Err(ShapeError::PreprocessedHeightMismatch {
+                    air: idx,
+                    log_trace_height: log_h,
+                    log_preprocessed_height: fixed.log_height,
+                });
+            }
+            spec.validate().unwrap_or_else(|err| panic!("AIR {idx}: {err}"));
+            let max_period = spec.max_periodic_length();
             if trace_height < max_period {
                 return Err(ShapeError::TraceHeightBelowPeriod {
                     air: idx,

@@ -85,6 +85,10 @@ impl BaseAir<F> for TestAir {
 }
 
 impl LiftedAir<F, EF> for TestAir {
+    fn log_preprocessed_height(&self) -> Option<u8> {
+        (self.preprocessed > 0).then_some(3)
+    }
+
     fn num_randomness(&self) -> usize {
         2
     }

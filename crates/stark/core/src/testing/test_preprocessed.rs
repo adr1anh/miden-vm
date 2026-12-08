@@ -401,7 +401,8 @@ fn rejects_width_mismatch() {
     let ps = prover_statement(vec![air], vec![row_index_trace(height)]);
     let config = test_config();
 
-    let preprocessed = Preprocessed::build(ps.statement(), &config).expect("has preprocessed");
+    let setup = row_counter_statement(vec![row_index_trace(height)]);
+    let preprocessed = Preprocessed::build(setup.statement(), &config).expect("has preprocessed");
     let result = ProverInstance::new(&config, ps, Some(&preprocessed));
     assert!(
         matches!(
@@ -524,6 +525,28 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
         verifier.verify(&output.proof, test_challenger()),
         Err(VerifierError::Pcs(_))
     ));
+}
+
+#[test]
+#[should_panic(expected = "preprocessed matrix width for AIR 0 differs from its declaration")]
+fn setup_rejects_incorrect_declared_width() {
+    let mut air = RowCounterAir::new(row_index_trace(4));
+    air.declared_width = 2;
+    let statement =
+        Statement::new(PreprocMultiAir { airs: vec![air] }, vec![], vec![]).expect("statement");
+    Preprocessed::build(&statement, &test_config());
+}
+
+#[test]
+#[should_panic(expected = "preprocessed matrix for AIR 0 has an incomplete row")]
+fn setup_rejects_incomplete_storage_before_height_division() {
+    let mut air = RowCounterAir::new(row_index_trace(4));
+    air.declared_width = 2;
+    air.preprocessed.width = 2;
+    air.preprocessed.values.resize(9, Felt::ZERO);
+    let statement =
+        Statement::new(PreprocMultiAir { airs: vec![air] }, vec![], vec![]).expect("statement");
+    Preprocessed::build(&statement, &test_config());
 }
 
 #[test]
@@ -788,6 +811,22 @@ fn mismatched_pass_inputs_are_rejected_before_preparation() {
         assert!(result.is_err());
         assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
     }
+}
+
+#[test]
+fn inspecting_declared_shapes_does_not_build_fixed_matrices_or_witnesses() {
+    let air = CountedAir::new(MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))));
+    let spec = air.spec().into_owned();
+    assert_eq!(
+        spec.preprocessed,
+        Some(crate::air::PreprocessedSpec { width: 1, log_height: 2 })
+    );
+    assert_eq!((spec.num_public_values, spec.num_challenges, spec.num_exports), (1, 1, 1));
+    let collection = PreprocMultiAir { airs: vec![air.clone()] };
+    crate::air::debug::assert_multi_air_valid(&collection);
+    assert_eq!(air.materializations.load(Ordering::Relaxed), 0);
+    assert_eq!(air.aux_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
 }
 
 #[test]
