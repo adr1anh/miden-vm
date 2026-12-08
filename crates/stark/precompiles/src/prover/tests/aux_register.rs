@@ -118,7 +118,7 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, _frame: &LookupFrame<'_, LB>, builder: &mut LB) {
+    fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         // Auxiliary column 1 follows the declared LogUp prefix and is excluded from its sum.
         builder.next_column(|_col| {}, Deg { v: 1, u: 1 });
     }
