@@ -6,11 +6,12 @@ use miden_constraint_compiler::{
 };
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::air::{
-    AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, PermutationAirBuilder, WindowAccess,
-    symbolic::{SymbolicExpression, SymbolicExpressionExt},
+    AirKernel, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess, with_builder_frame,
 };
 use p3_field::Algebra;
 
+// The shared emitter imports field constants even for fixtures without literals.
+#[allow(unused_imports)]
 mod preparation_fixture {
     include!("fixtures/prepared_evaluators.rs");
 }
@@ -85,19 +86,15 @@ fn prepared_emitter_matches_compiled_golden() {
         let mut graph = Graph::builder();
         let authored = capture_into(&air, &mut graph);
         let generated = capture_into_with(&air, &mut graph, |builder| {
-            let challenges: Vec<SymbolicExpressionExt<Felt, QuadFelt>> =
-                builder.permutation_randomness().iter().copied().map(Into::into).collect();
-            if cached {
-                let terms = preparation_fixture::precompute_cached::<SymbolicExpression<Felt>, _>(
-                    &challenges,
-                );
-                preparation_fixture::eval_cached(builder, &terms);
-            } else {
-                let terms = preparation_fixture::precompute_uncached::<SymbolicExpression<Felt>, _>(
-                    &challenges,
-                );
-                preparation_fixture::eval_uncached(builder, &terms);
-            }
+            with_builder_frame(0, builder, |frame, inputs, sink| {
+                if cached {
+                    let terms = preparation_fixture::precompute_cached(inputs);
+                    preparation_fixture::eval_cached(frame, inputs, sink, &terms);
+                } else {
+                    let terms = preparation_fixture::precompute_uncached(inputs);
+                    preparation_fixture::eval_uncached(frame, inputs, sink, &terms);
+                }
+            });
         });
         assert_eq!(authored.base_roots, generated.base_roots);
         assert_eq!(authored.ext_roots, generated.ext_roots);

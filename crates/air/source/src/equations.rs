@@ -13,6 +13,21 @@ pub(crate) trait Equations {
         inputs: Inputs<'_, B>,
         sink: &mut B,
     );
+
+    /// Emit ordinary constraints followed by lookup constraints in one stream.
+    fn eval_relation<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+    ) where
+        for<'r, 's> Self:
+            miden_stark::lookup::LookupAir<miden_stark::lookup::ConstraintLookupBuilder<'r, 's, S>>,
+        Self: Sized,
+    {
+        self.eval_constraints(frame, inputs, sink);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, sink);
+    }
 }
 
 /// Convert the recording builder's variables once before borrowing its assertion sink.

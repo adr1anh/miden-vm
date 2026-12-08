@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::{Algebra, BasedVectorSpace, PrimeCharacteristicRing};
 use miden_stark::air::{
-    AirBuilder, AirKernel, ExtensionBuilder, PermutationAirBuilder, RowWindow, UniformInputs,
+    self, AirKernel,
     symbolic::{AirLayout, SymbolicAirBuilder, SymbolicExpr, eval_air},
 };
 use p3_field::{PackedField, PackedValue};
@@ -137,7 +137,7 @@ pub struct EvaluationInputs<P, PE> {
     main: [Vec<P>; 2],
     preprocessed: [Vec<P>; 2],
     aux: [Vec<PE>; 2],
-    public: Vec<Felt>,
+    public: Vec<P>,
     periodic: Vec<P>,
     challenges: Vec<PE>,
     values: Vec<PE>,
@@ -178,7 +178,11 @@ where
                     .collect()
             }),
             public: (0..layout.num_public_values)
-                .map(|index| leaf_value(seed, Leaf::Public(index)).as_basis_coefficients_slice()[0])
+                .map(|index| {
+                    P::broadcast(
+                        leaf_value(seed, Leaf::Public(index)).as_basis_coefficients_slice()[0],
+                    )
+                })
                 .collect(),
             periodic: (0..layout.num_periodic_columns)
                 .map(|index| base(Leaf::Periodic(index)))
@@ -193,33 +197,56 @@ where
         }
     }
 
-    pub fn builder(&self) -> EvaluationBuilder<'_, P, PE> {
-        EvaluationBuilder {
-            main: RowWindow::from_two_rows(&self.main[0], &self.main[1]),
-            preprocessed: RowWindow::from_two_rows(&self.preprocessed[0], &self.preprocessed[1]),
-            aux: RowWindow::from_two_rows(&self.aux[0], &self.aux[1]),
-            inputs: self,
-            base_constraints: Vec::new(),
-            ext_constraints: Vec::new(),
-            base_indices: Vec::new(),
-            ext_indices: Vec::new(),
+    fn frame(&self) -> air::AirFrame<'_, P, PE> {
+        air::AirFrame {
+            main: air::Rows {
+                current: &self.main[0],
+                next: &self.main[1],
+            },
+            preprocessed: air::Rows {
+                current: &self.preprocessed[0],
+                next: &self.preprocessed[1],
+            },
+            aux: air::Rows {
+                current: &self.aux[0],
+                next: &self.aux[1],
+            },
+            periodic: &self.periodic,
+            selectors: air::Selectors {
+                first: self.selectors[0],
+                last: self.selectors[1],
+                transition: self.selectors[2],
+            },
+        }
+    }
+
+    fn uniforms(&self) -> air::UniformInputs<'_, P, PE> {
+        air::UniformInputs {
+            public_values: &self.public,
+            challenges: &self.challenges,
+            exports: &self.values,
         }
     }
 }
 
-/// Collects actual field assertions, retaining their global order and base/extension class.
-pub struct EvaluationBuilder<'a, P, PE> {
-    main: RowWindow<'a, P>,
-    preprocessed: RowWindow<'a, P>,
-    aux: RowWindow<'a, PE>,
-    inputs: &'a EvaluationInputs<P, PE>,
+/// Concrete assertion collector, independent of row and uniform input ownership.
+pub struct EvaluationBuilder<P, PE> {
     pub base_constraints: Vec<P>,
     pub ext_constraints: Vec<PE>,
     pub base_indices: Vec<usize>,
     pub ext_indices: Vec<usize>,
 }
 
-impl<P, PE> EvaluationBuilder<'_, P, PE> {
+impl<P, PE> EvaluationBuilder<P, PE> {
+    fn new() -> Self {
+        Self {
+            base_constraints: Vec::new(),
+            ext_constraints: Vec::new(),
+            base_indices: Vec::new(),
+            ext_indices: Vec::new(),
+        }
+    }
+
     /// Retain allocations between timing iterations.
     pub fn clear(&mut self) {
         self.base_constraints.clear();
@@ -229,73 +256,23 @@ impl<P, PE> EvaluationBuilder<'_, P, PE> {
     }
 }
 
-impl<'a, P, PE> AirBuilder for EvaluationBuilder<'a, P, PE>
+impl<P, PE> air::AssertionSink for EvaluationBuilder<P, PE>
 where
     P: PackedField<Scalar = Felt>,
-    PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
+    PE: Algebra<P>,
 {
     type F = Felt;
     type Expr = P;
-    type Var = P;
-    type MainWindow = RowWindow<'a, P>;
-    type PreprocessedWindow = RowWindow<'a, P>;
-    type PublicVar = Felt;
-    type PeriodicVar = P;
-    fn main(&self) -> Self::MainWindow {
-        self.main
-    }
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        &self.preprocessed
-    }
-    fn public_values(&self) -> &[Felt] {
-        &self.inputs.public
-    }
-    fn periodic_values(&self) -> &[P] {
-        &self.inputs.periodic
-    }
-    fn is_first_row(&self) -> P {
-        self.inputs.selectors[0]
-    }
-    fn is_last_row(&self) -> P {
-        self.inputs.selectors[1]
-    }
-    fn is_transition(&self) -> P {
-        self.inputs.selectors[2]
-    }
-    fn assert_zero<I: Into<P>>(&mut self, value: I) {
+    type ExtExpr = PE;
+
+    fn emit_base(&mut self, value: P) {
         self.base_indices.push(self.base_constraints.len() + self.ext_constraints.len());
-        self.base_constraints.push(value.into());
+        self.base_constraints.push(value);
     }
-}
-impl<P, PE> ExtensionBuilder for EvaluationBuilder<'_, P, PE>
-where
-    P: PackedField<Scalar = Felt>,
-    PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
-    type EF = QuadFelt;
-    type ExprEF = PE;
-    type VarEF = PE;
-    fn assert_zero_ext<I: Into<PE>>(&mut self, value: I) {
+
+    fn emit_ext(&mut self, value: PE) {
         self.ext_indices.push(self.base_constraints.len() + self.ext_constraints.len());
-        self.ext_constraints.push(value.into());
-    }
-}
-impl<'a, P, PE> PermutationAirBuilder for EvaluationBuilder<'a, P, PE>
-where
-    P: PackedField<Scalar = Felt>,
-    PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
-    type MP = RowWindow<'a, PE>;
-    type RandomVar = PE;
-    type PermutationVar = PE;
-    fn permutation(&self) -> Self::MP {
-        self.aux
-    }
-    fn permutation_randomness(&self) -> &[PE] {
-        &self.inputs.challenges
-    }
-    fn permutation_values(&self) -> &[PE] {
-        &self.inputs.values
+        self.ext_constraints.push(value);
     }
 }
 
@@ -311,25 +288,23 @@ pub fn assert_concrete_evaluation<A: AirKernel<Felt, QuadFelt>>(
     type PE = <QuadFelt as miden_crypto::field::ExtensionField<Felt>>::ExtensionPacking;
     let scalar_inputs = EvaluationInputs::<Felt, QuadFelt>::new(air.air_layout(), seed);
     let packed_inputs = EvaluationInputs::<P, PE>::new(air.air_layout(), seed);
-    let mut scalar = scalar_inputs.builder();
-    let data = air.prepare(UniformInputs {
-        public_values: &scalar_inputs.public,
-        challenges: &scalar_inputs.challenges,
-        exports: &scalar_inputs.values,
-    });
-    air.eval(&mut scalar, &data);
-    assert_eq!(scalar.base_indices, captured.base_global_indices);
-    assert_eq!(scalar.ext_indices, captured.ext_global_indices);
-    let mut packed = packed_inputs.builder();
-    let public: Vec<P> = packed_inputs.public.iter().copied().map(P::broadcast).collect();
-    let data = air.prepare(UniformInputs {
-        public_values: &public,
-        challenges: &packed_inputs.challenges,
-        exports: &packed_inputs.values,
-    });
-    air.eval(&mut packed, &data);
-    assert_eq!(packed.base_indices, captured.base_global_indices);
-    assert_eq!(packed.ext_indices, captured.ext_global_indices);
+    let mut scalar = EvaluationBuilder::new();
+    let uniforms = scalar_inputs.uniforms();
+    air.eval_row(&scalar_inputs.frame(), uniforms, &mut scalar, &air.prepare(uniforms));
+    let mut packed = EvaluationBuilder::new();
+    let uniforms = packed_inputs.uniforms();
+    air.eval_row(&packed_inputs.frame(), uniforms, &mut packed, &air.prepare(uniforms));
+    for (base, ext) in [
+        (&scalar.base_indices, &scalar.ext_indices),
+        (&packed.base_indices, &packed.ext_indices),
+    ] {
+        assert_eq!(base, &captured.base_global_indices);
+        assert_eq!(ext, &captured.ext_global_indices);
+    }
+    assert_eq!(scalar.base_constraints.len(), captured.base_roots.len());
+    assert_eq!(scalar.ext_constraints.len(), captured.ext_roots.len());
+    assert_eq!(packed.base_constraints.len(), captured.base_roots.len());
+    assert_eq!(packed.ext_constraints.len(), captured.ext_roots.len());
     for lane in 0..P::WIDTH {
         let oracle = eval_graph_with(graph, |leaf| {
             // Public values are shared scalar inputs across the SIMD lanes.
@@ -380,18 +355,15 @@ pub fn time_evaluation<A: AirKernel<Felt, QuadFelt>>(
         PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
     {
         let inputs = EvaluationInputs::<P, PE>::new(air.air_layout(), 0x243f6a8885a308d3);
-        let mut builder = inputs.builder();
-        let public: Vec<P> = inputs.public.iter().copied().map(P::broadcast).collect();
-        let data = air.prepare(UniformInputs {
-            public_values: &public,
-            challenges: &inputs.challenges,
-            exports: &inputs.values,
-        });
-        air.eval(&mut builder, &data);
+        let mut builder = EvaluationBuilder::new();
+        let frame = inputs.frame();
+        let uniforms = inputs.uniforms();
+        let data = air.prepare(uniforms);
+        air.eval_row(&frame, uniforms, &mut builder, &data);
         let start = std::time::Instant::now();
         for _ in 0..iterations {
             builder.clear();
-            air.eval(std::hint::black_box(&mut builder), &data);
+            air.eval_row(std::hint::black_box(&frame), uniforms, &mut builder, &data);
             std::hint::black_box((&builder.base_constraints, &builder.ext_constraints));
         }
         start.elapsed()

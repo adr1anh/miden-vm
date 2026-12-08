@@ -293,6 +293,17 @@ impl LiftedAir<Felt, QuadFelt> for BytePairLutAir {
     }
 }
 
+// The fixed table participates only in the lookup argument.
+impl crate::equations::Equations for BytePairLutAir {
+    fn eval_constraints<S: miden_stark::air::AssertionSink<F = Felt>>(
+        &self,
+        _: &miden_stark::air::Frame<'_, S>,
+        _: miden_stark::air::Inputs<'_, S>,
+        _: &mut S,
+    ) {
+    }
+}
+
 impl AirKernel<Felt, QuadFelt> for BytePairLutAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 

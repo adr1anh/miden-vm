@@ -208,6 +208,26 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
 impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn capture<SEF: p3_field::ExtensionField<Felt>>(
+        &self,
+    ) -> Result<miden_stark::air::Capture<Felt, SEF>, miden_stark::air::DescriptorError> {
+        miden_stark::air::capture_from_spec(
+            <Self as LiftedAir<Felt, EF>>::spec(self),
+            |frame, inputs, sink| {
+                use crate::equations::Equations;
+                match self {
+                    Self::Core => CoreAir.eval_constraints(frame, inputs, sink),
+                    Self::Chiplets => ChipletsAir.eval_constraints(frame, inputs, sink),
+                    Self::EidosCompression => {
+                        EidosCompressionAir.eval_constraints(frame, inputs, sink)
+                    },
+                    Self::And8Lookup => {},
+                }
+                miden_stark::lookup::eval_lookup(self, frame, inputs, sink);
+            },
+        )
+    }
+
     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {

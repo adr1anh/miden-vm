@@ -165,3 +165,22 @@ fn rebuilt_protocols_match_frozen_identities() {
     }
     assert_eq!(actual, include_str!("fixtures/air_protocols.txt"));
 }
+
+#[test]
+fn generated_descriptors_match_the_authored_relations() {
+    fn check<A: AirKernel<Felt, QuadFelt>, K: AirKernel<Felt, QuadFelt>>(source: A, kernel: K) {
+        let expected = source.capture::<QuadFelt>().unwrap().descriptor;
+        let actual = kernel.descriptor();
+        assert!(matches!(actual, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(actual.spec(), expected.spec());
+        assert_eq!(actual.analysis(), expected.analysis());
+        assert_eq!(actual.fingerprint(), expected.fingerprint());
+    }
+
+    for air in vm::AIRS {
+        check(air, miden_air::vm::MidenAir(air));
+    }
+    for air in precompiles::ChipletAir::all() {
+        check(air, miden_air::precompiles::ChipletAir(air));
+    }
+}

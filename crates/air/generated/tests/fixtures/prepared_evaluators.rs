@@ -1,13 +1,16 @@
 // Compiled golden for native challenge preparation.
 
 use miden_core::Felt;
-use miden_crypto::field::PrimeCharacteristicRing;
-use miden_stark::air::{LiftedAirBuilder, WindowAccess};
-use p3_field::Dup;
+use miden_crypto::field::PrimeCharacteristicRing as _;
+use miden_stark::air::{AssertionSink, Frame, Inputs, UniformInputs};
+use p3_field::Dup as _;
 use p3_field::Algebra;
 
+pub const CACHED_PREPARED_TERMS: usize = 2;
+
 /// Prepare the challenge-only expressions for `Cached`.
-pub fn precompute_cached<B: PrimeCharacteristicRing, E: Algebra<B>>(challenges: &[E]) -> [E; 2] {
+pub fn precompute_cached<B: Algebra<Felt>, E: Algebra<B>>(inputs: UniformInputs<'_, B, E>) -> [E; CACHED_PREPARED_TERMS] {
+    let challenges = inputs.challenges;
     let _ = challenges;
     let h0: E = challenges[1].dup();
     let e1 = h0.dup() * h0.dup();
@@ -20,26 +23,26 @@ pub fn precompute_cached<B: PrimeCharacteristicRing, E: Algebra<B>>(challenges: 
 /// Emits constraints in the exact global order of the hand-written `eval`,
 /// with single-use arithmetic specialized at its first use.
 #[inline(never)]
-pub fn eval_cached<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &[AB::ExprEF]) {
-    assert_eq!(terms.len(), 2);
-    let main = builder.main();
-    let m0 = main.current_slice();
-    let m1 = main.next_slice();
-    let aux = builder.permutation();
-    let a0 = aux.current_slice();
-    let a1 = aux.next_slice();
-    let _ = (&m1, &a0, &a1);
-    let h0: AB::ExprEF = terms[0].dup();
-    let h1 = m0[0];
-    let e4 = h0.dup() * AB::Expr::from(h1);
-    builder.assert_zero_ext(e4.dup());
-    let h2: AB::ExprEF = terms[1].dup();
-    let e6 = h2.dup() + AB::Expr::from(h1);
-    builder.assert_zero_ext(e6.dup());
+pub fn eval_cached<AB: AssertionSink<F = Felt>>(frame: &Frame<'_, AB>, inputs: Inputs<'_, AB>, sink: &mut AB, terms: &[AB::ExtExpr; CACHED_PREPARED_TERMS]) {
+    let m0 = frame.main.current;
+    let m1 = frame.main.next;
+    let a0 = frame.aux.current;
+    let a1 = frame.aux.next;
+    let _ = (&m0, &m1, &a0, &a1, &inputs, &terms);
+    let h0: AB::ExtExpr = terms[0].dup();
+    let h1: AB::Expr = m0[0].dup();
+    let e4 = h0.dup() * h1.dup();
+    sink.assert_zero_ext(e4.dup());
+    let h2: AB::ExtExpr = terms[1].dup();
+    let e6 = h2.dup() + h1.dup();
+    sink.assert_zero_ext(e6.dup());
 }
 
+pub const UNCACHED_PREPARED_TERMS: usize = 0;
+
 /// Prepare the challenge-only expressions for `Uncached`.
-pub fn precompute_uncached<B: PrimeCharacteristicRing, E: Algebra<B>>(challenges: &[E]) -> [E; 0] {
+pub fn precompute_uncached<B: Algebra<Felt>, E: Algebra<B>>(inputs: UniformInputs<'_, B, E>) -> [E; UNCACHED_PREPARED_TERMS] {
+    let challenges = inputs.challenges;
     let _ = challenges;
     []
 }
@@ -49,15 +52,12 @@ pub fn precompute_uncached<B: PrimeCharacteristicRing, E: Algebra<B>>(challenges
 /// Emits constraints in the exact global order of the hand-written `eval`,
 /// with single-use arithmetic specialized at its first use.
 #[inline(never)]
-pub fn eval_uncached<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB, terms: &[AB::ExprEF]) {
-    assert_eq!(terms.len(), 0);
-    let main = builder.main();
-    let m0 = main.current_slice();
-    let m1 = main.next_slice();
-    let aux = builder.permutation();
-    let a0 = aux.current_slice();
-    let a1 = aux.next_slice();
-    let _ = (&m1, &a0, &a1);
-    let h0 = m0[0];
-    builder.assert_zero(h0);
+pub fn eval_uncached<AB: AssertionSink<F = Felt>>(frame: &Frame<'_, AB>, inputs: Inputs<'_, AB>, sink: &mut AB, terms: &[AB::ExtExpr; UNCACHED_PREPARED_TERMS]) {
+    let m0 = frame.main.current;
+    let m1 = frame.main.next;
+    let a0 = frame.aux.current;
+    let a1 = frame.aux.next;
+    let _ = (&m0, &m1, &a0, &a1, &inputs, &terms);
+    let h0: AB::Expr = m0[0].dup();
+    sink.assert_zero(h0.dup());
 }

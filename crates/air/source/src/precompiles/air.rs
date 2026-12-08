@@ -138,6 +138,15 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
 impl AirKernel<Felt, QuadFelt> for ChipletAir {
     type Prepared<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn capture<SEF: p3_field::ExtensionField<Felt>>(
+        &self,
+    ) -> Result<miden_stark::air::Capture<Felt, SEF>, miden_stark::air::DescriptorError> {
+        miden_stark::air::capture_from_spec(self.spec(), |frame, inputs, sink| {
+            use crate::equations::Equations;
+            delegate!(self, eval_relation, frame, inputs, sink);
+        })
+    }
+
     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
