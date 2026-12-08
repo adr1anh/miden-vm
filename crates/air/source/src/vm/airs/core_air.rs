@@ -5,7 +5,8 @@ use core::borrow::Borrow;
 
 use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
-    air::{ReductionError, WindowAccess},
+    air,
+    air::ReductionError,
     lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupAir},
 };
 
@@ -27,6 +28,22 @@ use crate::vm::{
 /// Enforces the system, decoder, stack, and range-check constraints.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CoreAir;
+
+impl crate::equations::Equations for CoreAir {
+    fn eval_constraints<B: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, B>,
+        inputs: air::Inputs<'_, B>,
+        sink: &mut B,
+    ) {
+        let local: &CoreCols<B::Expr> = frame.main.current.borrow();
+        let next: &CoreCols<B::Expr> = frame.main.next.borrow();
+        let op_flags =
+            constraints::op_flags::OpFlags::new(&local.decoder, &local.stack, &next.decoder);
+        constraints::enforce_core(frame, sink, local, next, &op_flags);
+        constraints::public_inputs::enforce_main(frame, inputs, sink, local);
+    }
+}
 
 impl CoreAir {
     pub(super) fn width(self) -> usize {
@@ -77,16 +94,7 @@ impl CoreAir {
     }
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        let main = builder.main();
-        let local: &CoreCols<AB::Var> = (*main.current_slice()).borrow();
-        let next: &CoreCols<AB::Var> = (*main.next_slice()).borrow();
-
-        let op_flags =
-            constraints::op_flags::OpFlags::new(&local.decoder, &local.stack, &next.decoder);
-
-        constraints::enforce_core(builder, local, next, &op_flags);
-        constraints::public_inputs::enforce_main(builder, local);
-
+        crate::equations::evaluate(&self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::Core);
         self.lookup_eval(&mut lb);
         lb.finish();

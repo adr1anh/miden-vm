@@ -48,6 +48,10 @@ pub use eidos_compression::EidosCompressionAir;
 pub trait MidenAirBuilder: LiftedAirBuilder<F = Felt> {}
 impl<T: LiftedAirBuilder<F = Felt>> MidenAirBuilder for T {}
 
+/// Assertion sink for ordinary VM constraints over the Miden base field.
+pub trait NativeMidenAirBuilder: miden_stark::air::AssertionSink<F = Felt> {}
+impl<T: miden_stark::air::AssertionSink<F = Felt>> NativeMidenAirBuilder for T {}
+
 /// Combined LogUp width used by constraint test harnesses: 4 core columns, 4 chiplet
 /// columns, and the byte-pair table column. Standalone Eidos compression tests size their aux
 /// matrix from the AIR directly.

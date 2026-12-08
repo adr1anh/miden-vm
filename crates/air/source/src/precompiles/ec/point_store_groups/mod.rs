@@ -9,6 +9,7 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
+    air,
     air::{AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, ProverAir},
     lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
 };
@@ -37,6 +38,18 @@ impl BaseAir<Felt> for EcPointStoreGroupsAir {
     }
 }
 
+impl crate::equations::Equations for EcPointStoreGroupsAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        ec::eval_point_store_main(frame, builder, 0);
+        groups::eval_main(frame, builder, GROUPS_COL_OFFSET);
+    }
+}
+
 impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
@@ -53,9 +66,7 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreGroupsAir {
     }
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        ec::eval_point_store_main(builder, 0);
-        groups::eval_main(builder, GROUPS_COL_OFFSET);
-
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
