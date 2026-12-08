@@ -14,8 +14,8 @@ pub use aux_builder::{LookupFractions, accumulate, accumulate_slow, build_logup_
 pub use builder::{BoundaryBuilder, Deg, LookupBatch, LookupColumn, LookupGroup};
 pub use challenges::Challenges;
 pub use constraint::{ConstraintLookupBuilder, eval_lookup, eval_lookup_builder};
-pub use contracts::{LookupAir, LookupBuilder, LookupFrame};
+pub use contracts::{LookupAir, LookupBuilder, LookupFrame, LookupShapeError};
 #[cfg(feature = "std")]
-pub use debug::validation::{NativeValidationBuilder, validate_native};
+pub use debug::{ValidationBuilder, validate_lookup};
 pub use message::LookupMessage;
 pub use prover::{ProverLookupBuilder, build_lookup_fractions};
