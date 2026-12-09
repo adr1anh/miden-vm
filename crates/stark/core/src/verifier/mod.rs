@@ -63,7 +63,7 @@ use crate::{
     order::{ShapeError, TraceOrder},
     pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
     plan::ExecutionPlan,
-    preprocessed::PreprocessedValidationError,
+    preprocessed::{PreprocessedValidationError, SetupIdentity, validate_setup_identity},
     proof::{StarkDigest, StarkProofData},
     transcript::{Channel, TranscriptError, VerifierChannel, VerifierTranscript},
     util::packing::row_to_packed_ext,
@@ -89,7 +89,7 @@ where
 {
     config: &'a SC,
     statement: &'a Statement<F, EF, MA>,
-    preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
+    preprocessed_identity: Option<SetupIdentity<<SC::Lmcs as Lmcs>::Commitment>>,
 }
 
 impl<'a, F, EF, MA, SC> VerifierInstance<'a, F, EF, MA, SC>
@@ -99,26 +99,26 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
-    /// Bundle a config + statement with an optional preprocessed commitment.
+    /// Borrow a config and statement, owning an optional trusted setup identity.
     ///
-    /// The commitment must be `Some` exactly when some AIR declares preprocessed
-    /// columns; otherwise this errors with
-    /// [`PreprocessedValidationError::PresenceMismatch`].
+    /// The identity must be `Some` exactly when some AIR declares preprocessed columns;
+    /// otherwise this returns [`PreprocessedValidationError::PresenceMismatch`]. Its ordered
+    /// descriptor fingerprints and PCS configuration must match this instance. Construction
+    /// does not build fixed matrices or authenticate the caller's commitment.
     pub fn new(
         config: &'a SC,
         statement: &'a Statement<F, EF, MA>,
-        preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
+        preprocessed_identity: Option<SetupIdentity<<SC::Lmcs as Lmcs>::Commitment>>,
     ) -> Result<Self, PreprocessedValidationError> {
         let expected = statement.airs().iter().any(|a| a.kernel_spec().preprocessed_width() > 0);
-        let actual = preprocessed_commitment.is_some();
+        let actual = preprocessed_identity.is_some();
         if expected != actual {
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
         }
-        Ok(Self {
-            config,
-            statement,
-            preprocessed_commitment,
-        })
+        if let Some(identity) = &preprocessed_identity {
+            validate_setup_identity::<F, EF, _, _>(config, statement.airs(), identity)?;
+        }
+        Ok(Self { config, statement, preprocessed_identity })
     }
 
     /// Verify a proof against this instance.
@@ -142,7 +142,7 @@ where
 
     /// Borrow the preprocessed commitment, if any.
     pub(crate) fn preprocessed_commitment(&self) -> Option<&<SC::Lmcs as Lmcs>::Commitment> {
-        self.preprocessed_commitment.as_ref()
+        self.preprocessed_identity.as_ref().map(SetupIdentity::commitment)
     }
 }
 

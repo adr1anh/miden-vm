@@ -160,6 +160,25 @@ where
         Ok(Self { config, statement, traces, preprocessed })
     }
 
+    /// Check constraints without consuming this instance or rebuilding any fixed matrices.
+    ///
+    /// Both passes and witness construction borrow the validated setup in AIR instance order.
+    /// As in [`crate::check_constraints`], debug challenges omit the protocol commitments.
+    ///
+    /// # Panics
+    /// Panics if a witness has invalid dimensions or any constraint fails.
+    pub fn check_constraints(&self)
+    where
+        MA::Air: AirWitness<F>,
+    {
+        crate::debug::check_with_traces(
+            &self.statement,
+            &self.traces,
+            Some(self.preprocessed.map(Preprocessed::raw_traces).unwrap_or_default()),
+            self.config.challenger(),
+        );
+    }
+
     /// Consume this instance and return the proof with its verifier statement.
     pub fn prove(
         self,
@@ -203,9 +222,7 @@ where
         self.statement
     }
 
-    /// Commitment to the preprocessed tree, for the verifier's
-    /// [`VerifierInstance::new`](crate::VerifierInstance::new); `None` when there
-    /// is none.
+    /// Commitment observed by the protocol when this statement uses fixed tables.
     pub fn preprocessed_commitment(&self) -> Option<<SC::Lmcs as Lmcs>::Commitment> {
         self.preprocessed.map(Preprocessed::commitment)
     }

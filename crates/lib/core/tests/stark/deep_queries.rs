@@ -42,7 +42,8 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
                 .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>(),
         )
         .unwrap();
-    let verifier = VerifierInstance::new(config, statement, Some(preprocessed.into())).unwrap();
+    let setup = miden_stark::SetupIdentity::new(preprocessed.into(), statement, config);
+    let verifier = VerifierInstance::new(config, statement, Some(setup)).unwrap();
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
     verifier

@@ -5,7 +5,7 @@
 //! constraint folders. Preprocessed content is served through
 //! [`AirWitness::preprocessed_trace`]; the prover bundles it via
 //! [`Preprocessed::build`] + [`ProverInstance::new`], and the verifier receives
-//! the commitment via [`VerifierInstance::new`] and native table heights from the AIRs.
+//! the setup identity via [`VerifierInstance::new`] and native table heights from the AIRs.
 
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -192,7 +192,7 @@ fn verify_and_reparse<MA>(
     MA: MultiAir<Felt, QuadFelt>,
 {
     let verifier_instance =
-        VerifierInstance::new(config, statement, Some(preprocessed.commitment()))
+        VerifierInstance::new(config, statement, Some(preprocessed.identity().clone()))
             .expect("valid preprocessed setup");
     let digest = verifier_instance
         .verify(&output.proof, test_challenger())
@@ -316,6 +316,14 @@ fn rejects_log_blowup_mismatch() {
 
     let mut proving_config = test_config();
     proving_config.pcs = PcsParams::new(2, 2, 2, 0, 0, 2, 0).expect("valid PCS params");
+    assert!(matches!(
+        VerifierInstance::new(
+            &proving_config,
+            ps.statement(),
+            Some(preprocessed.identity().clone())
+        ),
+        Err(PreprocessedValidationError::BlowupMismatch { expected: 2, actual: 3 }),
+    ));
     let result = ProverInstance::new(&proving_config, ps, Some(&preprocessed));
     assert!(
         matches!(
@@ -332,6 +340,30 @@ fn rejects_log_blowup_mismatch() {
 }
 
 #[test]
+fn rejects_a_different_relation_with_identical_fixed_geometry() {
+    let config = test_config();
+    let original = row_counter_statement(vec![row_index_trace(4)]);
+    let setup = Preprocessed::build(original.statement(), &config).unwrap();
+    let counted = CountedAir::new(TestAir::RowCounter(FixedTable::new(row_index_trace(4))));
+    let changed = prover_statement(vec![counted.clone()], vec![row_index_trace(4)]);
+    assert!(matches!(
+        VerifierInstance::new(&config, changed.statement(), Some(setup.identity().clone())),
+        Err(PreprocessedValidationError::FingerprintMismatch { air: 0, .. }),
+    ));
+    assert!(matches!(
+        ProverInstance::new(&config, changed, Some(&setup)),
+        Err(PreprocessedValidationError::FingerprintMismatch { air: 0, .. }),
+    ));
+    assert_eq!(counted.materializations.load(Ordering::Relaxed), 0);
+
+    let extra = row_counter_statement(vec![row_index_trace(4), row_index_trace(4)]);
+    assert!(matches!(
+        VerifierInstance::new(&config, extra.statement(), Some(setup.identity().clone())),
+        Err(PreprocessedValidationError::FingerprintCountMismatch { expected: 2, actual: 1 }),
+    ));
+}
+
+#[test]
 fn rejects_reassigned_preprocessed_tables() {
     let config = test_config();
     let intended = row_counter_statement(vec![row_index_trace(4), row_index_trace(8)]);
@@ -342,11 +374,18 @@ fn rejects_reassigned_preprocessed_tables() {
 
     // Sorting by height gives the same committed tree, although the AIR owners differ.
     assert_eq!(intended_setup.commitment(), reassigned_setup.commitment());
+    assert!(matches!(
+        VerifierInstance::new(&config, &statement, Some(intended_setup.identity().clone())),
+        Err(PreprocessedValidationError::FingerprintMismatch { air: 0, .. }),
+    ));
     verify_and_reparse(&config, &statement, &output, &reassigned_setup);
 
-    let verifier =
-        VerifierInstance::new(&config, intended.statement(), Some(intended_setup.commitment()))
-            .expect("valid intended setup");
+    let verifier = VerifierInstance::new(
+        &config,
+        intended.statement(),
+        Some(intended_setup.identity().clone()),
+    )
+    .expect("valid intended setup");
     for result in [
         verifier.verify(&output.proof, test_challenger()).map(|_| ()),
         StarkProof::from_data(&verifier, &output.proof, test_challenger()).map(|_| ()),
@@ -376,9 +415,12 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
     assert_ne!(intended_setup.commitment(), reassigned_setup.commitment());
     verify_and_reparse(&config, &statement, &output, &reassigned_setup);
 
-    let verifier =
-        VerifierInstance::new(&config, intended.statement(), Some(intended_setup.commitment()))
-            .expect("valid intended setup");
+    let verifier = VerifierInstance::new(
+        &config,
+        intended.statement(),
+        Some(intended_setup.identity().clone()),
+    )
+    .expect("valid intended setup");
     assert!(matches!(
         verifier.verify(&output.proof, test_challenger()),
         Err(VerifierError::Pcs(_))
@@ -455,7 +497,7 @@ fn rejects_wrong_trusted_preprocessed_commitment() {
     let wrong_preprocessed =
         Preprocessed::build(wrong_ps.statement(), &config).expect("has preprocessed");
     let verifier_instance =
-        VerifierInstance::new(&config, &statement, Some(wrong_preprocessed.commitment()))
+        VerifierInstance::new(&config, &statement, Some(wrong_preprocessed.identity().clone()))
             .expect("presence is valid");
 
     assert!(
@@ -693,6 +735,15 @@ fn inspecting_declared_shapes_does_not_build_fixed_matrices_or_witnesses() {
 }
 
 #[test]
+fn standalone_checker_rejects_height_before_building_fixed_tables() {
+    let air = CountedAir::new(TestAir::RowCounter(FixedTable::new(row_index_trace(4))));
+    let ps = prover_statement(vec![air.clone()], vec![row_index_trace(8)]);
+    let result = std::panic::catch_unwind(|| check_constraints(&ps, test_challenger()));
+    assert!(result.is_err());
+    assert_eq!(air.materializations.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn prover_reuses_setup_and_evaluation_data() {
     // Include a missing table and different heights in an instance order unlike proof order.
     // The largest trace spans multiple parallel row batches.
@@ -741,6 +792,15 @@ fn prover_reuses_setup_and_evaluation_data() {
             "all packed rows must share one prepared value",
         );
     }
+
+    // A local check after both proofs must also borrow the original fixed matrices.
+    let prover = ProverInstance::new(&config, make_statement(), Some(&preprocessed)).unwrap();
+    prover.check_constraints();
+    for (air, &address) in airs.iter().zip(&original_addresses) {
+        assert_eq!(air.materializations.load(Ordering::Relaxed), 1);
+        assert_eq!(air.aux_calls.load(Ordering::Relaxed), 3);
+        assert_eq!(air.borrowed_address.load(Ordering::Relaxed), address);
+    }
 }
 
 #[test]
@@ -749,7 +809,8 @@ fn checker_rejects_unused_auxiliary_column() {
     let mut air = CountedAir::new(TestAir::Squaring);
     air.extra_column = true;
     let statement = prover_statement(vec![air], vec![squaring_trace(4)]);
-    check_constraints(&statement, test_challenger());
+    let config = test_config();
+    ProverInstance::new(&config, statement, None).unwrap().check_constraints();
 }
 
 #[test]
