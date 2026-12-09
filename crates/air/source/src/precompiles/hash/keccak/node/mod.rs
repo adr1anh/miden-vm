@@ -46,8 +46,8 @@ use miden_stark::{
         LiftedAirBuilder,
     },
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        eval_lookup_builder,
     },
 };
 use p3_field::Dup;
@@ -62,7 +62,6 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::current_main,
 };
 
 // MAIN COLUMN LAYOUT
@@ -336,9 +335,7 @@ impl AirKernel<Felt, QuadFelt> for KeccakNodeAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -397,34 +394,34 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
 
-        let act: LB::Expr = local[COL_ACT].into();
-        let sponge_seq_id_head: LB::Expr = local[COL_SPONGE_SEQ_ID_HEAD].into();
-        let n_sponge_perms: LB::Expr = local[COL_N_SPONGE_PERMS].into();
-        let chunk_seq_id_head: LB::Expr = local[COL_CHUNK_SEQ_ID_HEAD].into();
-        let n_chunks: LB::Expr = local[COL_N_CHUNKS].into();
-        let absorption_id_chunks: LB::Expr = local[COL_ABSORPTION_ID_CHUNKS].into();
-        let len_bytes: LB::Expr = local[COL_LEN_BYTES].into();
+        let act: LB::Expr = local[COL_ACT].dup();
+        let sponge_seq_id_head: LB::Expr = local[COL_SPONGE_SEQ_ID_HEAD].dup();
+        let n_sponge_perms: LB::Expr = local[COL_N_SPONGE_PERMS].dup();
+        let chunk_seq_id_head: LB::Expr = local[COL_CHUNK_SEQ_ID_HEAD].dup();
+        let n_chunks: LB::Expr = local[COL_N_CHUNKS].dup();
+        let absorption_id_chunks: LB::Expr = local[COL_ABSORPTION_ID_CHUNKS].dup();
+        let len_bytes: LB::Expr = local[COL_LEN_BYTES].dup();
         let [last_block_remainder, last_block_rate_gap, full_blocks] =
             sponge_perm_count_messages(len_bytes.clone(), n_sponge_perms.clone());
-        let absorption_id_digest_chunks: LB::Expr = local[COL_ABSORPTION_ID_DIGEST_CHUNKS].into();
-        let absorption_id_keccak: LB::Expr = local[COL_ABSORPTION_ID_KECCAK].into();
+        let absorption_id_digest_chunks: LB::Expr = local[COL_ABSORPTION_ID_DIGEST_CHUNKS].dup();
+        let absorption_id_keccak: LB::Expr = local[COL_ABSORPTION_ID_KECCAK].dup();
 
-        let d: [LB::Expr; NUM_D] = array::from_fn(|i| local[COL_D_BEGIN + i].into());
+        let d: [LB::Expr; NUM_D] = array::from_fn(|i| local[COL_D_BEGIN + i].dup());
         let h_input_chunks: [LB::Expr; NUM_HASH] =
-            array::from_fn(|i| local[COL_H_INPUT_CHUNKS_BEGIN + i].into());
+            array::from_fn(|i| local[COL_H_INPUT_CHUNKS_BEGIN + i].dup());
         let h_digest_chunks: [LB::Expr; NUM_HASH] =
-            array::from_fn(|i| local[COL_H_DIGEST_CHUNKS_BEGIN + i].into());
+            array::from_fn(|i| local[COL_H_DIGEST_CHUNKS_BEGIN + i].dup());
         let h_keccak: [LB::Expr; NUM_HASH] =
-            array::from_fn(|i| local[COL_H_KECCAK_BEGIN + i].into());
+            array::from_fn(|i| local[COL_H_KECCAK_BEGIN + i].dup());
 
         // Multiplicities.
         let neg_act: LB::Expr = LB::Expr::ZERO - act.clone();
         let pos_act: LB::Expr = act.clone();
         let digest_mult: LB::Expr = act;
-        let out_mult: LB::Expr = local[COL_OUT_MULT].into();
+        let out_mult: LB::Expr = local[COL_OUT_MULT].dup();
         let neg_out_mult: LB::Expr = LB::Expr::ZERO - out_mult;
 
         // Derived addresses / cycles.
@@ -466,7 +463,6 @@ where
         let initial_cv_digest_chunks = initial_cv_from_frame(frame_digest_chunks);
         let initial_cv_keccak = initial_cv_from_frame(frame_keccak);
 
-        let interaction_deg = Deg { v: 1, u: 1 };
         let provides_deg = Deg { v: 1, u: 2 };
         let pair_deg = Deg { v: 3, u: 2 };
 
@@ -479,11 +475,10 @@ where
                 "ks-request",
                 neg_act.clone(),
                 KeccakSpongeMsg {
-                    sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].into(),
+                    sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].dup(),
                     chunk_ptr: chunk_ptr_head,
                     len_bytes: len_bytes.clone(),
-                },
-                interaction_deg
+                }
             ),
         );
         // col 1 (paired, lqd-1): Binding truth provide + ChunkChain consume.
@@ -491,20 +486,14 @@ where
             builder,
             "handshake-and-chunks-digest",
             pair_deg,
-            (
-                "binding-truth",
-                neg_out_mult,
-                BindingMsg::truth(h_keccak.clone()),
-                interaction_deg
-            ),
+            ("binding-truth", neg_out_mult, BindingMsg::truth(h_keccak.clone())),
             (
                 "chunk-chain",
                 pos_act.clone(),
                 ChunkChainMsg {
                     chunk_seq_id_head: chunk_seq_id_head.clone(),
                     absorption_id_head: absorption_id_chunks.clone(),
-                },
-                interaction_deg
+                }
             ),
         );
         // col 2: the chunks-chain digest and its initial CV.
@@ -519,8 +508,7 @@ where
                     chain_head_id: absorption_id_chunks.clone(),
                     compression_id: absorption_id_chunks_tail,
                     digest: h_input_chunks.clone(),
-                },
-                interaction_deg
+                }
             ),
             (
                 "eidos-init-input-chunks",
@@ -528,8 +516,7 @@ where
                 EidosInitMsg {
                     compression_id: absorption_id_chunks,
                     initial_cv: initial_cv_chunks,
-                },
-                interaction_deg
+                }
             ),
         );
 
@@ -547,8 +534,7 @@ where
                     addr: addr_lane(0),
                     lo: d[0].clone(),
                     hi: d[1].clone()
-                },
-                interaction_deg
+                }
             ),
             (
                 "d-lane-1",
@@ -557,8 +543,7 @@ where
                     addr: addr_lane(1),
                     lo: d[2].clone(),
                     hi: d[3].clone()
-                },
-                interaction_deg
+                }
             ),
         );
         frac_col!(
@@ -572,8 +557,7 @@ where
                     addr: addr_lane(2),
                     lo: d[4].clone(),
                     hi: d[5].clone()
-                },
-                interaction_deg
+                }
             ),
             (
                 "d-lane-3",
@@ -582,8 +566,7 @@ where
                     addr: addr_lane(3),
                     lo: d[6].clone(),
                     hi: d[7].clone()
-                },
-                interaction_deg
+                }
             ),
         );
 
@@ -598,8 +581,7 @@ where
                 EidosBlockMsg {
                     compression_id: absorption_id_digest_chunks.clone(),
                     block: d
-                },
-                interaction_deg
+                }
             ),
             (
                 "eidos-init",
@@ -607,11 +589,10 @@ where
                 EidosInitMsg {
                     compression_id: absorption_id_digest_chunks.clone(),
                     initial_cv: initial_cv_digest_chunks,
-                },
-                interaction_deg
+                }
             ),
         );
-        let remainder: LB::Expr = local[COL_LAST_CHUNK_REM].into();
+        let remainder: LB::Expr = local[COL_LAST_CHUNK_REM].dup();
         frac_col!(
             builder,
             "digest-chunks-eidos",
@@ -623,8 +604,7 @@ where
                     chain_head_id: absorption_id_digest_chunks.clone(),
                     compression_id: absorption_id_digest_chunks,
                     digest: h_digest_chunks.clone(),
-                },
-                interaction_deg
+                }
             ),
             (
                 "chunk-remainder",
@@ -633,8 +613,7 @@ where
                     remainder.clone(),
                     LB::Expr::from(Felt::from(31u8)) - remainder,
                     LB::Expr::from(Felt::from(31u8)),
-                ),
-                interaction_deg
+                )
             ),
         );
 
@@ -655,8 +634,7 @@ where
                             h_digest_chunks[idx - 4].clone()
                         }
                     }),
-                },
-                interaction_deg
+                }
             ),
             (
                 "eidos-init",
@@ -664,8 +642,7 @@ where
                 EidosInitMsg {
                     compression_id: absorption_id_keccak.clone(),
                     initial_cv: initial_cv_keccak,
-                },
-                interaction_deg
+                }
             ),
         );
         frac_col!(
@@ -679,10 +656,9 @@ where
                     chain_head_id: absorption_id_keccak.clone(),
                     compression_id: absorption_id_keccak,
                     digest: h_keccak
-                },
-                interaction_deg
+                }
             ),
-            ("full-blocks", pos_act.clone(), full_blocks, interaction_deg),
+            ("full-blocks", pos_act.clone(), full_blocks),
         );
 
         // ---- col 9: last-block remainder and rate gap ----
@@ -690,8 +666,8 @@ where
             builder,
             "sponge-perm-count",
             pair_deg,
-            ("last-block-remainder", pos_act.clone(), last_block_remainder, interaction_deg),
-            ("last-block-rate-gap", pos_act, last_block_rate_gap, interaction_deg),
+            ("last-block-remainder", pos_act.clone(), last_block_remainder),
+            ("last-block-rate-gap", pos_act, last_block_rate_gap),
         );
     }
 }

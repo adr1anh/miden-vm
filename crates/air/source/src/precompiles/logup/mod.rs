@@ -31,17 +31,17 @@ use crate::precompiles::relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS};
 /// inside a chiplet's `LookupAir::eval` (where the builder param is `LB` and
 /// the `LookupColumn` / `LookupGroup` / `LookupBatch` traits are in scope).
 ///
-/// Each fraction is `(name, multiplicity, message, deg)`. The column packing determines the
-/// resulting constraint degree; column 0 is also the centered cyclic accumulator. `$cd` is the
-/// (ignored, on the constraint path) column-degree hint.
+/// Each fraction is `(name, multiplicity, message)`. The column packing determines the
+/// resulting constraint degree. Column 0 is also the centered cyclic accumulator. The validator
+/// checks the degree `$cd` of the whole group and column.
 macro_rules! frac_col {
-    ($builder:expr, $group:expr, $cd:expr, $( ($name:expr, $mult:expr, $msg:expr, $deg:expr) ),+ $(,)?) => {
+    ($builder:expr, $group:expr, $cd:expr, $( ($name:expr, $mult:expr, $msg:expr) ),+ $(,)?) => {
         $builder.next_column(
             |col| {
                 col.group($group, |g| {
                     g.batch("f", LB::Expr::ONE, |b| {
-                        $( b.insert($name, $mult, $msg, $deg); )+
-                    }, $cd);
+                        $( b.insert($name, $mult, $msg); )+
+                    });
                 }, $cd);
             },
             $cd,
@@ -51,8 +51,9 @@ macro_rules! frac_col {
 pub(crate) use frac_col;
 pub use miden_stark::lookup::{
     BoundaryBuilder, Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch,
-    LookupBuilder, LookupColumn, LookupFractions, LookupGroup, LookupMessage, ProverLookupBuilder,
-    accumulate, build_logup_aux_trace, build_lookup_fractions,
+    LookupBuilder, LookupColumn, LookupFractions, LookupFrame, LookupGroup, LookupMessage,
+    ProverLookupBuilder, accumulate, build_logup_aux_trace, build_lookup_fractions,
+    eval_lookup_builder,
 };
 
 // CHALLENGES

@@ -11,14 +11,14 @@ use miden_core::{
 use miden_stark::{
     air,
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder},
+    lookup::{LookupAir, LookupBuilder, LookupFrame, eval_lookup_builder},
 };
+use p3_field::Dup;
 
 use crate::precompiles::{
     ec::{self, groups},
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::current_main,
 };
 
 /// First main-trace column of the group-table band.
@@ -70,9 +70,7 @@ impl AirKernel<Felt, QuadFelt> for EcPointStoreGroupsAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -101,21 +99,23 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; groups::NUM_MAIN_COLS] =
-            current_main(builder.main(), GROUPS_COL_OFFSET);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; groups::NUM_MAIN_COLS] = frame.main.current
+            [GROUPS_COL_OFFSET..GROUPS_COL_OFFSET + groups::NUM_MAIN_COLS]
+            .try_into()
+            .expect("EC group-table main row band");
         let provider = (
-            LB::Expr::ZERO - local[groups::COL_MULT].into(),
+            LB::Expr::ZERO - local[groups::COL_MULT].dup(),
             ec::EcGroupMsg {
-                group_ptr: local[groups::COL_PTR].into(),
-                a_ptr: local[groups::COL_A_PTR].into(),
-                b_ptr: local[groups::COL_B_PTR].into(),
-                bound_ptr: local[groups::COL_BOUND_PTR].into(),
-                scalar_bound_ptr: local[groups::COL_SBOUND_PTR].into(),
-                beta_ptr: local[groups::COL_BETA_PTR].into(),
-                lambda_ptr: local[groups::COL_LAMBDA_PTR].into(),
+                group_ptr: local[groups::COL_PTR].dup(),
+                a_ptr: local[groups::COL_A_PTR].dup(),
+                b_ptr: local[groups::COL_B_PTR].dup(),
+                bound_ptr: local[groups::COL_BOUND_PTR].dup(),
+                scalar_bound_ptr: local[groups::COL_SBOUND_PTR].dup(),
+                beta_ptr: local[groups::COL_BETA_PTR].dup(),
+                lambda_ptr: local[groups::COL_LAMBDA_PTR].dup(),
             },
         );
-        ec::eval_point_store_lookups(builder, 0, Some(provider));
+        ec::eval_point_store_lookups(frame, builder, 0, Some(provider));
     }
 }

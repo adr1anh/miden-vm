@@ -1,19 +1,14 @@
 //! Authored byte-pair lookup AIR constraints and lookup bindings.
 
-use core::borrow::Borrow;
-
 use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
-    air::{ReductionError, WindowAccess},
-    lookup::{BoundaryBuilder, Challenges, ConstraintLookupBuilder},
+    air::ReductionError,
+    lookup::{BoundaryBuilder, Challenges, LookupBuilder, LookupFrame, eval_lookup_builder},
 };
 
 use super::{MidenAir, MidenAirBuilder};
 use crate::vm::{
-    constraints::{
-        self, and8_lookup, and8_lookup::columns::And8LookupCols,
-        lookup::and8_lookup_air::And8LookupBuilder,
-    },
+    constraints::{self, and8_lookup},
     logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
 };
 
@@ -57,9 +52,7 @@ impl And8LookupAir {
     }
 
     pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::And8Lookup);
-        self.lookup_eval(&mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, &MidenAir::And8Lookup);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {
@@ -74,10 +67,12 @@ impl And8LookupAir {
         BusId::COUNT
     }
 
-    pub(super) fn lookup_eval<LB: And8LookupBuilder>(self, builder: &mut LB) {
-        let main = builder.main();
-        let local: &And8LookupCols<_> = main.current_slice().borrow();
-        constraints::lookup::and8_lookup_air::emit_and8_lookup_columns(builder, local);
+    pub(super) fn lookup_eval<LB: LookupBuilder<F = Felt>>(
+        self,
+        frame: &LookupFrame<'_, LB::Expr>,
+        builder: &mut LB,
+    ) {
+        constraints::lookup::and8_lookup_air::emit_and8_lookup_columns(frame, builder);
     }
 
     pub(super) fn lookup_eval_boundary<B: BoundaryBuilder>(self, _boundary: &mut B) {}

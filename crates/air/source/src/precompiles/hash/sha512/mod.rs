@@ -18,14 +18,16 @@ use miden_core::{
 };
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupMessage},
+    lookup::{
+        Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupMessage,
+        eval_lookup_builder,
+    },
 };
 use miden_utils_sync::LazyLock;
 
 use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, next_main},
 };
 
 pub const IO_PERIODIC_OFFSET: usize = compression::NUM_PERIODIC_COLS;
@@ -169,9 +171,7 @@ impl AirKernel<Felt, QuadFelt> for Sha512Air {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -188,29 +188,33 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512Air {
     fn column_shape(&self) -> &[usize] {
         &COLUMN_SHAPE
     }
-
     fn max_message_width(&self) -> usize {
         MAX_MESSAGE_WIDTH
     }
-
     fn num_bus_ids(&self) -> usize {
         NUM_BUS_IDS
     }
-
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let comp_local = core::array::from_fn(|i| local[i]);
-        let io_local = IO_COLUMNS.map(|column| local[column]);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-        let io_next = IO_COLUMNS.map(|column| next[column]);
-        let periods = builder.periodic_values();
-        let comp_periods = core::array::from_fn(|i| periods[i].into());
-        let io_periods: [LB::Expr; io::NUM_PERIODIC_COLS] =
-            core::array::from_fn(|i| periods[IO_PERIODIC_OFFSET + i].into());
-        let io_act: LB::Expr = local[COL_IO_ACT].into();
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
+        let comp_local: &[LB::Expr; compression::NUM_MAIN_COLS] = local
+            [..compression::NUM_MAIN_COLS]
+            .try_into()
+            .expect("SHA-512 composed compression lookup row band");
+        let io_local = IO_COLUMNS.map(|column| local[column].dup());
+        let next = frame.main.next;
+        let io_next = IO_COLUMNS.map(|column| next[column].dup());
+        let comp_periods: &[LB::Expr; compression::NUM_PERIODIC_COLS] = frame.periodic
+            [..IO_PERIODIC_OFFSET]
+            .try_into()
+            .expect("SHA-512 composed compression lookup periodic band");
+        let io_periods: &[LB::Expr; io::NUM_PERIODIC_COLS] = frame.periodic
+            [IO_PERIODIC_OFFSET..IO_PERIODIC_OFFSET + io::NUM_PERIODIC_COLS]
+            .try_into()
+            .expect("SHA-512 composed IO lookup periodic band");
+        let io_act: LB::Expr = local[COL_IO_ACT].dup();
         // The ownership equation makes these Boolean, disjoint activity flags. Inactive padding
         // enables neither batch, even though its compression controller continues advancing.
-        let exec_act = LB::Expr::from(local[compression::COL_ACT]) - io_act.clone();
+        let exec_act = local[compression::COL_ACT].dup() - io_act.dup();
         for index in 0..NUM_AUX_COLS {
             let comp = compression::lookup_column_degree(index);
             let io = io::lookup_column_degree(index, true);
@@ -223,17 +227,17 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512Air {
                             compression::eval_lookup_group(
                                 group,
                                 index,
-                                &comp_local,
-                                &comp_periods,
-                                exec_act.clone(),
+                                comp_local,
+                                comp_periods,
+                                exec_act.dup(),
                             );
                             io::eval_lookup_group(
                                 group,
                                 index,
                                 &io_local,
                                 &io_next,
-                                &io_periods,
-                                io_act.clone(),
+                                io_periods,
+                                io_act.dup(),
                                 true,
                             );
                         },
@@ -251,28 +255,15 @@ mod tests {
     use miden_core::{Felt, field::QuadFelt};
     use miden_stark::{
         air::LiftedAir,
-        lookup::{
-            LookupAir,
-            debug::{ValidateLayout, ValidateLookupAir, ValidationBuilder},
-        },
+        lookup::{LookupAir, ValidationBuilder, validate_lookup},
     };
 
     fn validate_degrees<A>(air: A)
     where
-        A: LiftedAir<Felt, QuadFelt>,
-        for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
+        A: LiftedAir<Felt, QuadFelt> + LookupAir<ValidationBuilder>,
     {
-        let layout = air.air_layout();
-        air.validate(ValidateLayout {
-            trace_width: layout.main_width,
-            preprocessed_width: layout.preprocessed_width,
-            num_public_values: layout.num_public_values,
-            num_periodic_columns: layout.num_periodic_columns,
-            permutation_width: layout.permutation_width,
-            num_permutation_challenges: layout.num_permutation_challenges,
-            num_permutation_values: layout.num_permutation_values,
-        })
-        .expect("SHA-512 lookup degree annotations must match their symbolic expressions");
+        validate_lookup(&air, &air.spec())
+            .expect("SHA-512 lookup degree annotations must match their symbolic expressions");
     }
 
     #[test]

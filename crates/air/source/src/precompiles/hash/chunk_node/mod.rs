@@ -22,7 +22,7 @@ use miden_precompiles::Keccak256Precompile;
 use miden_stark::{
     air,
     air::AssertionSink as _,
-    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
 use p3_field::Dup;
 
@@ -41,7 +41,6 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::{current_main, next_main},
 };
 
 pub const NUM_MAIN_COLS: usize = 47;
@@ -175,11 +174,15 @@ pub(crate) fn eval_main<AB: air::AssertionSink<F = Felt>>(
     }
 }
 
-pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-    let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-    let p: [LB::Expr; 10] =
-        array::from_fn(|i| builder.periodic_values()[PERIODIC_OFFSET + i].into());
+pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
+    frame: &LookupFrame<'_, LB::Expr>,
+    builder: &mut LB,
+) {
+    let local: &[LB::Expr; NUM_MAIN_COLS] =
+        frame.main.current.try_into().expect("chunk/node local main");
+    let next: &[LB::Expr; NUM_MAIN_COLS] =
+        frame.main.next.try_into().expect("chunk/node next main");
+    let p: [LB::Expr; 10] = array::from_fn(|i| frame.periodic[PERIODIC_OFFSET + i].dup());
     for index in 0..NUM_AUX_COLS {
         let degree = Deg { v: 4 + index, u: 4 };
         builder.next_column(
@@ -191,27 +194,15 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                             (p[P_CHUNK_CAPACITY].clone(), CHUNK_CAPACITY_COLUMNS),
                             (p[P_CHUNK_LATE].clone(), CHUNK_LATE_COLUMNS),
                         ] {
-                            group.batch(
-                                "chunk",
-                                mask,
-                                |batch| {
-                                    emit_chunk(batch, index, &columns.map(|c| local[c]));
-                                },
-                                degree,
-                            );
+                            group.batch("chunk", mask, |batch| {
+                                emit_chunk(batch, index, &columns.map(|c| local[c].dup()));
+                            });
                         }
                         if index == 0 {
                             for (phase, mask) in p[..7].iter().enumerate() {
-                                let count = if phase < 5 { 3 } else { 2 };
-                                let phase_degree = Deg { v: count + 1, u: count + 1 };
-                                group.batch(
-                                    "node",
-                                    mask.clone(),
-                                    |batch| {
-                                        emit_node(batch, phase, &local, &next);
-                                    },
-                                    phase_degree,
-                                );
+                                group.batch("node", mask.clone(), |batch| {
+                                    emit_node(batch, phase, local, next);
+                                });
                             }
                         }
                     },
@@ -223,14 +214,13 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     }
 }
 
-fn emit_chunk<B: LookupBatch, V: Copy + Into<B::Expr>>(batch: &mut B, index: usize, local: &[V; 12])
+fn emit_chunk<B: LookupBatch>(batch: &mut B, index: usize, local: &[B::Expr; 12])
 where
     B::Expr: Algebra<Felt>,
 {
-    let v = |i: usize| -> B::Expr { local[i].into() };
+    let v = |i: usize| -> B::Expr { local[i].dup() };
     let act = v(2);
     let base = B::Expr::from_u64(CHUNK_ADDR_BASE) + v(0) * B::Expr::from_u8(4);
-    let linear = Deg { v: 1, u: 1 };
     let lanes = if index == 0 { 0..3 } else { 3..4 };
     for lane in lanes {
         batch.insert(
@@ -241,7 +231,6 @@ where
                 lo: v(4 + 2 * lane),
                 hi: v(5 + 2 * lane),
             },
-            linear,
         );
     }
     if index == 1 {
@@ -252,7 +241,6 @@ where
                 compression_id: v(1),
                 block: array::from_fn(|i| v(4 + i)),
             },
-            linear,
         );
         batch.insert(
             "chunk-chain",
@@ -261,23 +249,21 @@ where
                 chunk_seq_id_head: v(0),
                 absorption_id_head: v(1),
             },
-            Deg { v: 2, u: 1 },
         );
     }
 }
 
-fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
+fn emit_node<B: LookupBatch>(
     batch: &mut B,
     phase: usize,
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+    local: &[B::Expr; NUM_MAIN_COLS],
+    next: &[B::Expr; NUM_MAIN_COLS],
 ) where
     B::Expr: Algebra<Felt>,
 {
-    let v = |i: usize| -> B::Expr { local[i].into() };
-    let nv = |i: usize| -> B::Expr { next[i].into() };
+    let v = |i: usize| -> B::Expr { local[i].dup() };
+    let nv = |i: usize| -> B::Expr { next[i].dup() };
     let act = v(COL_NODE_ACT);
-    let degree = Deg { v: 1, u: 1 };
     let payload = || PAYLOAD.map(v);
     let chunks_cv = |n| {
         initial_cv_from_frame([
@@ -297,7 +283,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     chunk_ptr: v(COL_CHUNK_HEAD) * B::Expr::from_u8(4),
                     len_bytes: v(COL_LEN),
                 },
-                degree,
             );
             batch.insert(
                 "chunk-chain",
@@ -306,7 +291,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     chunk_seq_id_head: v(COL_CHUNK_HEAD),
                     absorption_id_head: v(COL_INPUT_ID),
                 },
-                degree,
             );
             batch.insert(
                 "chunk-remainder",
@@ -316,12 +300,11 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     B::Expr::from_u8(31) - v(COL_REMAINDER),
                     B::Expr::from_u8(31),
                 ),
-                degree,
             );
         },
         1 => {
             for message in node::sponge_perm_count_messages(v(COL_LEN), v(COL_NODE_PERMS)) {
-                batch.insert("sponge-count", act.clone(), message, degree);
+                batch.insert("sponge-count", act.clone(), message);
             }
         },
         2 | 3 => {
@@ -337,7 +320,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                         lo: v(PAYLOAD[2 * lane]),
                         hi: v(PAYLOAD[2 * lane + 1]),
                     },
-                    degree,
                 );
             }
             if phase == 2 {
@@ -350,7 +332,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                             if i < 4 { v(PAYLOAD[i]) } else { nv(PAYLOAD[i - 4]) }
                         }),
                     },
-                    degree,
                 );
             } else {
                 batch.insert(
@@ -360,7 +341,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                         compression_id: v(COL_DIGEST_ID),
                         initial_cv: chunks_cv(B::Expr::from_u8(8)),
                     },
-                    degree,
                 );
             }
         },
@@ -373,7 +353,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     compression_id: v(COL_INPUT_ID) + v(COL_NODE_CHUNKS) - B::Expr::ONE,
                     digest: payload(),
                 },
-                degree,
             );
             batch.insert(
                 "node-block",
@@ -386,7 +365,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                         },
                     ),
                 },
-                degree,
             );
             batch.insert(
                 "input-init",
@@ -395,7 +373,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     compression_id: v(COL_INPUT_ID),
                     initial_cv: chunks_cv(v(COL_NODE_CHUNKS) * B::Expr::from_u8(8)),
                 },
-                degree,
             );
         },
         5 => {
@@ -407,7 +384,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     compression_id: v(COL_DIGEST_ID),
                     digest: payload(),
                 },
-                degree,
             );
             batch.insert(
                 "node-init",
@@ -421,7 +397,6 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                         B::Expr::ZERO,
                     ]),
                 },
-                degree,
             );
         },
         6 => {
@@ -433,9 +408,8 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     compression_id: v(COL_NODE_ID),
                     digest: payload(),
                 },
-                degree,
             );
-            batch.insert("binding-truth", -v(COL_OUT_MULT), BindingMsg::truth(payload()), degree);
+            batch.insert("binding-truth", -v(COL_OUT_MULT), BindingMsg::truth(payload()));
         },
         _ => unreachable!(),
     }
