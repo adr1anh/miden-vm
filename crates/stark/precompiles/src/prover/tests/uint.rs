@@ -10,7 +10,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    air::{BaseAir, ConstraintDegrees, LiftedAir},
+    air::{AirWitness, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir},
     lookup::{
         Challenges, LookupAir, LookupMessage, ProverLookupBuilder,
         debug::{ValidateLayout, ValidateLookupAir},
@@ -392,11 +392,20 @@ fn uint_store_mul_registers_match_standalone_with_nonzero_cycle_sums() {
             STORE_MUL_NUM_MAIN_COLS,
         );
         let challenges = [rand_qf(&mut rng), rand_qf(&mut rng)];
-        let (merged, _) = UintStoreMulAir.build_aux_trace(&main, &[], &[], &challenges);
+        let inputs = AuxTraceInputs {
+            main: &main,
+            preprocessed: None,
+            public_values: &[],
+            statement: &[],
+            challenges: &challenges,
+        };
+        let merged = UintStoreMulAir.build_aux_trace(inputs).columns;
         let store_main = extract_band(&main, 0..NUM_MAIN_COLS);
         let mul_main = extract_band(&main, NUM_MAIN_COLS..STORE_MUL_NUM_MAIN_COLS);
-        let (store, _) = UintStoreAir.build_aux_trace(&store_main, &[], &[], &challenges);
-        let (mul, _) = UintMulAir.build_aux_trace(&mul_main, &[], &[], &challenges);
+        let store = UintStoreAir
+            .build_aux_trace(AuxTraceInputs { main: &store_main, ..inputs })
+            .columns;
+        let mul = UintMulAir.build_aux_trace(AuxTraceInputs { main: &mul_main, ..inputs }).columns;
         assert_eq!(
             store.values[512 * store.width() + store.width() - 1] != QuadFelt::ZERO,
             nonzero_columns.contains(&0),

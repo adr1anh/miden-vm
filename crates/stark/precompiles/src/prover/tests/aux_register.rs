@@ -8,10 +8,12 @@ use std::{vec, vec::Vec};
 
 use miden_core::{
     Felt,
-    field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::{Matrix, RowMajorMatrix},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    utils::RowMajorMatrix,
 };
-use miden_stark::air::{BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder};
+use miden_stark::air::{
+    AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder,
+};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::prover::{
@@ -59,30 +61,6 @@ impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        // Col 0: the centered running sum from the empty LogUp column.
-        let (logup, normalized_sum) = build_logup_aux_trace(&AuxRegisterAir, main, challenges);
-        let n = main.height();
-        let beta = challenges[1];
-
-        // Col 1: the Horner register, interleaved with col 0 into a
-        // 2-wide row-major aux trace. reg[0] = 0; reg[r+1] = reg[r]·β + x[r].
-        let mut data = Vec::with_capacity(AUX_WIDTH * n);
-        let mut reg = QuadFelt::ZERO;
-        for r in 0..n {
-            data.push(logup.values[r]);
-            data.push(reg);
-            reg = reg * beta + QuadFelt::from(main.values[r]);
-        }
-        (RowMajorMatrix::new(data, AUX_WIDTH), normalized_sum)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         // Phase 1: the extension-field Horner register on aux col 1.
         //   reg[0] = 0,  reg[r+1] = reg[r]·β + x[r].
@@ -103,6 +81,30 @@ impl LiftedAir<Felt, QuadFelt> for AuxRegisterAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl AirWitness<Felt> for AuxRegisterAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        let mut aux = build_logup_aux_trace(self, inputs);
+        let beta = inputs.challenges[1];
+        // The Horner register occupies the suffix and never contributes to the lookup sum.
+        let mut reg = EF::ZERO;
+        for (row, &value) in aux
+            .columns
+            .values
+            .as_chunks_mut::<AUX_WIDTH>()
+            .0
+            .iter_mut()
+            .zip(&inputs.main.values)
+        {
+            row[REGISTER_COL] = reg;
+            reg = reg * beta + EF::from(value);
+        }
+        aux
     }
 }
 
@@ -142,7 +144,15 @@ fn ext_register_verifies_and_stays_out_of_the_logup_sum() {
     let challenges: [QuadFelt; NUM_RANDOMNESS] = [rand_qf(&mut rng), rand_qf(&mut rng)];
 
     // The register remains committed and constrained without contributing to the LogUp sum.
-    let (_, normalized_sum) = AuxRegisterAir.build_aux_trace(&main, &[], &[], &challenges);
+    let normalized_sum = AuxRegisterAir
+        .build_aux_trace(AuxTraceInputs {
+            main: &main,
+            preprocessed: None,
+            public_values: &[],
+            statement: &[],
+            challenges: &challenges,
+        })
+        .exports;
     assert_eq!(normalized_sum, vec![QuadFelt::ZERO], "register must not pollute the LogUp sum");
 
     // The Horner and centered LogUp recurrences both hold on the trace.

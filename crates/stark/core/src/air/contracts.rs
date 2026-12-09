@@ -1,5 +1,5 @@
-//! AIR traits for the lifted STARK system: [`LiftedAir`] (a single AIR) and
-//! [`MultiAir`] (the AIR collection plus the cross-AIR behavior on it).
+//! [`LiftedAir`] evaluates a relation, [`AirWitness`] constructs its auxiliary witness,
+//! and [`MultiAir`] describes a collection of relations and their cross-AIR behavior.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -28,12 +28,10 @@ pub struct EvalInputs<'a, B, E> {
     pub aux_values: &'a [E],
 }
 
-/// Super-trait for AIR definitions used by the lifted STARK prover/verifier.
+/// Trace layout and constraint evaluation for the lifted STARK protocol.
 ///
-/// Inherits from upstream traits for width and public values.
-/// Adds Miden-specific auxiliary trace support and periodic column data.
-/// Every `LiftedAir` must provide an auxiliary trace (even if it is a minimal
-/// 1-column dummy).
+/// The protocol requires a positive auxiliary width. Only [`AirWitness`] implementations
+/// need to construct the corresponding trace.
 ///
 /// # Evaluation
 ///
@@ -115,44 +113,11 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
 
     /// Number of extension-field aux values committed to the Fiat-Shamir transcript.
     ///
-    /// Returned by [`build_aux_trace`](Self::build_aux_trace) alongside the aux trace
+    /// Returned by [`build_aux_trace`](AirWitness::build_aux_trace) alongside the aux trace
     /// matrix; the count is independent of [`aux_width`](Self::aux_width) (the number
     /// of aux trace columns). Exposed to constraints as *permutation values* via
     /// [`PermutationAirBuilder::permutation_values`](crate::air::PermutationAirBuilder::permutation_values).
     fn num_aux_values(&self) -> usize;
-
-    /// Build this AIR's auxiliary trace and aux values.
-    ///
-    /// `air_inputs` is this AIR's public-input slice; `aux_inputs` contains the
-    /// statement-level inputs. `challenges` contains exactly
-    /// [`num_randomness`](Self::num_randomness) extension-field elements for this AIR. The
-    /// returned `aux_trace` has width [`aux_width`](Self::aux_width) and the same height as
-    /// `main`; `aux_values` has length [`num_aux_values`](Self::num_aux_values). The default
-    /// [`build_aux_trace_with_preprocessed`](Self::build_aux_trace_with_preprocessed)
-    /// delegates to this method.
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        air_inputs: &[F],
-        aux_inputs: &[F],
-        challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>);
-
-    /// Build the auxiliary trace using the cached preprocessed trace when present.
-    ///
-    /// The prover supplies the preprocessed trace cached in its setup bundle:
-    /// `Some` exactly when this AIR declares preprocessed columns. AIRs that
-    /// do not need it can use the default implementation.
-    fn build_aux_trace_with_preprocessed(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _preprocessed: Option<&RowMajorMatrix<F>>,
-        air_inputs: &[F],
-        aux_inputs: &[F],
-        challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        self.build_aux_trace(main, air_inputs, aux_inputs, challenges)
-    }
 
     /// Return the [`AirLayout`] describing this AIR's dimensions.
     ///
@@ -198,6 +163,48 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     {
         ConstraintDegrees::from_air::<F, EF, Self>(self)
     }
+}
+
+/// Borrowed inputs for a single AIR's auxiliary witness, in instance order.
+///
+/// `preprocessed` borrows the setup table exactly when this AIR declares fixed columns.
+/// `public_values` belongs to this AIR, while `statement` contains the shared statement inputs.
+/// `challenges` is the prefix of the shared challenges requested by this AIR.
+pub struct AuxTraceInputs<'a, F, EF> {
+    pub main: &'a RowMajorMatrix<F>,
+    pub preprocessed: Option<&'a RowMajorMatrix<F>>,
+    pub public_values: &'a [F],
+    pub statement: &'a [F],
+    pub challenges: &'a [EF],
+}
+
+impl<F, EF> Copy for AuxTraceInputs<'_, F, EF> {}
+
+impl<F, EF> Clone for AuxTraceInputs<'_, F, EF> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+/// Constructed auxiliary columns and exported boundary values, in source-declared order.
+#[derive(Debug)]
+pub struct AuxTrace<EF> {
+    pub columns: RowMajorMatrix<EF>,
+    pub exports: Vec<EF>,
+}
+
+/// Construct concrete auxiliary witnesses for proving and local constraint checks.
+///
+/// Symbolic capture and verification only require [`LiftedAir`]. Implement this trait
+/// when the AIR also knows how to produce its auxiliary columns and exports.
+pub trait AirWitness<F: Field>: Sync {
+    /// Build [`LiftedAir::aux_width`] columns at the main trace's height and return
+    /// [`LiftedAir::num_aux_values`] exports in their declared order.
+    /// The challenges select the extension field for this witness.
+    fn build_aux_trace<EF: ExtensionField<F>>(
+        &self,
+        inputs: AuxTraceInputs<'_, F, EF>,
+    ) -> AuxTrace<EF>;
 }
 
 /// Symbolic constraint degree multiples, split by constraint kind.

@@ -92,28 +92,7 @@ where
                 let spec = air.spec();
                 spec.validate().unwrap_or_else(|err| panic!("AIR {air_idx}: {err}"));
                 let trace = air.preprocessed_trace();
-                assert_eq!(
-                    trace.is_some(),
-                    spec.preprocessed.is_some(),
-                    "preprocessed matrix presence for AIR {air_idx} differs from its declaration",
-                );
-                if let (Some(matrix), Some(fixed)) = (&trace, spec.preprocessed) {
-                    assert_eq!(
-                        matrix.width(),
-                        fixed.width,
-                        "preprocessed matrix width for AIR {air_idx} differs from its declaration",
-                    );
-                    assert_eq!(
-                        matrix.values.len() % fixed.width,
-                        0,
-                        "preprocessed matrix for AIR {air_idx} has an incomplete row",
-                    );
-                    assert_eq!(
-                        matrix.height(),
-                        1usize << fixed.log_height,
-                        "preprocessed matrix height for AIR {air_idx} differs from its declaration",
-                    );
-                }
+                spec.assert_fixed_shape(air_idx, trace.as_ref());
                 trace
             })
             .collect();

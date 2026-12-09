@@ -87,11 +87,13 @@ use core::array;
 
 use miden_core::{
     Felt,
-    field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
+    air::{
+        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
+        LiftedAirBuilder,
+    },
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupGroup, LookupMessage,
@@ -382,16 +384,6 @@ impl LiftedAir<Felt, QuadFelt> for UintMulAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        aux::build_aux(main, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
         let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
@@ -562,6 +554,15 @@ impl LiftedAir<Felt, QuadFelt> for UintMulAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl AirWitness<Felt> for UintMulAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        aux::build_aux(inputs)
     }
 }
 

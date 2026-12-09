@@ -17,7 +17,7 @@ use miden_core::{
     program::{KernelDescriptor, Program, StackInputs},
     utils::RowMajorMatrix,
 };
-use miden_stark::lookup::build_logup_aux_trace;
+use miden_stark::air::{AirWitness, AuxTraceInputs, BaseAir};
 use miden_utils_testing::get_column_name;
 use pretty_assertions::assert_eq;
 use rstest::{fixture, rstest};
@@ -417,14 +417,23 @@ fn test_trace_generation_at_fragment_boundaries(
         ),
         ("And8Lookup", MidenAir::AND8_LOOKUP, &and8_from_fragments, &and8_from_single),
     ] {
-        let (aux_frag, committed_frag) = build_logup_aux_trace(&air, air_frag, &challenges);
-        let (aux_single, committed_single) = build_logup_aux_trace(&air, air_single, &challenges);
+        let preprocessed = air.preprocessed_trace();
+        let public_values = vec![Felt::ZERO; air.num_public_values()];
+        let inputs = AuxTraceInputs {
+            main: air_frag,
+            preprocessed: preprocessed.as_ref(),
+            public_values: &public_values,
+            statement: &[],
+            challenges: &challenges,
+        };
+        let fragmented = air.build_aux_trace(inputs);
+        let single = air.build_aux_trace(AuxTraceInputs { main: air_single, ..inputs });
         assert_eq!(
-            aux_frag.values, aux_single.values,
-            "{label} LogUp aux trace mismatch between fragments and single fragment"
+            fragmented.columns.values, single.columns.values,
+            "{label} auxiliary trace mismatch between fragments and single fragment"
         );
         assert_eq!(
-            committed_frag, committed_single,
+            fragmented.exports, single.exports,
             "{label} LogUp committed finals mismatch between fragments and single fragment"
         );
     }

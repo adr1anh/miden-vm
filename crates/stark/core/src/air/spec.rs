@@ -45,6 +45,48 @@ pub enum SpecError {
 }
 
 impl<F: Field> AirSpec<'_, F> {
+    /// Check the entire witness, including columns the equations never read.
+    pub(crate) fn assert_aux_shape<EF>(&self, i: usize, height: usize, aux: &super::AuxTrace<EF>) {
+        assert_eq!(aux.columns.width, self.aux_width, "instance {i}: aux trace width mismatch");
+        assert_eq!(
+            aux.columns.values.len(),
+            height.checked_mul(self.aux_width).expect("auxiliary matrix size overflow"),
+            "instance {i}: aux trace height mismatch"
+        );
+        assert_eq!(aux.exports.len(), self.num_exports, "instance {i}: aux export count mismatch");
+    }
+
+    /// Check a trusted factory's output once before setup or local evaluation.
+    pub(crate) fn assert_fixed_shape(
+        &self,
+        air_idx: usize,
+        trace: Option<&p3_matrix::dense::RowMajorMatrix<F>>,
+    ) {
+        use p3_matrix::Matrix;
+        assert_eq!(
+            trace.is_some(),
+            self.preprocessed.is_some(),
+            "preprocessed matrix presence for AIR {air_idx} differs from its declaration",
+        );
+        if let (Some(matrix), Some(fixed)) = (trace, self.preprocessed) {
+            assert_eq!(
+                matrix.width(),
+                fixed.width,
+                "preprocessed matrix width for AIR {air_idx} differs from its declaration",
+            );
+            assert_eq!(
+                matrix.values.len() % fixed.width,
+                0,
+                "preprocessed matrix for AIR {air_idx} has an incomplete row",
+            );
+            assert_eq!(
+                matrix.height(),
+                1usize << fixed.log_height,
+                "preprocessed matrix height for AIR {air_idx} differs from its declaration",
+            );
+        }
+    }
+
     /// Project the declaration onto the recording builder's input layout.
     pub fn layout(&self) -> super::symbolic::AirLayout {
         super::symbolic::AirLayout {

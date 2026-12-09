@@ -9,7 +9,7 @@ use miden_stark::air::{
     AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess,
     symbolic::{AirLayout, SymbolicAirBuilder},
 };
-use p3_matrix::{Matrix, dense::RowMajorMatrix};
+use p3_matrix::dense::RowMajorMatrix;
 
 use super::common::{eval_dag, eval_folded_constraints, eval_periodic_values, eval_quotient};
 use crate::{
@@ -101,16 +101,6 @@ impl LiftedAir<F, EF> for TestAir {
 
     fn num_aux_values(&self) -> usize {
         self.boundaries
-    }
-
-    fn build_aux_trace(
-        &self,
-        _main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        unreachable!("ACE codegen tests do not build concrete traces")
     }
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
@@ -205,16 +195,6 @@ impl LiftedAir<F, EF> for MockPreprocessedAir {
         0
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        (RowMajorMatrix::new(vec![EF::ZERO; main.height()], 1), Vec::new())
-    }
-
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         let preprocessed = builder.preprocessed();
         let curr = preprocessed.current_slice()[0];
@@ -236,16 +216,6 @@ impl LiftedAir<F, EF> for MockAir {
 
     fn num_aux_values(&self) -> usize {
         1
-    }
-
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        (RowMajorMatrix::new(vec![EF::ZERO; main.height()], 1), vec![EF::ZERO])
     }
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
@@ -306,16 +276,6 @@ impl LiftedAir<F, EF> for MockPeriodicAir {
 
     fn num_aux_values(&self) -> usize {
         1
-    }
-
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        (RowMajorMatrix::new(vec![EF::ZERO; main.height()], 1), vec![EF::ZERO])
     }
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
@@ -389,16 +349,6 @@ impl LiftedAir<F, EF> for MockSharedBasisAir {
 
     fn num_aux_values(&self) -> usize {
         1
-    }
-
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        (RowMajorMatrix::new(vec![EF::ZERO; main.height()], 1), vec![EF::ZERO])
     }
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
@@ -1081,16 +1031,6 @@ impl LiftedAir<F, EF> for CountedCubicAir {
 
     fn num_randomness(&self) -> usize {
         2
-    }
-
-    fn build_aux_trace(
-        &self,
-        _main: &RowMajorMatrix<F>,
-        _air_inputs: &[F],
-        _aux_inputs: &[F],
-        _challenges: &[EF],
-    ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        unreachable!("capture-only AIR")
     }
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {

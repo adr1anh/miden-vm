@@ -18,7 +18,7 @@ use rand::{SeedableRng, rngs::SmallRng};
 
 pub use super::{Felt, PackedFelt, PackedQuadFelt, QuadFelt};
 #[cfg(test)]
-use crate::air::{ProverStatement, Statement};
+use crate::air::{AirWitness, ProverStatement, Statement};
 use crate::{
     air::{LiftedAir, MultiAir},
     testing::TEST_SEED,
@@ -157,6 +157,7 @@ pub(crate) fn generate_pow4_trace(start: Felt, height: usize) -> RowMajorMatrix<
 pub(crate) fn prove_and_verify_statement<MA>(prover_statement: ProverStatement<Felt, QuadFelt, MA>)
 where
     MA: MultiAir<Felt, QuadFelt>,
+    MA::Air: AirWitness<Felt>,
     <MA::Air as LiftedAir<Felt, QuadFelt>>::EvalData<PackedFelt, PackedQuadFelt>: Sync,
 {
     let config = test_config();
@@ -181,7 +182,7 @@ where
 }
 
 /// Minimal [`MultiAir`] wrapper for tests: a list of AIRs, each building its own
-/// aux trace via [`LiftedAir::build_aux_trace`].
+/// aux trace via [`AirWitness::build_aux_trace`](crate::air::AirWitness::build_aux_trace).
 pub struct TestMultiAir<A> {
     pub(crate) airs: Vec<A>,
 }
@@ -208,7 +209,7 @@ where
 #[cfg(test)]
 pub(crate) fn prove_and_verify<A>(air: &A, air_inputs: &[Felt], traces: &[RowMajorMatrix<Felt>])
 where
-    A: LiftedAir<Felt, QuadFelt> + Clone,
+    A: AirWitness<Felt> + LiftedAir<Felt, QuadFelt> + Clone,
     A::EvalData<PackedFelt, PackedQuadFelt>: Sync,
 {
     let airs: Vec<A> = core::iter::repeat_n(air.clone(), traces.len()).collect();

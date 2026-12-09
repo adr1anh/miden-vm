@@ -88,7 +88,8 @@ use tracing::{instrument, trace_span};
 use crate::{
     StarkConfig,
     air::{
-        BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
+        AirWitness, AuxTraceInputs, BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement,
+        ReductionError, Statement,
     },
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
@@ -161,6 +162,7 @@ where
         challenger: SC::Challenger,
     ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
     where
+        MA::Air: AirWitness<F>,
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
     {
         prove(self, challenger)
@@ -216,11 +218,10 @@ where
 /// - Preprocessed bundle presence, shape, and config-dependent LDE dimensions via `ProverInstance`
 ///   construction
 ///
-/// ## Trusted (NOT validated)
+/// ## AIR implementer responsibilities
 /// - AIR structural shape (positive `aux_width`, power-of-two periodic columns, window size 2)
-/// - [`crate::air::ProverStatement::build_aux_traces`] output dimensions — a malformed output is
-///   caught by the LDE/commit (panic) or by verification, since the verifier re-derives these
-///   shapes.
+/// - [`AirWitness::build_aux_trace`] output dimensions are asserted before the auxiliary
+///   commitment.
 ///
 /// # Arguments
 /// - `instance`: the config, the validated prover statement (AIRs, per-AIR `air_inputs`, and
@@ -239,6 +240,7 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
     MA: MultiAir<F, EF>,
+    MA::Air: AirWitness<F>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
     let ProverInstance { config, statement, traces, preprocessed } = instance;
@@ -351,9 +353,7 @@ where
         .map(|_| channel.sample_algebra_element::<EF>())
         .collect();
 
-    // Build aux traces in instance order. The output shapes are trusted (see
-    // trust contract above); a malformed output is caught downstream by the
-    // LDE/commit or by verification.
+    // Validate each witness before committing its columns or consuming its exports.
     let preprocessed_traces = preprocessed.map(Preprocessed::raw_traces);
     let aux_inputs = statement.aux_inputs();
     let (mut aux_traces_ef, mut all_aux_values): (Vec<_>, Vec<_>) =
@@ -362,28 +362,23 @@ where
                 .zip(traces.par_iter())
                 .enumerate()
                 .map(|(air_index, (air, main))| {
-                    let num_randomness = air.num_randomness();
+                    let spec = air.spec();
+                    let num_randomness = spec.num_challenges;
                     debug_assert!(
                         randomness.len() >= num_randomness,
                         "AIR requested more aux randomness than the shared challenge pool contains",
                     );
                     let preprocessed_trace =
                         preprocessed_traces.and_then(|traces| traces[air_index].as_ref());
-                    let (trace, values) = air.build_aux_trace_with_preprocessed(
+                    let aux = air.build_aux_trace(AuxTraceInputs {
                         main,
-                        preprocessed_trace,
-                        &air_inputs[air_index],
-                        aux_inputs,
-                        &randomness[..num_randomness],
-                    );
-                    debug_assert_eq!(trace.height(), main.height(), "aux trace height mismatch");
-                    debug_assert_eq!(trace.width(), air.aux_width(), "aux trace width mismatch");
-                    debug_assert_eq!(
-                        values.len(),
-                        air.num_aux_values(),
-                        "aux values length mismatch"
-                    );
-                    (trace, values)
+                        preprocessed: preprocessed_trace,
+                        public_values: &air_inputs[air_index],
+                        statement: aux_inputs,
+                        challenges: &randomness[..num_randomness],
+                    });
+                    spec.assert_aux_shape(air_index, main.height(), &aux);
+                    (aux.columns, aux.exports)
                 })
                 .unzip()
         });

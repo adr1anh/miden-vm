@@ -10,7 +10,7 @@ use std::{borrow::Cow, vec, vec::Vec};
 
 use miden_core::{
     Felt,
-    field::{Algebra, PrimeCharacteristicRing, QuadFelt},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_crypto::hash::keccak::Keccak256;
 use miden_stark::{
@@ -458,10 +458,11 @@ fn corruption_seq_id_breaks_row_counter_transition() {
 fn corruption_aux_cell_breaks_logup_recurrence() {
     // Rebuilding the auxiliary trace after main-trace corruption produces a consistent witness.
     // Perturbing the built accumulator instead directly exercises the centered recurrence.
-    // `check_local` obtains the auxiliary trace through `LiftedAir::build_aux_trace`, so the test
+    // `check_local` obtains the auxiliary trace through `AirWitness::build_aux_trace`, so the test
     // wrapper overrides that method to inject the corruption.
-    use miden_core::{field::PrimeCharacteristicRing, utils::RowMajorMatrix};
-    use miden_stark::air::{BaseAir, LiftedAir, LiftedAirBuilder};
+    use miden_stark::air::{
+        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
+    };
 
     use crate::prover::hash::keccak::sponge::NUM_AUX_COLS;
 
@@ -499,27 +500,19 @@ fn corruption_aux_cell_breaks_logup_recurrence() {
             <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::num_aux_values(&KeccakSpongeAir)
         }
 
-        fn build_aux_trace(
-            &self,
-            main: &RowMajorMatrix<Felt>,
-            air_inputs: &[Felt],
-            aux_inputs: &[Felt],
-            challenges: &[QuadFelt],
-        ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-            let (mut aux, normalized_sum) =
-                <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::build_aux_trace(
-                    &KeccakSpongeAir,
-                    main,
-                    air_inputs,
-                    aux_inputs,
-                    challenges,
-                );
-            aux.values[NUM_AUX_COLS] += QuadFelt::ONE;
-            (aux, normalized_sum)
-        }
-
         fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
             <KeccakSpongeAir as LiftedAir<Felt, QuadFelt>>::eval(&KeccakSpongeAir, builder, &());
+        }
+    }
+
+    impl AirWitness<Felt> for AuxCorruptAir {
+        fn build_aux_trace<EF: ExtensionField<Felt>>(
+            &self,
+            inputs: AuxTraceInputs<'_, Felt, EF>,
+        ) -> AuxTrace<EF> {
+            let mut aux = KeccakSpongeAir.build_aux_trace(inputs);
+            aux.columns.values[NUM_AUX_COLS] += EF::ONE;
+            aux
         }
     }
 
