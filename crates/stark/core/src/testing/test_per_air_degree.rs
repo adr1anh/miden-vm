@@ -122,8 +122,27 @@ fn run_upsample_case(low_power: u64, low_height: usize, high_power: u64, high_he
 }
 
 #[test]
-fn upsample_fires_on_d5_under_d9() {
-    run_upsample_case(5, 16, 9, 16);
+fn uniform_and_per_air_evaluation_produce_the_same_proof() {
+    use crate::{
+        ProverInstance, VerifierInstance,
+        testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
+    };
+
+    let config = test_config();
+    let make_prover = || {
+        let airs = [5, 9].map(|power| PowerAir { power, periodic: false });
+        assert_eq!(airs.each_ref().map(log_quotient_degree), [2, 3]);
+        let traces = airs.map(|air| generate_pow_trace(air.power, Felt::from_u64(7), 16));
+        let statement = Statement::new(TestMultiAir::new(Vec::from(airs)), vec![], vec![]).unwrap();
+        let prover = ProverStatement::new(statement, Vec::from(traces)).unwrap();
+        ProverInstance::new(&config, prover, None).unwrap()
+    };
+    let (uniform, _) = make_prover().prove_with_uniform_quotient(test_challenger()).unwrap();
+    let (per_air, statement) = make_prover().prove(test_challenger()).unwrap();
+    assert_eq!(uniform.proof.transcript.as_slices(), per_air.proof.transcript.as_slices());
+    assert_eq!(uniform.digest, per_air.digest);
+    let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
+    assert_eq!(verifier.verify(&uniform.proof, test_challenger()).unwrap(), per_air.digest);
 }
 
 #[test]
@@ -151,13 +170,7 @@ fn upsample_fires_with_periodic_columns() {
 }
 
 #[test]
-fn repeated_transition_selectors_exceed_the_raw_degree_allocation() {
-    use crate::{
-        DomainError, ProverError, ProverInstance,
-        air::AnalysisError,
-        testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
-    };
-
+fn repeated_transition_selectors_increase_the_quotient_width() {
     struct TransitionAir {
         repeat_selector: bool,
     }
@@ -207,7 +220,7 @@ fn repeated_transition_selectors_exceed_the_raw_degree_allocation() {
         TransitionAir { repeat_selector: false },
         TransitionAir { repeat_selector: true },
     ];
-    assert_eq!(airs.each_ref().map(log_quotient_degree), [0, 0]);
+    assert_eq!(airs.each_ref().map(log_quotient_degree), [0, 1]);
     let statement = Statement::new(TestMultiAir::new(Vec::from(airs)), vec![], vec![]).unwrap();
 
     // The last Lagrange basis polynomial has degree n - 1. It vanishes everywhere
@@ -218,13 +231,5 @@ fn repeated_transition_selectors_exceed_the_raw_degree_allocation() {
         RowMajorMatrix::new(values, 1)
     });
     let prover = ProverStatement::new(statement, Vec::from(traces)).unwrap();
-    let config = test_config();
-    let instance = ProverInstance::new(&config, prover, None).unwrap();
-    assert!(matches!(
-        instance.prove(test_challenger()),
-        Err(ProverError::Domain(DomainError::QuotientCapacity {
-            air: 1,
-            source: AnalysisError::UnsupportedHeight { log_height: 2 },
-        }))
-    ));
+    prove_and_verify_statement(prover);
 }

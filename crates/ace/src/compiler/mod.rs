@@ -36,7 +36,7 @@ pub use self::{
     ood_scatter::OodScatterPlan,
     order_maps::render_proof_order_maps,
     pipeline::{
-        AceArtifacts, AceConfig, LayoutKind, build_ace_circuit_for_air, build_ace_dag_for_air,
+        AceArtifacts, LayoutKind, build_ace_circuit_for_air, build_ace_dag_for_air,
         build_canonical_multi_air_ace_circuit,
     },
     protocol::{AirGeometry, CapturedAir, CompiledRelation, RelationGeometry, RowSegment},

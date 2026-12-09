@@ -25,8 +25,7 @@ pub(crate) fn derive_air_shape<A: Air<Felt>>(
         chunks = chunks.max(
             descriptor
                 .analysis()
-                .raw_degrees()
-                .quotient_chunks()
+                .max_quotient_chunks()
                 .expect("the AIR must have a representable quotient capacity"),
         );
         constraints += descriptor.analysis().counts().total();

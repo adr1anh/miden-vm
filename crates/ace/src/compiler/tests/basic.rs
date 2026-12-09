@@ -7,7 +7,7 @@ use miden_stark::air::{self, Air as _, AssertionSink as _};
 use crate::{
     InputKey, InputLayout,
     compiler::{
-        AceCircuit, AceConfig, LayoutKind,
+        AceCircuit, LayoutKind,
         circuit::emit_circuit,
         dag::NodeKind,
         pipeline::{build_ace_dag_for_air, build_canonical_multi_air_ace_circuit},
@@ -256,10 +256,12 @@ fn build_inputs(layout: &InputLayout) -> Vec<EF> {
     set(InputKey::F, ef(37));
     set(InputKey::S0, ef(41));
 
-    set(InputKey::QuotientChunkCoord { offset: 0, chunk: 0, coord: 0 }, ef(2));
-    set(InputKey::QuotientChunkCoord { offset: 0, chunk: 0, coord: 1 }, ef(3));
-    set(InputKey::QuotientChunkCoord { offset: 0, chunk: 1, coord: 0 }, ef(5));
-    set(InputKey::QuotientChunkCoord { offset: 0, chunk: 1, coord: 1 }, ef(7));
+    for chunk in 0..layout.counts.num_quotient_chunks {
+        for coord in 0..crate::EXT_DEGREE {
+            let value = ef(2 + (chunk * crate::EXT_DEGREE + coord) as u64);
+            set(InputKey::QuotientChunkCoord { offset: 0, chunk, coord }, value);
+        }
+    }
 
     inputs
 }
@@ -292,15 +294,7 @@ fn multi_air_uses_canonical_offsets_and_stable_selectors() {
             ..TestAir::simple()
         },
     ];
-    let circuit = build_canonical_multi_air_ace_circuit(
-        &airs,
-        AceConfig {
-            num_quotient_chunks: 1,
-            layout: LayoutKind::Masm,
-        },
-        4,
-    )
-    .unwrap();
+    let circuit = build_canonical_multi_air_ace_circuit(&airs, LayoutKind::Masm, 4).unwrap();
 
     assert_eq!(
         (
@@ -375,12 +369,7 @@ fn multi_air_concatenates_distinct_public_inputs() {
     let roots = [ef(1), ef(13), ef(3), ef(34), ef(5)];
     let expected = order.iter().fold(EF::ZERO, |acc, &i| acc * beta + roots[i]);
     for layout in [LayoutKind::Native, LayoutKind::Masm] {
-        let circuit = build_canonical_multi_air_ace_circuit(
-            &airs,
-            AceConfig { num_quotient_chunks: 1, layout },
-            1,
-        )
-        .unwrap();
+        let circuit = build_canonical_multi_air_ace_circuit(&airs, layout, 1).unwrap();
         assert_eq!(circuit.layout().counts.num_public, 3);
         let mut inputs = vec![EF::ZERO; circuit.layout().total_inputs];
         for (i, value) in [11, 13, 17].into_iter().enumerate() {
@@ -419,15 +408,7 @@ fn mixed_air_periods_use_one_shared_basis() {
         TestAir { period: 4, ..TestAir::simple() },
         TestAir { period: 32, ..TestAir::simple() },
     ];
-    let circuit = build_canonical_multi_air_ace_circuit(
-        &airs,
-        AceConfig {
-            num_quotient_chunks: 1,
-            layout: LayoutKind::Native,
-        },
-        1,
-    )
-    .unwrap();
+    let circuit = build_canonical_multi_air_ace_circuit(&airs, LayoutKind::Native, 1).unwrap();
     let mut inputs = vec![EF::ZERO; circuit.layout().total_inputs];
     let z_k = ef(3);
     set_input(&circuit, &mut inputs, InputKey::ZK, z_k);
@@ -458,26 +439,15 @@ fn mixed_air_periods_use_one_shared_basis() {
 
 #[test]
 fn multi_air_rejects_empty_airs_and_invalid_alignment() {
-    let config = AceConfig {
-        num_quotient_chunks: 1,
-        layout: LayoutKind::Native,
-    };
     let airs = [TestAir { aux: 1, ..TestAir::simple() }];
-    assert!(build_canonical_multi_air_ace_circuit::<TestAir>(&[], config, 2).is_err());
-    assert!(build_canonical_multi_air_ace_circuit(&airs, config, 0).is_err());
-    assert!(build_canonical_multi_air_ace_circuit(&airs, config, 3).is_err());
+    assert!(build_canonical_multi_air_ace_circuit::<TestAir>(&[], LayoutKind::Native, 2).is_err());
+    assert!(build_canonical_multi_air_ace_circuit(&airs, LayoutKind::Native, 0).is_err());
+    assert!(build_canonical_multi_air_ace_circuit(&airs, LayoutKind::Native, 3).is_err());
 }
 
 #[test]
 fn preprocessed_inputs_lower_and_affect_dag_and_circuit_eval() {
-    let artifacts = build_ace_dag_for_air(
-        &MockPreprocessedAir,
-        AceConfig {
-            num_quotient_chunks: 1,
-            layout: LayoutKind::Native,
-        },
-    )
-    .unwrap();
+    let artifacts = build_ace_dag_for_air(&MockPreprocessedAir, LayoutKind::Native).unwrap();
     let layout = artifacts.layout;
     assert_eq!(layout.counts.preprocessed_width, 1);
 
@@ -500,11 +470,7 @@ fn preprocessed_inputs_lower_and_affect_dag_and_circuit_eval() {
 }
 
 fn assert_single_air_circuit_matches_manual_eval(air: &impl air::Air<F>) -> AceCircuit<EF> {
-    let config = AceConfig {
-        num_quotient_chunks: 2,
-        layout: LayoutKind::Native,
-    };
-    let artifacts = build_ace_dag_for_air(air, config).unwrap();
+    let artifacts = build_ace_dag_for_air(air, LayoutKind::Native).unwrap();
     let layout = artifacts.layout;
     let inputs = build_inputs(&layout);
     let z_k = inputs[layout.index(InputKey::ZK).unwrap()];
@@ -589,21 +555,6 @@ fn test_constant_and_repeated_periodic_columns_do_not_count_toward_shared_basis(
 }
 
 #[test]
-fn pipeline_rejects_zero_quotient_chunks() {
-    let air = MockAir::Basic;
-    let config = AceConfig {
-        num_quotient_chunks: 0,
-        layout: LayoutKind::Native,
-    };
-
-    let err = build_ace_dag_for_air(&air, config).unwrap_err();
-    assert!(
-        matches!(err, crate::AceError::InvalidInputLayout { .. }),
-        "expected InvalidInputLayout, got {err:?}"
-    );
-}
-
-#[test]
 fn stream_geometry_rejects_the_node_id_packing_bound() {
     use crate::compiler::encode::StreamGeometry;
 
@@ -620,15 +571,8 @@ fn stream_geometry_rejects_the_node_id_packing_bound() {
 fn canonical_builder_air_count_is_independent_of_order_maps() {
     for num_airs in [1, crate::MAX_ORDER_AIRS + 1] {
         let airs = vec![TestAir::simple(); num_airs];
-        let circuit = build_canonical_multi_air_ace_circuit(
-            &airs,
-            AceConfig {
-                num_quotient_chunks: 1,
-                layout: LayoutKind::Masm,
-            },
-            8,
-        )
-        .expect("canonical circuit");
+        let circuit = build_canonical_multi_air_ace_circuit(&airs, LayoutKind::Masm, 8)
+            .expect("canonical circuit");
         let mut inputs = vec![EF::ZERO; circuit.layout().total_inputs];
         for i in 0..num_airs {
             set_input(
@@ -705,6 +649,34 @@ fn captured_degrees_match_symbolic_selector_and_extension_semantics() {
         assert_eq!(captured.degrees(), ConstraintDegrees { base, ext: 1 });
         assert_eq!(captured.constraint_counts().base, 1);
         assert_eq!(captured.constraint_counts().ext, 1);
+    }
+}
+
+#[test]
+fn relation_sizes_the_quotient_from_bounds_instead_of_raw_degree() {
+    use crate::compiler::{CapturedAir, CompiledRelation};
+
+    let airs = [
+        TestAir::simple(),
+        TestAir {
+            selector: Selector::RepeatedTransition,
+            ..TestAir::simple()
+        },
+    ];
+    let simple = CapturedAir::new(&airs[0]).unwrap();
+    let repeated = CapturedAir::new(&airs[1]).unwrap();
+    // The raw degree ignores the two transition factors. They raise the numerator degree
+    // to 2n, so the quotient needs room for the coefficient of X^n.
+    let relation = CompiledRelation::from_captured(&[&simple, &repeated], 8).unwrap();
+    assert_eq!(relation.geometry().max_constraint_degree, 2);
+    assert_eq!(relation.geometry().num_quotient_chunks, 2);
+    for kind in [LayoutKind::Native, LayoutKind::Masm] {
+        for (air, expected) in airs.iter().zip([1, 2]) {
+            let dag = build_ace_dag_for_air(air, kind).unwrap();
+            assert_eq!(dag.layout.counts.num_quotient_chunks, expected);
+        }
+        let circuit = build_canonical_multi_air_ace_circuit(&airs, kind, 8).unwrap();
+        assert_eq!(circuit.layout().counts.num_quotient_chunks, 2);
     }
 }
 

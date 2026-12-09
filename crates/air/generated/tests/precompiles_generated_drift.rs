@@ -96,7 +96,7 @@ fn generated_widths_and_degrees_match_handwritten() {
     for air in ChipletAir::all() {
         assert_eq!(air.trace_widths(), air.0.trace_widths());
         assert_eq!(
-            air.constraint_degree(),
+            air.descriptor().analysis().raw_degrees(),
             ConstraintDegrees::from_air::<Felt, _>(&air.definition())
         );
     }

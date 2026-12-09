@@ -3,10 +3,7 @@
 //! The check extracts the flat ACE input vector from memory, verifies its structural and selector
 //! invariants, and evaluates the same ACE circuit in Rust.
 
-use miden_ace::{
-    InputKey, InputLayout,
-    compiler::{AceConfig, LayoutKind},
-};
+use miden_ace::{InputKey, InputLayout, compiler::LayoutKind};
 use miden_air::vm::{MIDEN_AIR_COUNT, config};
 use miden_air_definitions::compiler::vm::build_canonical_multi_air_ace_circuit;
 use miden_core::{
@@ -120,11 +117,8 @@ fn ace_read_pointers_match_masm_layout() {
     let aux_bus_boundary_ptr = vm_layout_const("AUX_BUS_BOUNDARY_PTR");
     let auxiliary_ace_inputs_ptr = vm_layout_const("AUXILIARY_ACE_INPUTS_PTR");
     let ace_circuit_stream_ptr = vm_layout_const("ACE_CIRCUIT_STREAM_PTR");
-    let config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    };
-    let circuit = build_canonical_multi_air_ace_circuit(config).expect("canonical ACE circuit");
+    let circuit =
+        build_canonical_multi_air_ace_circuit(LayoutKind::Masm).expect("canonical ACE circuit");
     let layout = circuit.layout();
 
     let beta = layout.index(InputKey::AuxRandBeta).expect("aux randomness beta");
@@ -372,13 +366,9 @@ pub(super) fn execute_and_check(test: &Test, proof_stream: &[u64], claim: &[u64]
 
     assert_proof_stream_read_sections(&read, proof_stream, claim);
 
-    let config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    };
-
     let order = extract_order(&read);
-    let circuit = build_canonical_multi_air_ace_circuit(config).expect("canonical ace circuit");
+    let circuit =
+        build_canonical_multi_air_ace_circuit(LayoutKind::Masm).expect("canonical ace circuit");
     let layout = circuit.layout();
 
     let inputs = extract_ace_inputs(&read, layout);

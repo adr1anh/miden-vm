@@ -559,20 +559,21 @@ impl<F: TwoAdicField> LiftedDomain<F> {
 // Quotient degree
 // ============================================================================
 
-/// Log₂ of the quotient allocation derived from the raw degree multiple of `air`.
+/// Log₂ of the smallest power-of-two chunk count covering every supported height of `air`.
 ///
 /// # Panics
 ///
-/// Panics if the allocation overflows `usize`. Proof processing separately checks the
-/// quotient bound at the supplied trace height.
+/// Panics if the trusted AIR has no supported height or its universal count cannot fit in
+/// `usize`. Proof processing separately rejects heights with no degree bound.
 pub fn log_quotient_degree<F, A>(air: &A) -> u8
 where
     F: TwoAdicField,
     A: AirKernel<F>,
 {
     let chunks = air
-        .constraint_degree()
-        .quotient_chunks()
+        .descriptor()
+        .analysis()
+        .max_quotient_chunks()
         .expect("trusted AIR must have a representable quotient capacity");
     log2_strict_u8(chunks)
 }

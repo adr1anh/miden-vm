@@ -1,7 +1,7 @@
 use miden_ace::{
     AceError, EXT_DEGREE, InputKey,
     compiler::{
-        AceConfig, LayoutKind, build_ace_dag_for_air, emit_circuit,
+        LayoutKind, build_ace_dag_for_air, emit_circuit,
         testing::{
             eval_dag, eval_native_constraints, eval_periodic_values, eval_quotient, fill_inputs,
             zps_for_chunk,
@@ -18,11 +18,7 @@ use miden_stark::air::Air;
 /// vanishing. This anchors the lowered DAG to the constraint semantics rather
 /// than to any particular lowering implementation.
 fn assert_dag_matches_manual_eval(air: MidenAir) {
-    let config = AceConfig {
-        num_quotient_chunks: 2,
-        layout: LayoutKind::Native,
-    };
-    let artifacts = build_ace_dag_for_air(&air, config).unwrap();
+    let artifacts = build_ace_dag_for_air(&air, LayoutKind::Native).unwrap();
     let layout = artifacts.layout.clone();
     let inputs: Vec<QuadFelt> = fill_inputs(&layout);
     let z_k = inputs[layout.index(InputKey::ZK).unwrap()];
@@ -49,17 +45,12 @@ fn all_airs_dag_matches_manual_eval() {
 #[test]
 fn core_air_dag_rejects_mismatched_layout() {
     let air = MidenAir::Core;
-    let dag_config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Native,
-    };
-    let layout_config = AceConfig {
-        num_quotient_chunks: 1,
-        layout: LayoutKind::Native,
-    };
-
-    let dag = build_ace_dag_for_air(&air, dag_config).unwrap().dag;
-    let wrong_layout = build_ace_dag_for_air(&air, layout_config).unwrap().layout;
+    let artifacts = build_ace_dag_for_air(&air, LayoutKind::Masm).unwrap();
+    let dag = artifacts.dag;
+    let mut counts = artifacts.layout.counts;
+    assert!(counts.num_quotient_chunks > 1);
+    counts.num_quotient_chunks = 1;
+    let wrong_layout = miden_ace::InputLayout::new_masm(counts);
     let inputs: Vec<QuadFelt> = fill_inputs(&wrong_layout);
 
     let err = eval_dag(&dag, &inputs, &wrong_layout).unwrap_err();
@@ -71,12 +62,7 @@ fn core_air_dag_rejects_mismatched_layout() {
 
 #[test]
 fn quotient_next_inputs_do_not_affect_eval() {
-    let config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    };
-
-    let artifacts = build_ace_dag_for_air(&MidenAir::Core, config).expect("ace dag");
+    let artifacts = build_ace_dag_for_air(&MidenAir::Core, LayoutKind::Masm).expect("ace dag");
     let circuit = emit_circuit(&artifacts.dag, artifacts.layout.clone()).expect("ace circuit");
 
     let mut inputs: Vec<QuadFelt> = fill_inputs(&artifacts.layout);
@@ -114,12 +100,8 @@ fn quotient_next_inputs_do_not_affect_eval() {
 fn multi_air_ace_circuit_has_aligned_trace_regions_and_per_air_slots() {
     use miden_air_definitions::compiler::vm::build_canonical_multi_air_ace_circuit;
 
-    let config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    };
-
-    let circuit = build_canonical_multi_air_ace_circuit(config).expect("multi-AIR ACE circuit");
+    let circuit =
+        build_canonical_multi_air_ace_circuit(LayoutKind::Masm).expect("multi-AIR ACE circuit");
     let layout = circuit.layout();
 
     const LMCS_ALIGNMENT: usize = 8;
@@ -181,11 +163,8 @@ fn recursive_verifier_circuit_matches_the_canonical_builder() {
 
     let produced = build_recursive_verifier_ace_circuit().expect("recursive ACE circuit");
 
-    let canonical = build_canonical_multi_air_ace_circuit(AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    })
-    .expect("canonical circuit");
+    let canonical =
+        build_canonical_multi_air_ace_circuit(LayoutKind::Masm).expect("canonical circuit");
     let encoded = canonical.to_ace().expect("encode canonical circuit");
 
     assert_eq!(produced.num_inputs, encoded.num_vars());
@@ -207,11 +186,8 @@ fn recursive_verifier_circuit_matches_the_canonical_builder() {
 fn canonical_circuit_matches_every_vm_proof_order() {
     use miden_air_definitions::compiler::vm::build_canonical_multi_air_ace_circuit;
 
-    let config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    };
-    let canonical = build_canonical_multi_air_ace_circuit(config).expect("canonical circuit");
+    let canonical =
+        build_canonical_multi_air_ace_circuit(LayoutKind::Masm).expect("canonical circuit");
     let canonical_layout = canonical.layout();
 
     // Nonzero quotient openings exercise the shared quotient binding.
