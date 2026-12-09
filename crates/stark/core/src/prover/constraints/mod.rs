@@ -22,7 +22,7 @@ use p3_maybe_rayon::prelude::*;
 use packed_row_bitrev::collect_vertically_packed_row_pair_bitrev_into;
 
 use crate::{
-    air::{LiftedAir, RowWindow, symbolic::ConstraintLayout},
+    air::{AirKernel, RowWindow, symbolic::ConstraintLayout},
     domain::{Coset, EvaluationDomain},
     prover::periodic::PeriodicLde,
 };
@@ -98,8 +98,8 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     F: TwoAdicField,
     EF: ExtensionField<F>,
     PackedExt<F, EF>: Algebra<EF> + Algebra<PackedVal<F>> + BasedVectorSpace<PackedVal<F>>,
-    A: LiftedAir<F, EF>,
-    A::EvalData<PackedVal<F>, PackedExt<F, EF>>: Sync,
+    A: AirKernel<F, EF>,
+    A::Prepared<PackedExt<F, EF>>: Sync,
 {
     type P<F> = PackedVal<F>;
     type PE<F, EF> = PackedExt<F, EF>;
@@ -151,11 +151,14 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
         permutation_values.iter().copied().map(Into::into).collect();
 
     let packed_public_values: Vec<P<F>> = public_values.iter().copied().map(Into::into).collect();
-    let data = air.prepare(crate::air::EvalInputs {
-        public_values: &packed_public_values,
-        challenges: &packed_randomness,
-        aux_values: &packed_perm_values,
-    });
+    let session = crate::air::EvaluationSession::bind(
+        air,
+        crate::air::UniformInputs {
+            public_values: &packed_public_values,
+            challenges: &packed_randomness,
+            exports: &packed_perm_values,
+        },
+    );
 
     let main_vals = main_on_gj.inner.values;
     let aux_vals = aux_on_gj.inner.values;
@@ -227,28 +230,21 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let periodic_values: Vec<P<F>> = periodic_lde.packed_values_at(i_start).collect();
 
             // Build packed folder and evaluate constraints
-            let mut folder: ProverConstraintFolder<'_, F, EF, P<F>, PE<F, EF>> =
-                ProverConstraintFolder {
-                    main: RowWindow::from_view(&main_mat),
-                    preprocessed,
-                    aux: RowWindow::from_view(&aux_mat),
-                    packed_randomness: &packed_randomness,
-                    public_values,
-                    periodic_values: &periodic_values,
-                    permutation_values: &packed_perm_values,
-                    selectors,
-                    base_alpha_powers: &base_alpha_powers,
-                    ext_alpha_powers: &ext_alpha_powers,
-                    constraint_index: 0,
-                    constraint_count,
-                    base_constraints: Vec::with_capacity(base_count),
-                    ext_constraints: Vec::with_capacity(ext_count),
-                    _phantom: PhantomData,
-                };
-
-            #[cfg(debug_assertions)]
-            crate::air::debug::check_builder_shape(air, &folder);
-            air.eval(&mut folder, &data);
+            let folder = session.eval(|inputs| ProverConstraintFolder::<F, EF, P<F>, PE<F, EF>> {
+                main: RowWindow::from_view(&main_mat),
+                preprocessed,
+                aux: RowWindow::from_view(&aux_mat),
+                inputs,
+                periodic_values: &periodic_values,
+                selectors,
+                base_alpha_powers: &base_alpha_powers,
+                ext_alpha_powers: &ext_alpha_powers,
+                constraint_index: 0,
+                constraint_count,
+                base_constraints: Vec::with_capacity(base_count),
+                ext_constraints: Vec::with_capacity(ext_count),
+                _phantom: PhantomData,
+            });
             let folded = folder.finalize_constraints();
 
             // Unpack the folded result, multiply by 1/Z_H (modular indexing since Z_H

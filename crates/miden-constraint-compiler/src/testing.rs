@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use miden_core::{Felt, field::QuadFelt};
 use miden_crypto::field::{Algebra, BasedVectorSpace, PrimeCharacteristicRing};
 use miden_stark::air::{
-    AirBuilder, EvalInputs, ExtensionBuilder, LiftedAir, PermutationAirBuilder, RowWindow,
+    AirBuilder, AirKernel, ExtensionBuilder, PermutationAirBuilder, RowWindow, UniformInputs,
     symbolic::{AirLayout, SymbolicAirBuilder, SymbolicExpr, eval_air},
 };
 use p3_field::{PackedField, PackedValue};
@@ -14,7 +14,7 @@ use crate::ir::{Class, Graph, Leaf, Node, OpKind};
 
 /// Degree of every assertion in each class, preserving its local order. This
 /// uses the builder's symbolic degree rules independently of the optimizer IR.
-pub fn constraint_degrees<A: LiftedAir<Felt, QuadFelt>>(air: &A) -> [Vec<usize>; 2] {
+pub fn constraint_degrees<A: AirKernel<Felt, QuadFelt>>(air: &A) -> [Vec<usize>; 2] {
     let mut builder = SymbolicAirBuilder::<Felt>::new(air.air_layout());
     eval_air(air, &mut builder);
     [
@@ -301,7 +301,7 @@ where
 
 /// Compare scalar/SIMD evaluations with independently captured graph values,
 /// including global assertion order and class. Packed lanes receive distinct full-field inputs.
-pub fn assert_concrete_evaluation<A: LiftedAir<Felt, QuadFelt>>(
+pub fn assert_concrete_evaluation<A: AirKernel<Felt, QuadFelt>>(
     air: &A,
     graph: &Graph,
     captured: &crate::ir::CapturedConstraints,
@@ -312,20 +312,20 @@ pub fn assert_concrete_evaluation<A: LiftedAir<Felt, QuadFelt>>(
     let scalar_inputs = EvaluationInputs::<Felt, QuadFelt>::new(air.air_layout(), seed);
     let packed_inputs = EvaluationInputs::<P, PE>::new(air.air_layout(), seed);
     let mut scalar = scalar_inputs.builder();
-    let data = air.prepare(EvalInputs {
+    let data = air.prepare(UniformInputs {
         public_values: &scalar_inputs.public,
         challenges: &scalar_inputs.challenges,
-        aux_values: &scalar_inputs.values,
+        exports: &scalar_inputs.values,
     });
     air.eval(&mut scalar, &data);
     assert_eq!(scalar.base_indices, captured.base_global_indices);
     assert_eq!(scalar.ext_indices, captured.ext_global_indices);
     let mut packed = packed_inputs.builder();
     let public: Vec<P> = packed_inputs.public.iter().copied().map(P::broadcast).collect();
-    let data = air.prepare(EvalInputs {
+    let data = air.prepare(UniformInputs {
         public_values: &public,
         challenges: &packed_inputs.challenges,
-        aux_values: &packed_inputs.values,
+        exports: &packed_inputs.values,
     });
     air.eval(&mut packed, &data);
     assert_eq!(packed.base_indices, captured.base_global_indices);
@@ -369,23 +369,23 @@ pub fn assert_concrete_evaluation<A: LiftedAir<Felt, QuadFelt>>(
 
 /// Times scalar and packed row evaluation with prepared data and reused input/output allocations.
 /// Build in release mode; preparation, input generation and graph capture are outside the timer.
-pub fn time_evaluation<A: LiftedAir<Felt, QuadFelt>>(
+pub fn time_evaluation<A: AirKernel<Felt, QuadFelt>>(
     air: &A,
     iterations: usize,
 ) -> [std::time::Duration; 2] {
     fn measure<A, P, PE>(air: &A, iterations: usize) -> std::time::Duration
     where
-        A: LiftedAir<Felt, QuadFelt>,
+        A: AirKernel<Felt, QuadFelt>,
         P: PackedField<Scalar = Felt>,
         PE: Algebra<P> + Algebra<QuadFelt> + BasedVectorSpace<P> + Copy + Send + Sync,
     {
         let inputs = EvaluationInputs::<P, PE>::new(air.air_layout(), 0x243f6a8885a308d3);
         let mut builder = inputs.builder();
         let public: Vec<P> = inputs.public.iter().copied().map(P::broadcast).collect();
-        let data = air.prepare(EvalInputs {
+        let data = air.prepare(UniformInputs {
             public_values: &public,
             challenges: &inputs.challenges,
-            aux_values: &inputs.values,
+            exports: &inputs.values,
         });
         air.eval(&mut builder, &data);
         let start = std::time::Instant::now();

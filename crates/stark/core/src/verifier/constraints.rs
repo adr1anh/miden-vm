@@ -38,10 +38,8 @@ where
     pub main: RowWindow<'a, EF>,
     pub preprocessed: RowWindow<'a, EF>,
     pub aux: RowWindow<'a, EF>,
-    pub randomness: &'a [EF],
-    pub public_values: &'a [F],
+    pub inputs: crate::air::UniformInputs<'a, EF, EF>,
     pub periodic_values: &'a [EF],
-    pub permutation_values: &'a [EF],
     pub selectors: Selectors<EF>,
     pub alpha: EF,
     pub accumulator: EF,
@@ -58,7 +56,7 @@ where
     type Var = EF;
     type PreprocessedWindow = RowWindow<'a, EF>;
     type MainWindow = RowWindow<'a, EF>;
-    type PublicVar = F;
+    type PublicVar = EF;
     type PeriodicVar = EF;
 
     fn main(&self) -> Self::MainWindow {
@@ -86,7 +84,7 @@ where
     }
 
     fn public_values(&self) -> &[Self::PublicVar] {
-        self.public_values
+        self.inputs.public_values
     }
 
     fn periodic_values(&self) -> &[Self::PeriodicVar] {
@@ -125,10 +123,10 @@ where
     }
 
     fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        self.randomness
+        self.inputs.challenges
     }
 
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.permutation_values
+        self.inputs.exports
     }
 }

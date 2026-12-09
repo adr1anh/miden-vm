@@ -40,6 +40,8 @@
 //! a consecutive active prefix followed by all-zero padding rows. Both namespaces start at 1;
 //! neither uses a gap column or `Range16`.
 
+use miden_stark::{air, air::AssertionSink as _};
+use p3_field::Dup;
 pub mod add;
 pub mod groups;
 pub mod msm;
@@ -51,7 +53,7 @@ use miden_core::{
     field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupGroup, LookupMessage,
@@ -62,7 +64,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::mul::UintMulMsg,
-    utils::{current_main, next_main},
+    utils::current_main,
 };
 
 // MESSAGES
@@ -202,9 +204,18 @@ impl BaseAir<Felt> for EcPointStoreAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for EcPointStoreAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        eval_point_store_main(frame, builder, 0);
+    }
+}
 
+impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
     fn num_randomness(&self) -> usize {
         NUM_RANDOMNESS
     }
@@ -216,11 +227,15 @@ impl LiftedAir<Felt, QuadFelt> for EcPointStoreAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for EcPointStoreAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        eval_point_store_main(builder, 0);
-
-        // Phase 2: LogUp.
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
@@ -237,19 +252,28 @@ impl AirWitness<Felt> for EcPointStoreAir {
 }
 
 /// Evaluate this component's base constraints in a main-trace column band.
-pub(crate) fn eval_point_store_main<AB>(builder: &mut AB, main_col_offset: usize)
-where
-    AB: LiftedAirBuilder<F = Felt>,
+pub(crate) fn eval_point_store_main<AB>(
+    frame: &air::Frame<'_, AB>,
+    builder: &mut AB,
+    main_col_offset: usize,
+) where
+    AB: air::AssertionSink<F = Felt>,
 {
-    let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), main_col_offset);
-    let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), main_col_offset);
+    let local: &[AB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("EC store current main row band");
+    let next: &[AB::Expr; NUM_MAIN_COLS] = frame.main.next
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("EC store next main row band");
 
-    let is_pai: AB::Expr = local[COL_IS_PAI].into();
-    let is_cert: AB::Expr = local[COL_IS_CERT].into();
-    let act: AB::Expr = local[COL_ACT].into();
-    let act_next: AB::Expr = next[COL_ACT].into();
-    let ptr: AB::Expr = local[COL_PTR].into();
-    let ptr_next: AB::Expr = next[COL_PTR].into();
+    let is_pai: AB::Expr = local[COL_IS_PAI].dup();
+    let is_cert: AB::Expr = local[COL_IS_CERT].dup();
+    let act: AB::Expr = local[COL_ACT].dup();
+    let act_next: AB::Expr = next[COL_ACT].dup();
+    let ptr: AB::Expr = local[COL_PTR].dup();
+    let ptr_next: AB::Expr = next[COL_PTR].dup();
 
     // Booleanity.
     builder.assert_zero(is_pai.clone() * (AB::Expr::ONE - is_pai.clone()));
@@ -263,32 +287,32 @@ where
     // PAI rows reference no uints: coordinate / transient ptrs are the
     // none-sentinel.
     for col in [COL_X_PTR, COL_Y_PTR, COL_U_PTR, COL_W_PTR] {
-        let cell: AB::Expr = local[col].into();
+        let cell: AB::Expr = local[col].dup();
         builder.assert_zero(is_pai.clone() * cell);
     }
     // Cert rows carry real coordinates but no MAC transients — the trio
     // ptrs are the none-sentinel (the cert discharges membership instead).
     for col in [COL_U_PTR, COL_W_PTR] {
-        let cell: AB::Expr = local[col].into();
+        let cell: AB::Expr = local[col].dup();
         builder.assert_zero(is_cert.clone() * cell);
     }
     // Inactive rows cannot provide phantom EcPoint tuples: their group and
     // membership consumes are act-gated, while the provide self-gates via
     // this multiplicity cell.
-    let point_mult: AB::Expr = local[COL_ECPOINT_MULT].into();
+    let point_mult: AB::Expr = local[COL_ECPOINT_MULT].dup();
     builder.assert_zero((AB::Expr::ONE - act.clone()) * point_mult);
 
     // act is monotone (pads only at the tail; the wrap is dropped so
     // the cyclic last → first edge stays free)…
     builder
-        .when_transition()
+        .when(frame.transition())
         .assert_zero((AB::Expr::ONE - act.clone()) * act_next.clone());
     // …and ptrs are consecutive along the active prefix, starting at 1
     // (an all-pad trace starts at 0).
     builder
-        .when_transition()
+        .when(frame.transition())
         .assert_zero(act_next * (ptr_next - ptr.clone() - AB::Expr::ONE));
-    builder.when_first_row().assert_zero(ptr - act);
+    builder.when(frame.first_row()).assert_zero(ptr - act);
 }
 
 // LOOKUP AIR

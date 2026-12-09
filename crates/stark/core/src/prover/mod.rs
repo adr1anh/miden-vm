@@ -88,8 +88,8 @@ use tracing::{instrument, trace_span};
 use crate::{
     StarkConfig,
     air::{
-        AirWitness, AuxTraceInputs, BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement,
-        ReductionError, Statement,
+        AirKernel, AirWitness, AuxTraceInputs, BaseAir, InstanceError, LiftedAir, MultiAir,
+        ProverStatement, ReductionError, Statement,
     },
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
@@ -163,7 +163,7 @@ where
     ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
     where
         MA::Air: AirWitness<F>,
-        <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+        <MA::Air as AirKernel<F, EF>>::Prepared<EF::ExtensionPacking>: Sync,
     {
         prove(self, challenger)
     }
@@ -241,7 +241,7 @@ where
     SC: StarkConfig<F, EF>,
     MA: MultiAir<F, EF>,
     MA::Air: AirWitness<F>,
-    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+    <MA::Air as AirKernel<F, EF>>::Prepared<EF::ExtensionPacking>: Sync,
 {
     let ProverInstance { config, statement, traces, preprocessed } = instance;
     let airs = statement.airs();

@@ -4,12 +4,12 @@
 //! single degree-9 base constraint producing 8 quotient chunks, and 8 extension-field
 //! auxiliary columns (= 16 base-field columns with Goldilocks `ext_degree=2`).
 
-use p3_field::{Algebra, ExtensionField, Field, PrimeCharacteristicRing};
+use p3_field::{ExtensionField, Field, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::air::{
-    AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-    WindowAccess,
+    AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+    LiftedAirBuilder, WindowAccess,
 };
 
 // ---------------------------------------------------------------------------
@@ -66,8 +66,6 @@ impl<F> BaseAir<F> for DummyMidenAir {
 }
 
 impl<F: Field, EF: Field> LiftedAir<F, EF> for DummyMidenAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         2
     }
@@ -79,6 +77,12 @@ impl<F: Field, EF: Field> LiftedAir<F, EF> for DummyMidenAir {
     fn num_aux_values(&self) -> usize {
         self.num_aux_cols
     }
+}
+
+impl<F: Field, EF: Field> AirKernel<F, EF> for DummyMidenAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         eval_miden_constraints(builder);

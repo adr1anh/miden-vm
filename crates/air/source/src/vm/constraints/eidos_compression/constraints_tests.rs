@@ -134,7 +134,9 @@ fn footer_input_aux_is_pinned_outside_footer_three() {
         builder.aux.values[FOOTER_INPUT_COLUMN] = QuadFelt::ONE;
         let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
 
-        enforce_inactive_footer_input_aux(&mut builder, &selectors);
+        crate::equations::with_frame(&mut builder, |frame, _, sink| {
+            enforce_inactive_footer_input_aux(frame, sink, &selectors)
+        });
 
         assert_eq!(builder.extension_evaluations.len(), 1);
         let expected = if row_idx == BLOCK_PERIOD - 1 {
@@ -162,7 +164,9 @@ fn footer_output_aux_is_pinned_outside_aead_footers() {
             builder.aux.values[FOOTER_OUTPUT_COLUMN] = QuadFelt::ONE;
             let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
 
-            enforce_inactive_footer_output_aux(&mut builder, &row, &selectors);
+            crate::equations::with_frame(&mut builder, |frame, _, sink| {
+                enforce_inactive_footer_output_aux(frame, sink, &row, &selectors)
+            });
 
             assert_eq!(builder.extension_evaluations.len(), 1);
             let is_active = mode == Felt::ONE && row_idx >= FOOTER_START;
@@ -193,8 +197,12 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
     assert_eq!(builder.extension_evaluations[FOOTER_OUTPUT_COLUMN + 1], QuadFelt::ZERO);
 
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    enforce_inactive_footer_input_aux(&mut builder, &selectors);
-    enforce_inactive_footer_output_aux(&mut builder, &row, &selectors);
+    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+        enforce_inactive_footer_input_aux(frame, sink, &selectors)
+    });
+    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+        enforce_inactive_footer_output_aux(frame, sink, &row, &selectors)
+    });
 
     assert_eq!(
         &builder.extension_evaluations[NUM_LOGUP_COLS + 1..],
@@ -368,7 +376,9 @@ fn eval_fused_row(local: &[Felt; NUM_COLS], next: &[Felt; NUM_COLS], row_idx: us
     let mut builder =
         ConstraintEvalBuilder::new(local, next, periodic_row(row_idx), row_idx, BLOCK_PERIOD);
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    enforce_fused_rows(&mut builder, local, next, &selectors);
+    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+        enforce_fused_rows(frame, sink, local, next, &selectors)
+    });
     builder.into_base_evaluations()
 }
 
@@ -376,7 +386,9 @@ fn eval_footer_row(local: &[Felt; NUM_COLS], next: &[Felt; NUM_COLS], row_idx: u
     let mut builder =
         ConstraintEvalBuilder::new(local, next, periodic_row(row_idx), row_idx, BLOCK_PERIOD);
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    enforce_footer_rows(&mut builder, local, next, &selectors);
+    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+        enforce_footer_rows(frame, sink, local, next, &selectors)
+    });
     builder.into_base_evaluations()
 }
 
@@ -387,8 +399,12 @@ pub(super) fn eval_main_row(trace: &[EidosCompressionFeltRow], row_idx: usize) -
     let mut builder =
         ConstraintEvalBuilder::new(local, next, periodic_row(row_idx), row_idx, trace.len());
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    enforce_fused_rows(&mut builder, local, next, &selectors);
-    enforce_footer_rows(&mut builder, local, next, &selectors);
+    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+        enforce_fused_rows(frame, sink, local, next, &selectors)
+    });
+    crate::equations::with_frame(&mut builder, |frame, _, sink| {
+        enforce_footer_rows(frame, sink, local, next, &selectors)
+    });
     builder.into_base_evaluations()
 }
 
@@ -1210,7 +1226,14 @@ pub(super) fn fingerprint_evaluations(
             builder.aux.values[AUX_COLS..]
                 .copy_from_slice(&aux.values[next * AUX_COLS..(next + 1) * AUX_COLS]);
             builder.randomness[1] = rho;
-            super::fingerprint::enforce_register_constraints(&mut builder, AUX_REGISTER_COL);
+            crate::equations::with_frame(&mut builder, |frame, inputs, sink| {
+                super::fingerprint::enforce_register_constraints(
+                    frame,
+                    inputs,
+                    sink,
+                    AUX_REGISTER_COL,
+                )
+            });
             builder.extension_evaluations.try_into().unwrap()
         })
         .collect()

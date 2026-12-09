@@ -10,11 +10,11 @@ use miden_ace::RecursiveAceCircuit;
 use miden_air_definitions::{precompiles, vm};
 use miden_constraint_compiler::testing::constraint_degrees;
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::air::{BaseAir, LiftedAir, MultiAir, Statement};
+use miden_stark::air::{AirKernel, BaseAir, LiftedAir, MultiAir, Statement};
 
 type Record = Vec<(&'static str, String)>;
 
-fn metadata<A: LiftedAir<Felt, QuadFelt>>(air: &A) -> Record {
+fn metadata<A: AirKernel<Felt, QuadFelt>>(air: &A) -> Record {
     let periods: Vec<_> = air.periodic_columns().iter().map(Vec::len).collect();
     let [base, ext] = constraint_degrees(air);
     vec![
@@ -38,7 +38,7 @@ fn metadata<A: LiftedAir<Felt, QuadFelt>>(air: &A) -> Record {
 
 struct AuthoredAirs<A>(Vec<A>);
 
-impl<A: LiftedAir<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for AuthoredAirs<A> {
+impl<A: AirKernel<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for AuthoredAirs<A> {
     type Air = A;
 
     fn airs(&self) -> &[A] {
@@ -47,7 +47,7 @@ impl<A: LiftedAir<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for AuthoredAirs<A> 
 }
 
 /// Rebuild setup through source factories, using the existing canonical PCS presets.
-fn setup_record<A: LiftedAir<Felt, QuadFelt>>(
+fn setup_record<A: AirKernel<Felt, QuadFelt>>(
     airs: Vec<A>,
     params: miden_stark::pcs::PcsParams,
     relation: [Felt; 4],

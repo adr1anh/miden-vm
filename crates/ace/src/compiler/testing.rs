@@ -30,7 +30,7 @@ pub fn eval_multi_air_constraints<A>(
     trace_alignment: usize,
 ) -> QuadFelt
 where
-    A: miden_stark::air::LiftedAir<Felt, QuadFelt>,
+    A: miden_stark::air::AirKernel<Felt, QuadFelt>,
 {
     use miden_stark::air::symbolic::SymbolicAirBuilder;
 

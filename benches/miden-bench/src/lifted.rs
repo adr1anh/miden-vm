@@ -5,12 +5,12 @@ use std::fmt;
 use miden_stark::{
     ProverInstance, StarkConfig, VerifierInstance,
     air::{
-        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder, MultiAir,
-        ProverStatement, Statement,
+        AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
+        MultiAir, ProverStatement, Statement,
     },
     testing::airs::{blake3::LiftedBlake3Air, keccak::LiftedKeccakAir, miden::DummyMidenAir},
 };
-use p3_field::{Algebra, ExtensionField, Field, PrimeField64, TwoAdicField};
+use p3_field::{ExtensionField, Field, PrimeField64, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use tracing::trace_span;
 
@@ -40,8 +40,6 @@ impl<F> BaseAir<F> for LiftedBenchAir {
 }
 
 impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedBenchAir {
-    type EvalData<B: Algebra<F>, E: Algebra<B>> = ();
-
     fn num_randomness(&self) -> usize {
         match self {
             Self::Miden(a) => LiftedAir::<F, EF>::num_randomness(a),
@@ -62,12 +60,18 @@ impl<F: PrimeField64, EF: Field> LiftedAir<F, EF> for LiftedBenchAir {
             _ => 0,
         }
     }
+}
+
+impl<F: PrimeField64, EF: Field> AirKernel<F, EF> for LiftedBenchAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = F>>(&self, builder: &mut AB, _data: &()) {
         match self {
-            Self::Keccak(a) => LiftedAir::<F, EF>::eval(a, builder, &()),
-            Self::Blake3(a) => LiftedAir::<F, EF>::eval(a, builder, &()),
-            Self::Miden(a) => LiftedAir::<F, EF>::eval(a, builder, &()),
+            Self::Keccak(a) => AirKernel::<F, EF>::eval(a, builder, &()),
+            Self::Blake3(a) => AirKernel::<F, EF>::eval(a, builder, &()),
+            Self::Miden(a) => AirKernel::<F, EF>::eval(a, builder, &()),
         }
     }
 }

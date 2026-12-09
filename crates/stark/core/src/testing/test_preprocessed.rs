@@ -17,14 +17,15 @@ use crate::{
     Preprocessed, PreprocessedValidationError, ProverInstance, ShapeError, VerifierError,
     VerifierInstance,
     air::{
-        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
-        LiftedAirBuilder, MultiAir, ProverStatement, Statement, WindowAccess, log2_strict_u8,
+        AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder,
+        LiftedAir, LiftedAirBuilder, MultiAir, ProverStatement, Statement, WindowAccess,
+        log2_strict_u8,
     },
     check_constraints,
     pcs::params::PcsParams,
     proof::{StarkOutput, StarkProof},
     testing::configs::goldilocks_poseidon2::{
-        Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig, test_challenger, test_config,
+        Felt, Lmcs, PackedQuadFelt, QuadFelt, TestConfig, test_challenger, test_config,
     },
 };
 
@@ -71,8 +72,6 @@ impl BaseAir<Felt> for RowCounterAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.declared_log_height
     }
@@ -86,6 +85,12 @@ impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for RowCounterAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -131,8 +136,6 @@ impl BaseAir<Felt> for ConstantAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for ConstantAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn aux_width(&self) -> usize {
         1
     }
@@ -142,6 +145,12 @@ impl LiftedAir<Felt, QuadFelt> for ConstantAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for ConstantAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
@@ -195,8 +204,6 @@ impl BaseAir<Felt> for MixedAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for MixedAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         match self {
             Self::Constant(a) => a.log_preprocessed_height(),
@@ -213,6 +220,12 @@ impl LiftedAir<Felt, QuadFelt> for MixedAir {
     fn num_aux_values(&self) -> usize {
         0
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for MixedAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         match self {
@@ -244,7 +257,7 @@ struct PreprocMultiAir<A> {
     airs: Vec<A>,
 }
 
-impl<A: LiftedAir<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for PreprocMultiAir<A> {
+impl<A: AirKernel<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for PreprocMultiAir<A> {
     type Air = A;
 
     fn airs(&self) -> &[A] {
@@ -280,7 +293,7 @@ fn build_aux<EF: ExtensionField<Felt>>(height: usize, challenges: &[EF]) -> AuxT
 }
 
 /// Build a prover statement with fixed public inputs for the fixture AIRs.
-fn prover_statement<A: LiftedAir<Felt, QuadFelt>>(
+fn prover_statement<A: AirKernel<Felt, QuadFelt>>(
     airs: Vec<A>,
     traces: Vec<RowMajorMatrix<Felt>>,
 ) -> ProverStatement<Felt, QuadFelt, PreprocMultiAir<A>> {
@@ -311,7 +324,7 @@ fn prove_with_preprocessed<MA>(
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: AirWitness<Felt>,
-    <MA::Air as LiftedAir<Felt, QuadFelt>>::EvalData<PackedFelt, PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedQuadFelt>: Sync,
 {
     let preprocessed = Preprocessed::build(ps.statement(), config).expect("has preprocessed");
     let prover_instance =
@@ -346,7 +359,7 @@ fn prove_verify_reparse<MA>(ps: ProverStatement<Felt, QuadFelt, MA>)
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: AirWitness<Felt>,
-    <MA::Air as LiftedAir<Felt, QuadFelt>>::EvalData<PackedFelt, PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedQuadFelt>: Sync,
 {
     let config = test_config();
     let (output, preprocessed, statement) = prove_with_preprocessed(&config, ps);
@@ -690,7 +703,7 @@ impl CountedAir {
     }
 }
 
-#[derive(Default)]
+// Intentionally has no Default. Only the kernel can construct valid pass data.
 struct CountedEvalData<E> {
     value: E,
     evaluations: AtomicUsize,
@@ -713,8 +726,6 @@ impl BaseAir<Felt> for CountedAir {
 }
 
 impl LiftedAir<Felt, QuadFelt> for CountedAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = CountedEvalData<E>;
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.inner.log_preprocessed_height()
     }
@@ -728,14 +739,19 @@ impl LiftedAir<Felt, QuadFelt> for CountedAir {
     fn num_aux_values(&self) -> usize {
         1
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for CountedAir {
+    type Prepared<E> = CountedEvalData<E>;
+
     fn prepare<B: Algebra<Felt>, E: Algebra<B>>(
         &self,
-        inputs: crate::air::EvalInputs<'_, B, E>,
-    ) -> Self::EvalData<B, E> {
+        inputs: crate::air::UniformInputs<'_, B, E>,
+    ) -> Self::Prepared<E> {
         self.preparations.fetch_add(1, Ordering::Relaxed);
         CountedEvalData {
             value: inputs.challenges[0].square()
-                + inputs.aux_values[0].clone() * inputs.public_values[0].clone(),
+                + inputs.exports[0].clone() * inputs.public_values[0].clone(),
             evaluations: AtomicUsize::new(0),
         }
     }
@@ -743,7 +759,7 @@ impl LiftedAir<Felt, QuadFelt> for CountedAir {
     fn eval<AB: LiftedAirBuilder<F = Felt>>(
         &self,
         builder: &mut AB,
-        data: &Self::EvalData<AB::Expr, AB::ExprEF>,
+        data: &Self::Prepared<AB::ExprEF>,
     ) {
         self.prepared_evaluations.fetch_add(1, Ordering::Relaxed);
         let count = data.evaluations.fetch_add(1, Ordering::Relaxed) + 1;
@@ -796,6 +812,38 @@ fn inspecting_declared_shapes_does_not_build_fixed_matrices_or_witnesses() {
     assert_eq!(air.materializations.load(Ordering::Relaxed), 0);
     assert_eq!(air.aux_calls.load(Ordering::Relaxed), 0);
     assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn symbolic_capture_prepares_non_default_data_once() {
+    let air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    let counts = crate::air::ConstraintCounts::from_air::<Felt, QuadFelt, _>(&air);
+    // The wrapper checks the cached expression in addition to the two inner constraints.
+    assert_eq!(counts, crate::air::ConstraintCounts { base: 1, ext: 2 });
+    assert_eq!(air.preparations.load(Ordering::Relaxed), 1);
+    assert_eq!(air.prepared_evaluations.load(Ordering::Relaxed), 1);
+    assert_eq!(air.aux_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn mismatched_pass_inputs_are_rejected_before_preparation() {
+    let air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    // Each uniform input has exactly one element. Extra entries would otherwise be ignored
+    // by this AIR's preparation, which only reads index zero.
+    for [public, challenges, aux] in [[2, 1, 1], [1, 2, 1], [1, 1, 2]] {
+        let result = std::panic::catch_unwind(|| {
+            crate::air::EvaluationSession::bind(
+                &air,
+                crate::air::UniformInputs {
+                    public_values: &[Felt::ONE; 2][..public],
+                    challenges: &[QuadFelt::ONE; 2][..challenges],
+                    exports: &[QuadFelt::ONE; 2][..aux],
+                },
+            );
+        });
+        assert!(result.is_err());
+        assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
+    }
 }
 
 #[test]
