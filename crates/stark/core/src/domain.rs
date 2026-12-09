@@ -26,13 +26,13 @@
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use p3_field::{ExtensionField, Field, TwoAdicField, batch_multiplicative_inverse};
+use p3_field::{ExtensionField, TwoAdicField, batch_multiplicative_inverse};
 use p3_maybe_rayon::prelude::*;
 use p3_util::reverse_slice_index_bits;
 use thiserror::Error;
 
 use crate::{
-    air::{AirKernel, log2_ceil_u8},
+    air::{AirKernel, AnalysisError, log2_strict_u8},
     selectors::Selectors,
     transcript::Channel,
 };
@@ -41,7 +41,7 @@ use crate::{
 // Errors
 // ============================================================================
 
-/// Errors from validated `LiftedDomain` construction (the `try_*` family).
+/// Errors from domain construction and quotient-capacity validation.
 ///
 /// `LiftedDomain::try_canonical` and `LiftedDomain::try_sub_domain` read
 /// parameters that may come from untrusted inputs (proofs, instance metadata)
@@ -69,11 +69,12 @@ pub enum DomainError {
 
     /// Some AIR's `log_quotient_degree` exceeds the PCS blowup, so its
     /// quotient polynomial would not fit the committed LDE. The recoverable
-    /// twin of the invariant `EvaluationDomain::new` asserts; the prover and
-    /// verifier check it inline (they already compute the max degree for the
-    /// quotient domain).
+    /// twin of the invariant `EvaluationDomain::new` asserts.
     #[error("log_quotient_degree {log_quotient} > log_blowup {log_blowup}")]
     ConstraintDegreeTooHigh { log_quotient: u8, log_blowup: u8 },
+    /// The allocation is invalid for this AIR's actual proof height, in instance order.
+    #[error("AIR {air}: {source}")]
+    QuotientCapacity { air: usize, source: AnalysisError },
 }
 
 // ============================================================================
@@ -558,45 +559,22 @@ impl<F: TwoAdicField> LiftedDomain<F> {
 // Quotient degree
 // ============================================================================
 
-/// Log₂ of the number of quotient chunks for `air`, clamped so the quotient
-/// degree `D = 2^log_quotient_degree` is always ≥ 1.
+/// Log₂ of the quotient allocation derived from the raw degree multiple of `air`.
 ///
-/// # Why `M − 1` chunks?
+/// # Panics
 ///
-/// Let N be the trace height (so trace columns are polynomials of degree < N).
-/// Symbolic evaluation assigns each constraint a *degree multiple* M
-/// (the AIR's combined
-/// [`constraint_degree().max()`](crate::air::ConstraintDegrees::max)),
-/// so the numerator polynomial C(X) has degree bounded by roughly M·(N − 1).
-///
-/// In a STARK, the constraint numerator is divisible by the trace vanishing
-/// polynomial `Z_H(X) = Xᴺ − 1`, so the quotient polynomial
-/// `Q(X) = C(X) / Z_H(X)` has
-///
-/// `deg(Q) ≤ deg(C) − N ≤ M·(N − 1) − N < (M − 1)·N`.
-///
-/// We commit to Q(X) by splitting it into D chunks of degree < N; D = M − 1
-/// suffices, rounded up to a power of two.
-///
-/// # Low symbolic degrees
-///
-/// Quotient construction still needs at least one chunk. The prover and
-/// verifier therefore clamp the derived quotient degree to `D = 1`. The air
-/// crate reports raw symbolic degrees; this STARK-layer helper applies the
-/// protocol clamp.
-pub fn log_quotient_degree<F, EF, A>(air: &A) -> u8
+/// Panics if the allocation overflows `usize`. Proof processing separately checks the
+/// quotient bound at the supplied trace height.
+pub fn log_quotient_degree<F, A>(air: &A) -> u8
 where
-    F: Field,
-    A: AirKernel<F, EF>,
+    F: TwoAdicField,
+    A: AirKernel<F>,
 {
-    // Maximum degree over base and extension field constraints.
-    let constraint_degree = air.constraint_degree().max();
-    // Subtract one quotient chunk for division by the vanishing polynomial.
-    let quotient_chunks = constraint_degree.saturating_sub(1);
-    // Clamp to the protocol minimum of one quotient chunk.
-    let quotient_chunks = quotient_chunks.max(1);
-    // Return the log₂ quotient chunk count.
-    log2_ceil_u8(quotient_chunks)
+    let chunks = air
+        .constraint_degree()
+        .quotient_chunks()
+        .expect("trusted AIR must have a representable quotient capacity");
+    log2_strict_u8(chunks)
 }
 
 /// Inputs used by ACE to reconstruct a quotient polynomial from its chunks.

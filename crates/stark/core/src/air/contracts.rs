@@ -1,109 +1,56 @@
-//! [`LiftedAir`] declares the layout, [`AirKernel`] evaluates the relation, [`AirWitness`]
-//! constructs its auxiliary witness, and [`MultiAir`] describes a collection of relations and their
-//! cross-AIR behavior.
+//! [`Air`] defines a relation, [`AirKernel`] executes it, and [`AirWitness`] constructs
+//! the fixed and auxiliary traces used for proving.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 
-use p3_air::BaseAir;
 use p3_challenger::CanObserve;
-use p3_field::{Algebra, ExtensionField, Field};
+use p3_field::{Algebra, ExtensionField, Field, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 
-use crate::air::{
-    AirSpec, LiftedAirBuilder, PreprocessedSpec, UniformInputs,
-    symbolic::{
-        AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
-    },
-};
+use crate::air::{AirDescriptor, AirSpec, AssertionSink, Frame, Inputs, UniformInputs};
 
-/// Trace layout for the lifted STARK protocol.
+/// An authored relation. Symbolic capture and direct execution both call [`Air::eval`].
 ///
-/// The protocol requires a positive auxiliary width. Only [`AirWitness`] implementations
-/// need to construct the corresponding trace.
-///
-/// # Type Parameters
-/// - `F`: Base field
-/// - `EF`: Extension field (for aux trace challenges and aux values)
-pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
-    /// Describe the relation without building fixed matrices or auxiliary witnesses.
-    ///
-    /// Implementations must agree with the individual layout accessors. The default borrows
-    /// periodic definitions when available and requires a height for every fixed table.
-    fn spec(&self) -> AirSpec<'_, F> {
-        let width = self.preprocessed_width();
-        let log_height = self.log_preprocessed_height();
-        assert_eq!(width > 0, log_height.is_some(), "inconsistent preprocessed dimensions");
-        AirSpec {
-            main_width: self.width(),
-            aux_width: self.aux_width(),
-            num_public_values: self.num_public_values(),
-            num_challenges: self.num_randomness(),
-            num_exports: self.num_aux_values(),
-            preprocessed: log_height.map(|log_height| PreprocessedSpec { width, log_height }),
-            periodic_columns: self.periodic_columns(),
-        }
+/// Every `Air<F>` implements [`AirKernel<F>`] automatically. Implement a specialized
+/// kernel on a separate type when evaluation needs cached expressions.
+pub trait Air<F: Field>: Sync {
+    /// Describe all inputs without building fixed matrices or auxiliary witnesses.
+    fn spec(&self) -> AirSpec<'_, F>;
+
+    /// Emit the constraints in their global folding order.
+    fn eval<S: AssertionSink<F = F>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+    );
+}
+
+impl<F: Field, A: Air<F>> AirKernel<F> for A {
+    fn kernel_spec(&self) -> AirSpec<'_, F> {
+        self.spec()
     }
 
-    /// Log2 of the fixed native height of this AIR's preprocessed matrix, or `None` if it has none.
-    ///
-    /// Return `None` when [`BaseAir::preprocessed_width`] is zero. Otherwise return
-    /// `Some(log_height)`, where `log_height` is at least 1 and `2^log_height` equals the height of
-    /// the matrix returned by [`BaseAir::preprocessed_trace`].
-    /// This AIR's main and preprocessed traces must have the same native height. Shape validation
-    /// enforces this equality before deriving the committed table order. Return the log height
-    /// without constructing the matrix.
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        None
-    }
+    type Prepared<E> = ();
 
-    /// Maximum periodic-column length, or `0` if there are none. A trace's height
-    /// must be at least this, so it is the per-AIR lower bound on trace height.
-    ///
-    /// The default derives it from [`periodic_columns`](BaseAir::periodic_columns),
-    /// asserting each column is a non-empty power of two. Override to return it
-    /// directly when known statically; the override is cross-checked by
-    /// [`crate::air::debug::assert_multi_air_valid`].
-    fn max_periodic_length(&self) -> usize {
-        self.periodic_columns()
-            .iter()
-            .map(|col| {
-                assert!(
-                    !col.is_empty() && col.len().is_power_of_two(),
-                    "periodic column length must be a positive power of two, got {}",
-                    col.len(),
-                );
-                col.len()
-            })
-            .max()
-            .unwrap_or(0)
-    }
+    fn prepare<B, E>(&self, _: UniformInputs<'_, B, E>) {}
 
-    /// Number of extension-field challenges required for the auxiliary trace.
-    fn num_randomness(&self) -> usize;
-
-    /// Number of extension-field columns in the auxiliary trace.
-    fn aux_width(&self) -> usize;
-
-    /// Number of extension-field aux values committed to the Fiat-Shamir transcript.
-    ///
-    /// Returned by [`build_aux_trace`](AirWitness::build_aux_trace) alongside the aux trace
-    /// matrix; the count is independent of [`aux_width`](Self::aux_width) (the number
-    /// of aux trace columns). Exposed to constraints as *permutation values* via
-    /// [`PermutationAirBuilder::permutation_values`](crate::air::PermutationAirBuilder::permutation_values).
-    fn num_aux_values(&self) -> usize;
-
-    /// Return the [`AirLayout`] describing this AIR's dimensions.
-    ///
-    /// This is the single source of truth for building symbolic or layout builders.
-    fn air_layout(&self) -> AirLayout {
-        self.spec().layout()
+    fn eval_row<S: AssertionSink<F = F>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        _: &(),
+    ) {
+        self.eval(frame, inputs, sink);
     }
 }
 
 /// Evaluate a relation with state prepared once for a fixed set of uniform inputs.
 ///
-/// Verification and symbolic capture require evaluation, independently of whether this type
-/// can construct an auxiliary witness. The prover additionally requires [`AirWitness`].
+/// Verification requires only a kernel. Proving also requires [`AirWitness`].
+/// [`record_kernel`](super::record_kernel) inspects the executable equations symbolically.
+/// The compiler captures the authored [`Air`] through [`capture_air`](super::capture_air).
 ///
 /// # Evaluation
 ///
@@ -112,21 +59,41 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
 /// scalar, packed, and symbolic expression types. Symbolic preparation must retain input
 /// dependencies in its expressions so degree analysis and constraint capture see the complete
 /// relation.
-///
-/// The default [`constraint_degree`](Self::constraint_degree) evaluates symbolically with the
-/// declared dimensions. Use [`crate::air::debug::check_builder_shape`] to check that a concrete
-/// builder has matching dimensions before evaluation.
-pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
+pub trait AirKernel<F: Field>: Sync {
+    /// Describe the inputs expected by this evaluator without constructing a witness.
+    fn kernel_spec(&self) -> AirSpec<'_, F>;
+
+    /// Widths of the preprocessed, main and auxiliary traces in their respective fields.
+    /// Generated kernels can supply these without allocating periodic columns during budgeting.
+    fn trace_widths(&self) -> (usize, usize, usize) {
+        let spec = self.kernel_spec();
+        (spec.preprocessed_width(), spec.main_width, spec.aux_width)
+    }
+
     /// State shared across rows, parameterized by the extension expression type.
     /// Use `()` when no preparation is needed.
     type Prepared<E>;
 
+    /// Checked assertion layout and quotient degree bounds for this kernel's immutable
+    /// configuration.
+    ///
+    /// Generated kernels may borrow the descriptor emitted alongside their evaluator. An
+    /// override must preserve the exact input addresses, assertion order and arithmetic of
+    /// [`Self::eval_row`]. The default records a symbolic pass over the base field.
+    fn descriptor(&self) -> Cow<'_, AirDescriptor<F>>
+    where
+        Self: Sized,
+        F: TwoAdicField,
+    {
+        let (descriptor, _) = super::record_kernel::<F, F>(self)
+            .expect("trusted AIR must have a valid symbolic recording")
+            .into_parts();
+        Cow::Owned(descriptor)
+    }
+
     /// Prepare data for a pass over this AIR's constraints.
     ///
-    /// The input lengths are [`num_public_values`](BaseAir::num_public_values),
-    /// [`num_randomness`](LiftedAir::num_randomness), and
-    /// [`num_aux_values`](LiftedAir::num_aux_values). Call once per evaluation batch, using the
-    /// same expression types as its builders. The data can be reused while the AIR
+    /// The input lengths are declared in [`AirSpec`]. Data can be reused while the AIR
     /// configuration and all input values remain unchanged. The parallel prover requires its
     /// packed `Prepared` to be `Sync`. Kernels without cached expressions return `()` explicitly.
     fn prepare<B: Algebra<F>, E: Algebra<B>>(
@@ -134,28 +101,26 @@ pub trait AirKernel<F: Field, EF>: LiftedAir<F, EF> {
         inputs: UniformInputs<'_, B, E>,
     ) -> Self::Prepared<E>;
 
-    /// Evaluate all constraints using data from [`prepare`](Self::prepare).
-    ///
-    /// The data must have been prepared for this AIR configuration and the public values,
-    /// auxiliary challenges, and auxiliary values exposed by `builder`.
-    fn eval<AB: LiftedAirBuilder<F = F>>(
+    /// Evaluate one row using the uniform inputs supplied to [`Self::prepare`].
+    fn eval_row<S: AssertionSink<F = F>>(
         &self,
-        builder: &mut AB,
-        data: &Self::Prepared<AB::ExprEF>,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        prepared: &Self::Prepared<S::ExtExpr>,
     );
 
     /// Symbolic constraint degree multiples, split into base-field and
     /// extension-field maxima (see [`ConstraintDegrees`]).
     ///
-    /// The split lets callers report base and extension constraint degree maxima
-    /// separately; STARK prover/verifier code derives quotient degrees from these
-    /// raw symbolic bounds later. Override this when the split is known statically
-    /// so a per-AIR bound can be sharp without redoing the symbolic pass.
+    /// These raw multiples determine the quotient allocation. The execution plan checks
+    /// that the allocation covers the degree bound at the supplied trace height.
     fn constraint_degree(&self) -> ConstraintDegrees
     where
         Self: Sized,
+        F: TwoAdicField,
     {
-        ConstraintDegrees::from_air::<F, EF, Self>(self)
+        self.descriptor().analysis().raw_degrees()
     }
 }
 
@@ -187,13 +152,17 @@ pub struct AuxTrace<EF> {
     pub exports: Vec<EF>,
 }
 
-/// Construct concrete auxiliary witnesses for proving and local constraint checks.
+/// Construct fixed and auxiliary traces for proving and local constraint checks.
 ///
-/// Symbolic capture and verification only require [`AirKernel`]. Implement this trait
-/// when the AIR also knows how to produce its auxiliary columns and exports.
+/// A verifier can execute an [`AirKernel`] without this capability.
 pub trait AirWitness<F: Field>: Sync {
-    /// Build [`LiftedAir::aux_width`] columns at the main trace's height and return
-    /// [`LiftedAir::num_aux_values`] exports in their declared order.
+    /// Materialize the fixed matrix declared by [`AirSpec::preprocessed`], if present.
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<F>> {
+        None
+    }
+
+    /// Build [`AirSpec::aux_width`] columns at the main trace's height and return
+    /// [`AirSpec::num_exports`] exports in their declared order.
     /// The challenges select the extension field for this witness.
     fn build_aux_trace<EF: ExtensionField<F>>(
         &self,
@@ -216,33 +185,25 @@ pub struct ConstraintDegrees {
 
 impl ConstraintDegrees {
     /// Compute symbolic constraint degree multiples from an AIR.
-    pub fn from_air<F, EF, A>(air: &A) -> Self
-    where
-        F: Field,
-        A: AirKernel<F, EF>,
-    {
-        let mut builder = SymbolicAirBuilder::<F>::new(air.air_layout());
-        eval_air(air, &mut builder);
-
-        let base = builder
-            .base_constraints()
-            .iter()
-            .map(SymbolicExpression::degree_multiple)
-            .max()
-            .unwrap_or(0);
-        let ext = builder
-            .extension_constraints()
-            .iter()
-            .map(SymbolicExpressionExt::degree_multiple)
-            .max()
-            .unwrap_or(0);
-        Self { base, ext }
+    pub fn from_air<F: TwoAdicField, A: Air<F>>(air: &A) -> Self {
+        super::capture_air::<F, F>(air)
+            .expect("valid authored AIR")
+            .descriptor()
+            .analysis()
+            .raw_degrees()
     }
 
     /// The combined degree multiple: the larger of [`base`](Self::base) and
     /// [`ext`](Self::ext).
     pub fn max(&self) -> usize {
         self.base.max(self.ext)
+    }
+
+    /// Power-of-two allocation for the raw degree multiple, or `None` on overflow.
+    /// Dividing by the trace vanishing polynomial removes one multiple of the height.
+    /// Transition factors can still put the quotient beyond this allocation.
+    pub fn quotient_chunks(&self) -> Option<usize> {
+        self.max().saturating_sub(1).max(1).checked_next_power_of_two()
     }
 }
 
@@ -251,7 +212,7 @@ impl ConstraintDegrees {
 /// Soundness of the constraint-batching round scales with how many constraints are folded into the
 /// composition polynomial, so a security estimate needs the count alongside
 /// [`ConstraintDegrees`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConstraintCounts {
     /// Number of base-field constraints.
     pub base: usize,
@@ -260,21 +221,6 @@ pub struct ConstraintCounts {
 }
 
 impl ConstraintCounts {
-    /// Compute symbolic constraint counts from an AIR.
-    pub fn from_air<F, EF, A>(air: &A) -> Self
-    where
-        F: Field,
-        A: AirKernel<F, EF>,
-    {
-        let mut builder = SymbolicAirBuilder::<F>::new(air.air_layout());
-        eval_air(air, &mut builder);
-
-        Self {
-            base: builder.base_constraints().len(),
-            ext: builder.extension_constraints().len(),
-        }
-    }
-
     /// Total number of constraints folded into the composition polynomial.
     pub fn total(&self) -> usize {
         self.base + self.ext
@@ -307,24 +253,39 @@ pub type ReductionError = Box<dyn core::error::Error + Send + Sync>;
 /// [`crate::air::debug::assert_multi_air_valid`]. In particular, `airs()` must be
 /// non-empty and each AIR's dimensions and periodic columns must be well-formed.
 /// Public inputs are stored in instance order, with each AIR's slice sized
-/// by [`BaseAir::num_public_values`].
+/// by [`AirSpec::num_public_values`].
 pub trait MultiAir<F, EF>
 where
     F: Field,
     EF: ExtensionField<F>,
 {
     /// AIR type. Heterogeneous AIRs are expressed via caller-defined enum wrappers.
-    type Air: AirKernel<F, EF>;
+    type Air: AirKernel<F>;
 
     /// The AIRs in instance order — the single source of that ordering.
     fn airs(&self) -> &[Self::Air];
+
+    /// Combined quotient width for memory budgeting across all supported trace heights.
+    ///
+    /// Compiled relations can return this maximum directly from their static geometry to
+    /// avoid initializing every descriptor during a budget query. An override must agree
+    /// with the maximum of the individual AIRs. Returns zero for an empty relation and
+    /// `None` if any AIR lacks a representable capacity.
+    fn max_quotient_chunks(&self) -> Option<usize>
+    where
+        F: TwoAdicField,
+    {
+        self.airs()
+            .iter()
+            .try_fold(0, |max, air| Some(max.max(air.constraint_degree().quotient_chunks()?)))
+    }
 
     /// Upper bound on the extra statement inputs accepted by
     /// [`Self::eval_external`].
     ///
     /// These inputs are public/verifier-visible, but are separate from each AIR's
     /// `air_inputs` and are unrelated to aux trace columns. They are
-    /// available only to the statement-level cross-AIR assertions. Validated by
+    /// passed to auxiliary witness construction and cross-AIR assertions. Validated by
     /// [`Statement::new`](crate::air::Statement::new) before any cryptographic work.
     /// Default `0`; implementations that consume `aux_inputs` must override so
     /// the budget matches the schema their `eval_external` decodes.
@@ -348,7 +309,7 @@ where
     ///
     /// # Arguments
     /// - `challenges`: shared extension-field challenge pool; each AIR consumes the prefix of
-    ///   length `air.num_randomness()`.
+    ///   length `air.kernel_spec().num_challenges`.
     /// - `air_inputs`: public inputs per AIR in instance order, with lengths validated by
     ///   [`Statement::new`](crate::air::Statement::new).
     /// - `aux_inputs`: the extra inputs from the [`Statement`](crate::air::Statement).

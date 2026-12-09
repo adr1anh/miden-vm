@@ -5,14 +5,10 @@
 //! and batched linear combinations.
 
 use alloc::vec::Vec;
-use core::marker::PhantomData;
 
 use p3_field::{Algebra, BasedVectorSpace, ExtensionField, Field, PackedField};
 
-use crate::{
-    air::{AirBuilder, ExtensionBuilder, PermutationAirBuilder, RowWindow},
-    selectors::Selectors,
-};
+use crate::air::AssertionSink;
 
 /// Packed constraint folder for SIMD-optimized prover evaluation.
 ///
@@ -36,19 +32,6 @@ where
     P: PackedField<Scalar = F>,
     PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
 {
-    /// Main trace two-row window (packed base field)
-    pub main: RowWindow<'a, P>,
-    /// Preprocessed trace two-row window (packed base field); empty when the
-    /// AIR declares no preprocessed columns.
-    pub preprocessed: RowWindow<'a, P>,
-    /// Aux/permutation trace two-row window (packed extension field)
-    pub aux: RowWindow<'a, PE>,
-    /// The public inputs, challenges and boundary values used to prepare this pass.
-    pub inputs: crate::air::UniformInputs<'a, P, PE>,
-    /// Periodic column values (packed base field)
-    pub periodic_values: &'a [P],
-    /// Constraint selectors (packed base field)
-    pub selectors: Selectors<P>,
     /// Base-field alpha powers, reordered to match base constraint emission order.
     /// `base_alpha_powers[d][j]` = d-th basis coefficient of alpha power for j-th base constraint.
     pub base_alpha_powers: &'a [Vec<F>],
@@ -62,7 +45,6 @@ where
     pub base_constraints: Vec<P>,
     /// Collected extension-field constraints for this row
     pub ext_constraints: Vec<PE>,
-    pub _phantom: PhantomData<EF>,
 }
 
 impl<'a, F, EF, P, PE> ProverConstraintFolder<'a, F, EF, P, PE>
@@ -103,7 +85,7 @@ where
     }
 }
 
-impl<'a, F, EF, P, PE> AirBuilder for ProverConstraintFolder<'a, F, EF, P, PE>
+impl<F, EF, P, PE> AssertionSink for ProverConstraintFolder<'_, F, EF, P, PE>
 where
     F: Field,
     EF: ExtensionField<F>,
@@ -112,105 +94,20 @@ where
 {
     type F = F;
     type Expr = P;
-    type Var = P;
-    type PreprocessedWindow = RowWindow<'a, P>;
-    type MainWindow = RowWindow<'a, P>;
-    type PublicVar = P;
-    type PeriodicVar = P;
+    type ExtExpr = PE;
 
-    #[inline]
-    fn main(&self) -> Self::MainWindow {
-        self.main
-    }
-
-    #[inline]
-    fn preprocessed(&self) -> &Self::PreprocessedWindow {
-        &self.preprocessed
-    }
-
-    #[inline]
-    fn is_first_row(&self) -> Self::Expr {
-        self.selectors.is_first_row
-    }
-
-    #[inline]
-    fn is_last_row(&self) -> Self::Expr {
-        self.selectors.is_last_row
-    }
-
-    #[inline]
-    fn is_transition(&self) -> Self::Expr {
-        self.selectors.is_transition
-    }
-
-    #[inline]
-    fn assert_zero<I: Into<Self::Expr>>(&mut self, x: I) {
-        self.base_constraints.push(x.into());
+    fn emit_base(&mut self, value: P) {
+        self.base_constraints.push(value);
         self.constraint_index += 1;
     }
 
-    #[inline]
-    fn assert_zeros<const N: usize, I: Into<Self::Expr>>(&mut self, array: [I; N]) {
-        let expr_array = array.map(Into::into);
-        self.base_constraints.extend(expr_array);
+    fn assert_zeros<const N: usize, I: Into<P>>(&mut self, values: [I; N]) {
+        self.base_constraints.extend(values.map(Into::into));
         self.constraint_index += N;
     }
 
-    #[inline]
-    fn public_values(&self) -> &[Self::PublicVar] {
-        self.inputs.public_values
-    }
-
-    #[inline]
-    fn periodic_values(&self) -> &[Self::PeriodicVar] {
-        self.periodic_values
-    }
-}
-
-impl<'a, F, EF, P, PE> ExtensionBuilder for ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
-    type EF = EF;
-    type ExprEF = PE;
-    type VarEF = PE;
-
-    #[inline]
-    fn assert_zero_ext<I>(&mut self, x: I)
-    where
-        I: Into<Self::ExprEF>,
-    {
-        self.ext_constraints.push(x.into());
+    fn emit_ext(&mut self, value: PE) {
+        self.ext_constraints.push(value);
         self.constraint_index += 1;
-    }
-}
-
-impl<'a, F, EF, P, PE> PermutationAirBuilder for ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
-    type MP = RowWindow<'a, PE>;
-    type RandomVar = PE;
-    type PermutationVar = PE;
-
-    #[inline]
-    fn permutation(&self) -> Self::MP {
-        self.aux
-    }
-
-    #[inline]
-    fn permutation_randomness(&self) -> &[Self::RandomVar] {
-        self.inputs.challenges
-    }
-
-    #[inline]
-    fn permutation_values(&self) -> &[Self::PermutationVar] {
-        self.inputs.exports
     }
 }

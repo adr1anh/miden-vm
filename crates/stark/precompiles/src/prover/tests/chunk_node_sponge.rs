@@ -9,7 +9,7 @@ use miden_core::{
 };
 use miden_crypto::hash::keccak::Keccak256;
 use miden_stark::{
-    air::{ConstraintDegrees, LiftedAir},
+    air::{Air, ConstraintDegrees},
     lookup::{LookupAir, ProverLookupBuilder, validate_lookup},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -78,7 +78,7 @@ fn layout_and_lookup_shape_match_design() {
     assert_eq!(NUM_AUX_COLS, chunk_node::NUM_AUX_COLS + SPONGE_NUM_AUX_COLS);
     assert_eq!(ChunkNodeSpongeAir.spec().main_width, NUM_MAIN_COLS);
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&ChunkNodeSpongeAir),
+        ConstraintDegrees::from_air::<Felt, _>(&ChunkNodeSpongeAir),
         ConstraintDegrees { base: 5, ext: 5 },
     );
     assert_eq!(log_quotient_degree(&ChunkNodeSpongeAir), 2);

@@ -13,7 +13,6 @@ extern crate std;
 #[cfg(feature = "compiler")]
 pub mod compiler;
 
-mod equations;
 pub mod precompiles;
 pub mod shared;
 pub mod vm;

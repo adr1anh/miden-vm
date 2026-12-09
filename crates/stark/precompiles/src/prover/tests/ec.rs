@@ -15,7 +15,7 @@ use miden_core::{
 };
 use miden_precompiles::CurveId;
 use miden_stark::{
-    air::LiftedAir,
+    air::{Air, AirWitness},
     lookup::{Challenges, LookupAir, ProverLookupBuilder, build_lookup_fractions},
 };
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
@@ -56,10 +56,10 @@ fn fold_balance<A>(
     challenges: &Challenges<QuadFelt>,
     net: &mut HashMap<QuadFelt, Felt>,
 ) where
-    A: LiftedAir<Felt, QuadFelt> + Sync,
+    A: Air<Felt> + AirWitness<Felt>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, Felt, QuadFelt>>,
 {
-    let periodic = air.periodic_columns();
+    let periodic = air.spec().periodic_columns;
     let preprocessed = air.preprocessed_trace();
     let fractions = build_lookup_fractions(air, main, preprocessed.as_ref(), &periodic, challenges);
     for &(multiplicity, denom) in fractions.fractions() {

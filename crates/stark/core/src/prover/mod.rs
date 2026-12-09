@@ -76,7 +76,7 @@ pub(crate) mod quotient;
 use alloc::vec::Vec;
 
 use commit::commit_traces;
-use constraints::{evaluate_constraints_into, layout::get_constraint_layout};
+use constraints::evaluate_constraints_into;
 use p3_challenger::CanObserve;
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
@@ -88,13 +88,14 @@ use tracing::{instrument, trace_span};
 use crate::{
     StarkConfig,
     air::{
-        AirKernel, AirWitness, AuxTraceInputs, BaseAir, InstanceError, LiftedAir, MultiAir,
-        ProverStatement, ReductionError, Statement,
+        AirKernel, AirWitness, AuxTraceInputs, InstanceError, MultiAir, ProverStatement,
+        ReductionError, Statement,
     },
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    domain::{Coset, DomainError},
     lmcs::Lmcs,
     order::TraceOrder,
     pcs::prover::open_with_channel,
+    plan::ExecutionPlan,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
     proof::{StarkOutput, StarkProofData},
     transcript::{Channel, ProverChannel, ProverTranscript},
@@ -143,8 +144,11 @@ where
         prover_statement: ProverStatement<F, EF, MA>,
         preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
     ) -> Result<Self, PreprocessedValidationError> {
-        let expected =
-            prover_statement.statement().airs().iter().any(|a| a.preprocessed_width() > 0);
+        let expected = prover_statement
+            .statement()
+            .airs()
+            .iter()
+            .any(|a| a.kernel_spec().preprocessed_width() > 0);
         let actual = preprocessed.is_some();
         if expected != actual {
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
@@ -163,7 +167,7 @@ where
     ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
     where
         MA::Air: AirWitness<F>,
-        <MA::Air as AirKernel<F, EF>>::Prepared<EF::ExtensionPacking>: Sync,
+        <MA::Air as AirKernel<F>>::Prepared<EF::ExtensionPacking>: Sync,
     {
         prove(self, challenger)
     }
@@ -207,13 +211,13 @@ where
 /// from your test harness to enforce it in debug builds.
 ///
 /// ## Validated
-/// - per AIR: `air.num_public_values() == statement.air_inputs()[i].len()`
+/// - per AIR: `air.kernel_spec().num_public_values == statement.air_inputs()[i].len()`
 /// - `statement.aux_inputs().len() <= multi_air.max_aux_inputs()`
 /// - `prover_statement.traces().len() == statement.airs().len()` and `<= u8::MAX + 1`
-/// - per AIR: `trace.width() == air.width()`
+/// - per AIR: `trace.width() == air.kernel_spec().main_width`
 /// - per AIR: `trace.height().is_power_of_two()`
 /// - per AIR: `trace.height() >= max periodic column length`
-/// - per AIR: `log_quotient_degree(air) <= config.pcs().log_blowup()`
+/// - Each quotient allocation covers the actual-height degree and fits the PCS blowup.
 /// - LDE domain fits the field's two-adicity (via `LiftedDomain::try_canonical`)
 /// - Preprocessed bundle presence, shape, and config-dependent LDE dimensions via `ProverInstance`
 ///   construction
@@ -241,37 +245,29 @@ where
     SC: StarkConfig<F, EF>,
     MA: MultiAir<F, EF>,
     MA::Air: AirWitness<F>,
-    <MA::Air as AirKernel<F, EF>>::Prepared<EF::ExtensionPacking>: Sync,
+    <MA::Air as AirKernel<F>>::Prepared<EF::ExtensionPacking>: Sync,
 {
     let ProverInstance { config, statement, traces, preprocessed } = instance;
     let airs = statement.airs();
     let air_inputs = statement.air_inputs();
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
+    let trace_order = TraceOrder::from_trace_heights::<F, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
 
-    // Map each AIR to its preprocessed trace index. Only used when a preprocessed
-    // tree is present.
-    let air_to_preprocessed_trace = if preprocessed.is_some() {
-        trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs)
-    } else {
-        Vec::new()
-    };
-
-    // Borrow each AIR and trace, then reorder both into ascending-height (proof)
-    // order. AIRs are passed as `&MA::Air` (the existing constraint code expects
-    // a reference); traces likewise via `&RowMajorMatrix<F>`.
+    let log_blowup = config.pcs().log_blowup();
+    let mut layouts = Vec::with_capacity(airs.len());
+    let ExecutionPlan {
+        air_to_preprocessed_trace,
+        log_quotient_degrees,
+        max_log_quotient_degree: log_quotient_degree,
+        max_lde_domain,
+        domains: instance_domains,
+        ..
+    } = ExecutionPlan::new_with_layouts(airs, &trace_order, log_blowup, |layout| {
+        layouts.push(layout);
+    })?;
     let air_refs: Vec<&MA::Air> = airs.iter().collect();
     let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
-
-    let log_blowup = config.pcs().log_blowup();
-    let log_max_trace_height = trace_order.max_log_height();
-    let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
-    let instance_domains: Vec<_> = trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
-        .collect::<Result<_, _>>()?;
 
     // Observe the preprocessed commitment first (when present); it is part of
     // the statement and binds Fiat-Shamir before any other instance data.
@@ -285,24 +281,6 @@ where
     trace_order.observe_shape::<F, _>(&mut challenger);
 
     let mut channel = ProverTranscript::new(challenger);
-
-    // Infer per-AIR quotient degrees from symbolic analysis (per-AIR optimization).
-    let log_quotient_degrees: Vec<u8> = proof_ordered_airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .collect();
-    let log_quotient_degree = log_quotient_degrees
-        .iter()
-        .copied()
-        .max()
-        .expect("TraceOrder construction rejects empty AIR sets");
-    if log_quotient_degree > log_blowup {
-        return Err(DomainError::ConstraintDegreeTooHigh {
-            log_quotient: log_quotient_degree,
-            log_blowup,
-        }
-        .into());
-    }
 
     // Pair the max LDE domain with the quotient degree. The `EvaluationDomain`
     // now flows through the constraint and quotient layers. Per-instance variants
@@ -346,8 +324,11 @@ where
     channel.send_commitment(main_committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = proof_ordered_airs
+        .iter()
+        .map(|air| air.kernel_spec().num_challenges)
+        .max()
+        .unwrap_or(0);
 
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
@@ -362,7 +343,7 @@ where
                 .zip(traces.par_iter())
                 .enumerate()
                 .map(|(air_index, (air, main))| {
-                    let spec = air.spec();
+                    let spec = air.kernel_spec();
                     let num_randomness = spec.num_challenges;
                     debug_assert!(
                         randomness.len() >= num_randomness,
@@ -444,12 +425,6 @@ where
     // on the first fold.
     let mut accumulator: Vec<EF> = Vec::new();
 
-    // Pre-compute per-AIR constraint layouts.
-    let layouts: Vec<_> = proof_ordered_airs
-        .iter()
-        .map(|&air| get_constraint_layout::<F, EF, _>(air))
-        .collect();
-
     trace_span!(target: "miden::vm::prove", "evaluate constraints").in_scope(|| {
         for (i, &air) in proof_ordered_airs.iter().enumerate() {
             let this_log_quotient_degree = log_quotient_degrees[i];
@@ -483,8 +458,9 @@ where
                 })
             });
 
+            let spec = air.kernel_spec();
             let periodic_lde =
-                PeriodicLde::build(&this_quotient_eval_domain, air.periodic_columns_matrix());
+                PeriodicLde::build(&this_quotient_eval_domain, spec.periodic_columns_matrix());
 
             let mut quotient_evals = EF::zero_vec(this_quotient_eval_domain.size());
             let aux_values_i = &all_aux_values[i];
@@ -507,7 +483,7 @@ where
                     &aux_on_gj,
                     &this_quotient_eval_domain,
                     alpha,
-                    &randomness[..air.num_randomness()],
+                    &randomness[..spec.num_challenges],
                     &air_inputs[trace_order.instance_indices()[i] as usize],
                     &periodic_lde,
                     &layouts[i],

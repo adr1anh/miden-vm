@@ -8,11 +8,10 @@
 //! allocations such as FRI, DEEP, and per-AIR scratch. This is a capacity estimate, not a bound
 //! on total process RSS or concurrent proofs and cached setups for other configurations.
 
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
-    air::{LiftedAir, MultiAir},
-    log_quotient_degree,
+    air::{AirKernel, MultiAir},
     pcs::PcsParams,
 };
 
@@ -38,14 +37,15 @@ fn air_memory_cost<F, EF, A>(air: &A, params: &PcsParams) -> Option<AirMemoryCos
 where
     F: Field,
     EF: ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F>,
 {
     let field_bytes = u64::try_from(size_of::<F>()).ok()?;
     let extension_dimension = u64::try_from(EF::DIMENSION).ok()?;
     let blowup = 1u64.checked_shl(u32::from(params.log_blowup()))?;
-    let width = u64::try_from(air.width()).ok()?;
-    let aux_width = u64::try_from(air.aux_width()).ok()?;
-    let preprocessed_width = u64::try_from(air.preprocessed_width()).ok()?;
+    let (preprocessed, main, aux) = air.trace_widths();
+    let width = u64::try_from(main).ok()?;
+    let aux_width = u64::try_from(aux).ok()?;
+    let preprocessed_width = u64::try_from(preprocessed).ok()?;
     let columns = width
         .checked_add(aux_width.checked_mul(extension_dimension)?)?
         .checked_add(preprocessed_width)?;
@@ -60,7 +60,7 @@ where
 /// Shared proof and preprocessing costs, independent of the supplied heights.
 fn shared_memory_costs<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<(u64, u64)>
 where
-    F: Field,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
@@ -68,22 +68,20 @@ where
     if airs.is_empty() {
         return Some((0, 0));
     }
-    let mut log_degree = 0u8;
     let mut has_preprocessed = false;
     for air in airs {
         // Reject unrepresentable trace geometry before degree inference can allocate.
         let cost = air_memory_cost::<F, EF, _>(air, params)?;
         has_preprocessed |= cost.has_preprocessed;
-        log_degree = log_degree.max(log_quotient_degree::<F, EF, _>(air));
     }
+    let quotient_chunks = multi_air.max_quotient_chunks()?;
     let extension_bytes = u64::try_from(size_of::<F>())
         .ok()?
         .checked_mul(u64::try_from(EF::DIMENSION).ok()?)?;
     let blowup = 1u64.checked_shl(u32::from(params.log_blowup()))?;
-    let quotient_degree = 1u64.checked_shl(u32::from(log_degree))?;
     // Three proof trees coexist. Each is built separately, so charge one leaf scratch buffer.
     let proof_bytes_per_max_row = extension_bytes
-        .checked_mul(quotient_degree)?
+        .checked_mul(u64::try_from(quotient_chunks).ok()?)?
         .checked_add(PROOF_LMCS_TREES_AT_PEAK * TREE_BYTES_PER_LEAF + EXTRA_LEAF_SCRATCH_BYTES)?
         .checked_mul(blowup)?;
     let setup_bytes_per_preprocessed_row = if has_preprocessed {
@@ -134,7 +132,7 @@ pub fn prover_peak_bytes<F, EF, MA>(
     params: &PcsParams,
 ) -> Option<u64>
 where
-    F: Field,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
@@ -162,7 +160,7 @@ pub(crate) fn max_any_height_for_budget<F, EF, MA>(
     params: &PcsParams,
 ) -> usize
 where
-    F: Field,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
 {
@@ -248,7 +246,7 @@ impl<const N: usize> ProverMemoryModel<N> {
     /// Returns `None` on arithmetic overflow or if the relation does not contain exactly `N` AIRs.
     pub fn from_multi_air<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<Self>
     where
-        F: Field,
+        F: TwoAdicField,
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
     {
@@ -323,11 +321,11 @@ impl<const N: usize> ProvingBudget<N> {
 #[cfg(test)]
 mod tests {
     use p3_field::PrimeCharacteristicRing;
-    use p3_matrix::dense::RowMajorMatrix;
 
     use super::*;
     use crate::{
-        air::{AirKernel, BaseAir, LiftedAirBuilder, WindowAccess},
+        air::{Air, AirSpec, AssertionSink, Frame, Inputs},
+        log_quotient_degree,
         testing::configs::{Felt, QuadFelt},
     };
 
@@ -338,46 +336,31 @@ mod tests {
         constraint_degree: u64,
     }
 
-    impl BaseAir<Felt> for TestAir {
-        fn width(&self) -> usize {
-            self.width
+    impl Air<Felt> for TestAir {
+        fn spec(&self) -> AirSpec<'_, Felt> {
+            AirSpec {
+                main_width: self.width,
+                aux_width: self.aux_width,
+                num_public_values: 0,
+                num_challenges: 0,
+                num_exports: 0,
+                preprocessed: (self.preprocessed_width > 0).then_some(
+                    crate::air::PreprocessedSpec {
+                        width: self.preprocessed_width,
+                        log_height: 3,
+                    },
+                ),
+                periodic_columns: Default::default(),
+            }
         }
 
-        fn preprocessed_width(&self) -> usize {
-            self.preprocessed_width
-        }
-
-        fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-            panic!("memory estimation must not allocate preprocessed traces")
-        }
-    }
-
-    impl LiftedAir<Felt, QuadFelt> for TestAir {
-        fn log_preprocessed_height(&self) -> Option<u8> {
-            (self.preprocessed_width > 0).then_some(3)
-        }
-
-        fn num_randomness(&self) -> usize {
-            0
-        }
-
-        fn aux_width(&self) -> usize {
-            self.aux_width
-        }
-
-        fn num_aux_values(&self) -> usize {
-            0
-        }
-    }
-
-    impl AirKernel<Felt, QuadFelt> for TestAir {
-        type Prepared<E> = ();
-
-        fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
-
-        fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-            let value: AB::Expr = builder.main().current_slice()[0].into();
-            builder.assert_zero(value.exp_u64(self.constraint_degree));
+        fn eval<S: AssertionSink<F = Felt>>(
+            &self,
+            frame: &Frame<'_, S>,
+            _: Inputs<'_, S>,
+            sink: &mut S,
+        ) {
+            sink.assert_zero(frame.main.current[0].exp_u64(self.constraint_degree));
         }
     }
 
@@ -484,7 +467,7 @@ mod tests {
                 air.constraint_degree = degree;
             }
             assert_eq!(
-                multi_air.airs.each_ref().map(log_quotient_degree::<Felt, QuadFelt, _>),
+                multi_air.airs.each_ref().map(log_quotient_degree::<Felt, _>),
                 log_quotient_degrees
             );
             assert_eq!(estimate(&multi_air, [16, 8], &params(3)), Some(expected));

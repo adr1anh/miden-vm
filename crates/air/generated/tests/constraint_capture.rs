@@ -7,27 +7,16 @@
 //! carries no dev-dependency on `miden-air`, keeping the release order acyclic:
 //! `miden-constraint-compiler` → `miden-ace` → `miden-air`.
 
-use miden_air_definitions::vm::{AIRS, BaseAir, Felt};
+use miden_air_definitions::vm::AIRS;
 use miden_constraint_compiler::ir::{Class, Graph, Leaf, Node, capture, capture_into, op_counts};
-use miden_core::field::QuadFelt;
-use miden_stark::air::LiftedAir;
+use miden_stark::air::{Air, AirKernel, AirWitness};
 
 #[test]
 fn generated_adapter_preserves_authored_air_layout() {
     for handwritten in AIRS {
         let air = miden_air::vm::MidenAir(handwritten);
-        assert_eq!(
-            BaseAir::<Felt>::preprocessed_width(&handwritten),
-            BaseAir::<Felt>::preprocessed_width(&air),
-        );
-        assert_eq!(
-            LiftedAir::<Felt, QuadFelt>::log_preprocessed_height(&handwritten),
-            LiftedAir::<Felt, QuadFelt>::log_preprocessed_height(&air),
-        );
-        assert_eq!(
-            BaseAir::<Felt>::preprocessed_trace(&handwritten),
-            BaseAir::<Felt>::preprocessed_trace(&air),
-        );
+        assert_eq!(handwritten.spec(), air.kernel_spec());
+        assert_eq!(handwritten.preprocessed_trace(), air.preprocessed_trace());
     }
 }
 
@@ -37,10 +26,7 @@ fn capture_is_deterministic() {
         let (g1, c1) = capture(&air);
         let (g2, c2) = capture(&air);
         assert_eq!(g1, g2);
-        assert_eq!(c1.base_roots, c2.base_roots);
-        assert_eq!(c1.ext_roots, c2.ext_roots);
-        assert_eq!(c1.base_global_indices, c2.base_global_indices);
-        assert_eq!(c1.ext_global_indices, c2.ext_global_indices);
+        assert_eq!(c1.roots, c2.roots);
     }
 }
 
@@ -73,8 +59,7 @@ fn shared_builder_capture_gives_equal_roots() {
         let c1 = capture_into(&air, &mut b);
         let len_after_first = b.len();
         let c2 = capture_into(&air, &mut b);
-        assert_eq!(c1.base_roots, c2.base_roots);
-        assert_eq!(c1.ext_roots, c2.ext_roots);
+        assert_eq!(c1.roots, c2.roots);
         // The second capture must not create a single new node.
         assert_eq!(b.len(), len_after_first);
     }
@@ -120,13 +105,10 @@ fn classes_are_sound() {
 }
 
 #[test]
-fn roots_and_indices_are_parallel_and_nonempty() {
+fn every_air_has_extension_assertions() {
     for air in AIRS {
         let (_, c) = capture(&air);
-        assert_eq!(c.base_roots.len(), c.base_global_indices.len());
-        assert_eq!(c.ext_roots.len(), c.ext_global_indices.len());
-        assert!(!c.base_roots.is_empty() || !c.ext_roots.is_empty());
-        assert!(!c.ext_roots.is_empty());
+        assert!(c.extension_roots().next().is_some());
     }
 }
 

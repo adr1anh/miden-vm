@@ -1,21 +1,9 @@
 //! Illustrates the per-AIR quotient-degree optimization.
 //!
-//! Compares per-AIR quotient degrees against a common maximum degree using
-//! [`OverrideConstraintDegree`]. The low-degree AIR uses its own quotient domain before its
-//! quotient is lifted to the common commitment domain.
-//!
-//! Runs `prove` with two AIRs:
-//! - Synthetic Core AIR: width 72, max constraint degree 9 (so `D = 8`).
-//! - Synthetic Chip AIR: width 72, max constraint degree 5 (so `D = 4`).
-//!
-//! Two variants:
-//! - **Baseline**: both AIRs are forced to `constraint_degree = 9` (so `D = 8`). Chip's constraints
-//!   are evaluated on `chip_height * 8` points (the full target domain) rather than its natural
-//!   `chip_height * 4`.
-//! - **Optimized**: Core forced to `constraint_degree = 9` (`D = 8`), Chip to `constraint_degree =
-//!   5` (`D = 4`). Chip evaluates on its native domain (size `chip_height * 4`), divides by the
-//!   native vanishing polynomial, and `upsample_evals` lifts the resulting quotient to the target
-//!   (`chip_height * 8`).
+//! Core uses eight quotient chunks. Chip normally uses four and upsamples to eight.
+//! The baseline adds one redundant degree-nine constraint to Chip so its analyzed
+//! quotient also needs eight chunks. Both runs prove the same recurrence on the
+//! same traces. The baseline evaluates one extra assertion per point.
 //!
 //! Run:
 //! ```bash
@@ -25,18 +13,16 @@
 
 #[path = "support/eidos.rs"]
 mod eidos;
-use std::{borrow::Cow, time::Instant};
+use std::time::Instant;
 
 use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
     GenericStarkConfig, ProverInstance,
-    air::{
-        AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees,
-        LiftedAir, LiftedAirBuilder, WindowAccess,
-    },
+    air::{Air, AirSpec, AirWitness, AssertionSink, AuxTrace, AuxTraceInputs, Frame, Inputs},
+    log_quotient_degree,
     testing::{MultiAir, PcsParams, ProverStatement, Statement},
 };
-use p3_field::{Algebra, ExtensionField, PrimeCharacteristicRing};
+use p3_field::{ExtensionField, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use tracing_subscriber::EnvFilter;
 
@@ -53,82 +39,43 @@ const WIDTH: usize = 72;
 /// work without changing trace semantics or constraint degree.
 const CONSTRAINTS_PER_COLUMN: usize = 20;
 
-/// Per-row transition kind used by the benchmark AIR.
-#[derive(Clone, Copy, Debug)]
-enum BenchAirKind {
-    Core,
-    Chip,
-}
-
-impl BenchAirKind {
-    fn log2_hi(self) -> usize {
-        match self {
-            BenchAirKind::Core => 3,
-            BenchAirKind::Chip => 2,
-        }
-    }
-
-    fn recurrence_power(self) -> u64 {
-        match self {
-            BenchAirKind::Core => 9,
-            BenchAirKind::Chip => 5,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
 struct BenchAir {
-    kind: BenchAirKind,
+    power: u64,
+    widen_quotient: bool,
 }
 
-impl BaseAir<Felt> for BenchAir {
-    fn width(&self) -> usize {
-        WIDTH
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for BenchAir {
-    fn num_randomness(&self) -> usize {
-        1
-    }
-
-    fn aux_width(&self) -> usize {
-        1
+impl Air<Felt> for BenchAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: WIDTH,
+            aux_width: 1,
+            num_public_values: 0,
+            num_challenges: 1,
+            num_exports: 0,
+            preprocessed: None,
+            periodic_columns: Default::default(),
+        }
     }
 
-    fn num_aux_values(&self) -> usize {
-        0
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for BenchAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let main = builder.main();
-        let (local, next) = (main.current_slice().to_vec(), main.next_slice().to_vec());
-        let log2_hi = self.kind.log2_hi();
-
-        // Main recurrence on every column: `next[c] = local[c]^(2^log2_hi + 1)`.
-        // Duplicate the constraint `CONSTRAINTS_PER_COLUMN` times to densify eval work
-        // without changing the trace or the max constraint degree.
+    fn eval<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+    ) {
+        // Repeat the same recurrence to increase evaluation work without changing its degree.
         for _ in 0..CONSTRAINTS_PER_COLUMN {
-            for c in 0..WIDTH {
-                let x: AB::Expr = local[c].into();
-                let x_hi: AB::Expr = x.exp_power_of_2(log2_hi);
-                builder.when_transition().assert_eq(next[c].into(), x_hi * x);
+            for (local, next) in frame.main.current.iter().zip(frame.main.next) {
+                sink.when(frame.transition()).assert_eq(next.clone(), local.exp_u64(self.power));
             }
         }
-
-        // Aux constraint: `aux_local == challenge`, trivial degree-1 identity.
-        let aux = builder.permutation();
-        let aux_local = aux.current_slice().to_vec();
-        let challenge = builder.permutation_randomness()[0];
-        let aux_expr: AB::ExprEF = aux_local[0].into();
-        let challenge_expr: AB::ExprEF = challenge.into();
-        builder.assert_eq_ext(aux_expr, challenge_expr);
+        if self.widen_quotient {
+            // The original recurrence already vanishes, so weighting it preserves the trace.
+            let x = &frame.main.current[0];
+            let residual = frame.main.next[0].clone() - x.exp_u64(self.power);
+            sink.when(frame.transition()).assert_zero(residual * x.exp_u64(4));
+        }
+        sink.assert_eq_ext(frame.aux.current[0].clone(), inputs.challenge(0));
     }
 }
 
@@ -145,97 +92,12 @@ impl AirWitness<Felt> for BenchAir {
     }
 }
 
-/// Test wrapper that forces [`AirKernel::constraint_degree`] to a chosen value
-/// (quotient chunking — and hence `log_quotient_degree` — is derived from it).
-///
-/// Delegates everything else to the inner AIR. Used by this bench to toggle between
-/// the baseline (force every AIR to the global-max degree) and the optimized path
-/// (each AIR at its natural degree).
-///
-/// Overriding *higher* than the AIR actually needs is safe: the prover/verifier just
-/// use a larger quotient domain than necessary. Overriding *lower* than needed would
-/// produce an invalid proof.
-#[derive(Clone, Copy, Debug)]
-struct OverrideConstraintDegree<A> {
-    inner: A,
-    constraint_degree: usize,
-}
-
-/// Constraint degree that yields `log_quotient_degree == l`:
-/// `log2_ceil(((1 << l) + 1) - 1) == log2_ceil(1 << l) == l`.
-fn constraint_degree_for_log_qd(l: usize) -> usize {
-    (1 << l) + 1
-}
-
-impl<A: BaseAir<Felt>> BaseAir<Felt> for OverrideConstraintDegree<A> {
-    fn width(&self) -> usize {
-        self.inner.width()
-    }
-    fn num_public_values(&self) -> usize {
-        self.inner.num_public_values()
-    }
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        self.inner.periodic_columns()
-    }
-}
-
-impl<A: LiftedAir<Felt, QuadFelt>> LiftedAir<Felt, QuadFelt> for OverrideConstraintDegree<A> {
-    fn num_randomness(&self) -> usize {
-        self.inner.num_randomness()
-    }
-    fn aux_width(&self) -> usize {
-        self.inner.aux_width()
-    }
-    fn num_aux_values(&self) -> usize {
-        self.inner.num_aux_values()
-    }
-}
-
-impl<A: AirKernel<Felt, QuadFelt>> AirKernel<Felt, QuadFelt> for OverrideConstraintDegree<A> {
-    type Prepared<E> = A::Prepared<E>;
-
-    fn prepare<B: Algebra<Felt>, E: Algebra<B>>(
-        &self,
-        inputs: miden_stark::air::UniformInputs<'_, B, E>,
-    ) -> Self::Prepared<E> {
-        self.inner.prepare(inputs)
-    }
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(
-        &self,
-        builder: &mut AB,
-        data: &Self::Prepared<AB::ExprEF>,
-    ) {
-        self.inner.eval(builder, data)
-    }
-
-    fn constraint_degree(&self) -> ConstraintDegrees
-    where
-        Self: Sized,
-    {
-        ConstraintDegrees { base: self.constraint_degree, ext: 0 }
-    }
-}
-
-impl<A: AirWitness<Felt>> AirWitness<Felt> for OverrideConstraintDegree<A> {
-    fn build_aux_trace<EF: ExtensionField<Felt>>(
-        &self,
-        inputs: AuxTraceInputs<'_, Felt, EF>,
-    ) -> AuxTrace<EF> {
-        self.inner.build_aux_trace(inputs)
-    }
-}
-
-// -----------------------------------------------------------------------------
-// MultiAir (trivial: constant-challenge aux column for each trace)
-// -----------------------------------------------------------------------------
-
 struct BenchMultiAir {
-    airs: Vec<OverrideConstraintDegree<BenchAir>>,
+    airs: Vec<BenchAir>,
 }
 
 impl MultiAir<Felt, QuadFelt> for BenchMultiAir {
-    type Air = OverrideConstraintDegree<BenchAir>;
+    type Air = BenchAir;
 
     fn airs(&self) -> &[Self::Air] {
         &self.airs
@@ -284,27 +146,17 @@ fn bench_pcs_params() -> PcsParams {
     .expect("valid PCS params")
 }
 
-fn run_prove(
-    label: &str,
-    core_log_qd: usize,
-    chip_log_qd: usize,
-    core_height: usize,
-    chip_height: usize,
-) {
+fn run_prove(label: &str, widen_chip: bool, core_height: usize, chip_height: usize) {
     let config =
         GenericStarkConfig::new(bench_pcs_params(), test_lmcs(), Dft::default(), test_challenger());
 
-    let core_air = OverrideConstraintDegree {
-        inner: BenchAir { kind: BenchAirKind::Core },
-        constraint_degree: constraint_degree_for_log_qd(core_log_qd),
-    };
-    let chip_air = OverrideConstraintDegree {
-        inner: BenchAir { kind: BenchAirKind::Chip },
-        constraint_degree: constraint_degree_for_log_qd(chip_log_qd),
-    };
-
-    let core_trace = generate_trace(BenchAirKind::Core.recurrence_power(), core_height);
-    let chip_trace = generate_trace(BenchAirKind::Chip.recurrence_power(), chip_height);
+    let core_air = BenchAir { power: 9, widen_quotient: false };
+    let chip_air = BenchAir { power: 5, widen_quotient: widen_chip };
+    let core_trace = generate_trace(core_air.power, core_height);
+    let chip_trace = generate_trace(chip_air.power, chip_height);
+    let core_log_qd = log_quotient_degree(&core_air);
+    let chip_log_qd = log_quotient_degree(&chip_air);
+    assert_eq!((core_log_qd, chip_log_qd), (3, if widen_chip { 3 } else { 2 }));
 
     let statement =
         Statement::new(BenchMultiAir { airs: vec![core_air, chip_air] }, Vec::new(), Vec::new())
@@ -343,11 +195,6 @@ fn main() {
     let core_height = 1 << 14;
     let chip_height = 1 << 16;
 
-    // Baseline: force both AIRs to report log_qd = 3 (global max). Chip loses the
-    // optimization and evaluates on chip_height*8 points directly, no upsample.
-    run_prove("baseline (no upsample)", 3, 3, core_height, chip_height);
-
-    // Optimized: Core at natural log_qd=3, Chip at natural log_qd=2. Chip evaluates
-    // on chip_height*4 points natively, then upsamples to chip_height*8.
-    run_prove("optimized (upsample fires)", 3, 2, core_height, chip_height);
+    run_prove("baseline (no upsample)", true, core_height, chip_height);
+    run_prove("optimized (upsample fires)", false, core_height, chip_height);
 }

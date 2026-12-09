@@ -61,29 +61,24 @@ use core::array;
 use miden_core::{
     Felt,
     deferred::DEFERRED_AND_DOMAIN,
-    field::{ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{ExtensionField, PrimeCharacteristicRing},
 };
 use miden_precompiles::{CurveId, CurvePrecompile, UintDomain, UintPrecompile};
 use miden_stark::{
     air,
-    air::{
-        AirKernel, AirWitness, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
-        LiftedAirBuilder,
-    },
-    lookup::{
-        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
-        eval_lookup_builder,
-    },
+    air::{Air, AirSpec, AirWitness, AssertionSink as _, AuxTrace, AuxTraceInputs},
+    lookup::{Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup},
 };
 use p3_field::Dup;
 
 use crate::precompiles::{
+    air::chiplet_spec,
     ec::{
         EcPointMsg,
         add::EcGroupAddMsg,
         msm::{MsmClaimTermMsg, MsmExprMsg},
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     transcript::{
         binding::{BindingMsg, ValueTag},
@@ -387,21 +382,15 @@ const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [2, 2, 2, 1, 1, 1, 2, 2];
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TranscriptEvalAir;
 
-impl BaseAir<Felt> for TranscriptEvalAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for TranscriptEvalAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            num_public_values: NUM_PUBLIC_VALUES,
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 
-    fn num_public_values(&self) -> usize {
-        NUM_PUBLIC_VALUES
-    }
-}
-
-// LIFTED AIR — local constraints
-// ================================================================================================
-
-impl crate::equations::Equations for TranscriptEvalAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
         inputs: air::Inputs<'_, AB>,
@@ -682,31 +671,7 @@ impl crate::equations::Equations for TranscriptEvalAir {
             .assert_zero(continues * (group_next_const - group_local));
 
         // Evaluate this AIR's LogUp relations through the shared adapter.
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for TranscriptEvalAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 

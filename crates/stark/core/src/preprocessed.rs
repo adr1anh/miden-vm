@@ -1,13 +1,13 @@
 //! Preprocessed data: the fixed per-AIR matrices and their committed LDE tree.
 //!
 //! Preprocessed columns are *fixed circuit data* (lookup tables, selectors)
-//! declared by [`LiftedAir::spec`], materialized by [`BaseAir::preprocessed_trace`] and committed
-//! at setup. The prover holds the raw matrices plus their LDE tree (the
+//! declared by [`AirKernel::kernel_spec`], materialized by [`AirWitness::preprocessed_trace`] and
+//! committed at setup. The prover holds the raw matrices plus their LDE tree (the
 //! [`Preprocessed`] bundle, which can be borrowed across proofs); the
 //! verifier holds the commitment together with AIR definitions that declare each table's
 //! width and native height. Both the root and the AIR definitions are trusted setup inputs.
 //!
-//! [`Preprocessed::build`] caches the by-value [`BaseAir::preprocessed_trace`]
+//! [`Preprocessed::build`] caches the by-value [`AirWitness::preprocessed_trace`]
 //! evals and builds the aligned LDE tree using the supplied STARK config. The
 //! resulting bundle is tied to that config's PCS blowup and LMCS alignment.
 //! `validate_preprocessed` checks a bundle against a prover statement and
@@ -24,7 +24,7 @@ use tracing::trace_span;
 
 use crate::{
     StarkConfig,
-    air::{BaseAir, LiftedAir, MultiAir, ProverStatement, Statement, log2_strict_u8},
+    air::{AirKernel, AirWitness, MultiAir, ProverStatement, Statement, log2_strict_u8},
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, LmcsTree, tree_indices::TreeIndices},
     order::{ShapeError, TraceOrder},
@@ -52,7 +52,7 @@ where
     L: Lmcs<F = F>,
 {
     /// Per-AIR raw preprocessed matrices in instance order; `None` where the
-    /// AIR declares none. The cached [`BaseAir::preprocessed_trace`] evals —
+    /// AIR declares none. The cached [`AirWitness::preprocessed_trace`] evals —
     /// `preprocessed_trace` re-allocates on every call, so they are computed
     /// once here and retained for validation, auxiliary-trace construction,
     /// and `check_constraints`.
@@ -69,7 +69,7 @@ where
     /// Build the preprocessed bundle from a statement's AIRs, or `None` when no
     /// AIR declares preprocessed columns.
     ///
-    /// Calls [`BaseAir::preprocessed_trace`] once per AIR (caching the by-value
+    /// Calls [`AirWitness::preprocessed_trace`] once per AIR (caching the by-value
     /// result), then LDEs the declared matrices — sorted height-ascending,
     /// tiebroken by AIR index, the committed trace order both sides reproduce —
     /// and builds the aligned tree.
@@ -82,6 +82,7 @@ where
     where
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
+        MA::Air: AirWitness<F>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
         let traces: Vec<Option<RowMajorMatrix<F>>> = statement
@@ -89,7 +90,7 @@ where
             .iter()
             .enumerate()
             .map(|(air_idx, air)| {
-                let spec = air.spec();
+                let spec = air.kernel_spec();
                 spec.validate().unwrap_or_else(|err| panic!("AIR {air_idx}: {err}"));
                 let trace = air.preprocessed_trace();
                 spec.assert_fixed_shape(air_idx, trace.as_ref());
@@ -211,13 +212,13 @@ where
 
     // Validate fixed preprocessing heights before reconstructing the table-to-AIR mapping.
     let heights: Vec<usize> = main_traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &heights)?;
-    let preprocessed_trace_to_air = trace_order.preprocessed_air_for_trace_index::<F, EF, _>(airs);
-    let air_to_preprocessed_trace = trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs);
+    let trace_order = TraceOrder::from_trace_heights::<F, _>(airs, &heights)?;
+    let preprocessed_trace_to_air = trace_order.preprocessed_air_for_trace_index::<F, _>(airs);
+    let air_to_preprocessed_trace = trace_order.preprocessed_trace_index_for_air::<F, _>(airs);
 
     // Raw cached matrices must line up with AIR declarations in instance order.
     for (air_idx, (air, raw_preprocessed)) in airs.iter().zip(&preprocessed.traces).enumerate() {
-        let spec = air.spec();
+        let spec = air.kernel_spec();
         let expected_presence = spec.preprocessed.is_some();
         let actual_presence = raw_preprocessed.is_some();
         if actual_presence != expected_presence {
@@ -268,7 +269,7 @@ where
     // widths against the current AIRs and LDE heights against the current main traces and blowup.
     for (preprocessed_trace_idx, &air_idx_u8) in preprocessed_trace_to_air.iter().enumerate() {
         let air_idx = air_idx_u8 as usize;
-        let expected_width = airs[air_idx].preprocessed_width();
+        let expected_width = airs[air_idx].kernel_spec().preprocessed_width();
         let committed_trace = &committed_traces[preprocessed_trace_idx];
         let actual_width = committed_trace.width();
         if actual_width != expected_width {

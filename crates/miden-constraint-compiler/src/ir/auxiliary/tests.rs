@@ -54,7 +54,7 @@ impl RegisterFixture {
             let equation = self.graph.op(Ext, Sub, lhs, Some(rhs)).0;
             roots.push(self.graph.op(Ext, Mul, self.update_filter, Some(equation)).0);
         }
-        beta_degree_bound(&self.graph.freeze(), &roots, &[], self.aux_width, &self.periodic)
+        beta_degree_bound(&self.graph.freeze(), roots, [], self.aux_width, &self.periodic)
     }
 }
 
@@ -213,7 +213,7 @@ fn lookup_assertions_must_match_with_multiplicity() {
     let cell = graph.leaf(Leaf::Aux { offset: 0, index: 0 });
 
     assert_eq!(
-        beta_degree_bound(&graph.freeze(), &[cell], &[cell, cell], 1, &[]),
+        beta_degree_bound(&graph.freeze(), [cell], [cell, cell], 1, &[]),
         Err("lookup capture mismatch")
     );
 }
@@ -231,7 +231,7 @@ fn lookup_guards_require_fixed_affine_coefficients() {
     let mixed = graph.op(Ext, Add, cell, Some(register)).0;
     let graph = graph.freeze();
 
-    let analyze_guard = |root, width| beta_degree_bound(&graph, &[cell, root], &[cell], width, &[]);
+    let analyze_guard = |root, width| beta_degree_bound(&graph, [cell, root], [cell], width, &[]);
     assert_eq!(analyze_guard(fixed_coefficient, 1), Ok(0));
     assert_eq!(
         analyze_guard(challenge_coefficient, 1),
@@ -252,8 +252,5 @@ fn degree_overflow_fails_closed() {
         power = graph.op(Ext, Mul, power, Some(power)).0;
     }
 
-    assert_eq!(
-        beta_degree_bound(&graph.freeze(), &[power], &[], 0, &[]),
-        Err("degree overflow")
-    );
+    assert_eq!(beta_degree_bound(&graph.freeze(), [power], [], 0, &[]), Err("degree overflow"));
 }

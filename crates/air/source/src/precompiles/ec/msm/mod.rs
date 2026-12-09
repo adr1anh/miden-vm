@@ -30,27 +30,25 @@
 
 use miden_core::{
     Felt,
-    field::{ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{ExtensionField, PrimeCharacteristicRing},
 };
 use miden_stark::{
     air,
-    air::{
-        AirKernel, AirWitness, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
-        LiftedAirBuilder,
-    },
+    air::{Air, AirSpec, AirWitness, AssertionSink as _, AuxTrace, AuxTraceInputs},
     lookup::{
         Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
-        LookupGroup, LookupMessage, eval_lookup_builder,
+        LookupGroup, LookupMessage,
     },
 };
 use p3_field::Dup;
 
 use crate::precompiles::{
+    air::chiplet_spec,
     ec::{
         EcGroupMsg, EcPointMsg,
         add::{EcGroupAddMsg, EcOnCurveCertMsg},
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
+    logup::frac_col,
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     uint::{UintValMsg, add::UintAddMsg, mul::UintMulMsg},
@@ -327,17 +325,15 @@ const TWO16: u32 = 1 << 16;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EcMsmAir;
 
-impl BaseAir<Felt> for EcMsmAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for EcMsmAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        chiplet_spec(NUM_MAIN_COLS, AUX_WIDTH)
     }
-}
 
-impl crate::equations::Equations for EcMsmAir {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         let local = frame.main.current;
@@ -547,31 +543,7 @@ impl crate::equations::Equations for EcMsmAir {
         builder.assert_zero(endo_mint * (cert_val - cert_base - AB::Expr::ONE - cert_diff));
 
         // Phase 2: LogUp.
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for EcMsmAir {
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        AUX_WIDTH
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for EcMsmAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 

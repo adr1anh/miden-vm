@@ -14,7 +14,7 @@ use miden_constraint_compiler::{
     ir::{Graph, capture, capture_into},
     testing::{assert_concrete_evaluation, constraint_degrees, eval_graph},
 };
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 
 const SEEDS: [u64; 4] =
     [0x243f6a8885a308d3, 0x13198a2e03707344, 0xa4093822299f31d0, 0x082efa98ec4e6c89];
@@ -24,12 +24,10 @@ fn handwritten_and_generated_are_distinct_captures() {
     for air in ChipletAir::all() {
         let mut builder = Graph::builder();
         let handwritten = capture_into(&air.definition(), &mut builder);
-        let generated = capture_into(&air, &mut builder);
+        let generated = miden_constraint_compiler::testing::record_into(&air, &mut builder);
         let _ = builder.freeze();
-        let differs = handwritten.base_roots != generated.base_roots
-            || handwritten.ext_roots != generated.ext_roots;
         assert!(
-            differs,
+            handwritten.roots != generated.roots,
             "{air:?} handwritten and generated evaluators captured identically: the drift \
              oracles would be comparing the generated evaluator against itself"
         );
@@ -40,9 +38,10 @@ fn handwritten_and_generated_are_distinct_captures() {
 fn generated_evaluators_match_handwritten_values() {
     for air in ChipletAir::all() {
         let (hand_graph, hand) = capture(&air.definition());
-        let (gen_graph, generated) = capture(&air);
-        assert_eq!(hand.base_global_indices, generated.base_global_indices);
-        assert_eq!(hand.ext_global_indices, generated.ext_global_indices);
+        let mut graph = Graph::builder();
+        let generated = miden_constraint_compiler::testing::record_into(&air, &mut graph);
+        let gen_graph = graph.freeze();
+        assert_eq!(hand.roots.len(), generated.roots.len());
 
         assert_eq!(
             constraint_degrees(&air.definition()),
@@ -55,17 +54,9 @@ fn generated_evaluators_match_handwritten_values() {
             assert_concrete_evaluation(&air.definition(), &hand_graph, &hand, seed);
             let hand_values = eval_graph(&hand_graph, seed);
             let gen_values = eval_graph(&gen_graph, seed);
-            // (handwritten root, generated root) with its global constraint
-            // index, base constraints then ext.
-            let pairs = hand
-                .base_roots
-                .iter()
-                .zip(&generated.base_roots)
-                .zip(hand.base_global_indices.iter())
-                .chain(
-                    hand.ext_roots.iter().zip(&generated.ext_roots).zip(&hand.ext_global_indices),
-                );
-            for ((h, g), global) in pairs {
+            for (global, ((hc, h), (gc, g))) in hand.roots.iter().zip(&generated.roots).enumerate()
+            {
+                assert_eq!(hc, gc, "constraint {global} class");
                 assert_eq!(
                     hand_values[h.index()],
                     gen_values[g.index()],
@@ -100,12 +91,13 @@ fn evaluator_timing() {
 }
 
 #[test]
-fn generated_degrees_match_handwritten() {
+fn generated_widths_and_degrees_match_handwritten() {
     use miden_stark::air::{AirKernel, ConstraintDegrees};
     for air in ChipletAir::all() {
+        assert_eq!(air.trace_widths(), air.0.trace_widths());
         assert_eq!(
-            <ChipletAir as AirKernel<Felt, QuadFelt>>::constraint_degree(&air),
-            ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air.definition())
+            air.constraint_degree(),
+            ConstraintDegrees::from_air::<Felt, _>(&air.definition())
         );
     }
 }

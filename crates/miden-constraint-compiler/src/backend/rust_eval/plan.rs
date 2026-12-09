@@ -79,7 +79,7 @@ impl<'g> Plan<'g> {
                 _ => {},
             }
         }
-        for root in constraints.base_roots.iter().chain(&constraints.ext_roots) {
+        for &(_, root) in &constraints.roots {
             uses[root.index()] += 1;
         }
         // Cached terms are inputs to row evaluation, even when used by only one graph node.

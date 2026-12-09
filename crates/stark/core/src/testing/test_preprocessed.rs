@@ -3,7 +3,7 @@
 //! These exercise the real preprocessed path: the commitment is observed
 //! first, the tree is opened via the PCS, and the per-AIR window is fed to the
 //! constraint folders. Preprocessed content is served through
-//! [`BaseAir::preprocessed_trace`]; the prover bundles it via
+//! [`AirWitness::preprocessed_trace`]; the prover bundles it via
 //! [`Preprocessed::build`] + [`ProverInstance::new`], and the verifier receives
 //! the commitment via [`VerifierInstance::new`] and native table heights from the AIRs.
 
@@ -17,15 +17,15 @@ use crate::{
     Preprocessed, PreprocessedValidationError, ProverInstance, ShapeError, VerifierError,
     VerifierInstance,
     air::{
-        AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder,
-        LiftedAir, LiftedAirBuilder, MultiAir, ProverStatement, Statement, WindowAccess,
-        log2_strict_u8,
+        Air, AirKernel, AirSpec, AirWitness, AssertionSink, AuxTrace, AuxTraceInputs, Frame,
+        Inputs, MultiAir, PreprocessedSpec, ProverStatement, Statement, log2_strict_u8,
     },
     check_constraints,
     pcs::params::PcsParams,
     proof::{StarkOutput, StarkProof},
     testing::configs::goldilocks_poseidon2::{
-        Felt, Lmcs, PackedQuadFelt, QuadFelt, TestConfig, test_challenger, test_config,
+        Felt, Lmcs, PackedQuadFelt, QuadFelt, TestConfig, TestMultiAir, test_challenger,
+        test_config,
     },
 };
 
@@ -33,216 +33,86 @@ use crate::{
 // AIR fixtures
 // ---------------------------------------------------------------------------
 
-/// AIR with a preprocessed column carrying the row index `0, 1, 2, …`, served
-/// by value through [`BaseAir::preprocessed_trace`].
-///
-/// Constraints (gated so symbolic degree ≥ 2): first row `main[0] ==
-/// preprocessed[0]`; transition `Δmain == Δpreprocessed` (uses the
-/// preprocessed window non-trivially); first row `aux[0] == challenge`.
+/// Keep the declaration separate so tests can supply a malformed fixed matrix.
 #[derive(Clone, Debug)]
-struct RowCounterAir {
+struct FixedTable {
     preprocessed: RowMajorMatrix<Felt>,
-    declared_width: usize,
-    declared_log_height: Option<u8>,
+    declared: PreprocessedSpec,
 }
 
-impl RowCounterAir {
+impl FixedTable {
     fn new(preprocessed: RowMajorMatrix<Felt>) -> Self {
         Self {
-            declared_width: preprocessed.width(),
-            declared_log_height: Some(log2_strict_u8(preprocessed.height())),
+            declared: PreprocessedSpec {
+                width: preprocessed.width(),
+                log_height: log2_strict_u8(preprocessed.height()),
+            },
             preprocessed,
         }
     }
 }
 
-impl BaseAir<Felt> for RowCounterAir {
-    fn width(&self) -> usize {
-        1
-    }
-    fn num_public_values(&self) -> usize {
-        0
-    }
-    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        Some(self.preprocessed.clone())
-    }
-    fn preprocessed_width(&self) -> usize {
-        self.declared_width
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        self.declared_log_height
-    }
-
-    fn aux_width(&self) -> usize {
-        1
-    }
-    fn num_randomness(&self) -> usize {
-        1
-    }
-    fn num_aux_values(&self) -> usize {
-        0
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for RowCounterAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let main = builder.main();
-        let local_main: AB::Expr = main.current_slice()[0].into();
-        let next_main: AB::Expr = main.next_slice()[0].into();
-
-        let preproc = builder.preprocessed();
-        let local_preproc: AB::Expr = preproc.current_slice()[0].into();
-        let next_preproc: AB::Expr = preproc.next_slice()[0].into();
-
-        let aux = builder.permutation();
-        let aux_local: AB::ExprEF = aux.current_slice()[0].into();
-        let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
-
-        builder.when_first_row().assert_eq(local_main.clone(), local_preproc.clone());
-        builder
-            .when_transition()
-            .assert_eq(next_main - local_main, next_preproc - local_preproc);
-        builder.when_first_row().assert_eq_ext(aux_local, challenge);
-    }
-}
-
-impl AirWitness<Felt> for RowCounterAir {
-    fn build_aux_trace<EF: ExtensionField<Felt>>(
-        &self,
-        inputs: AuxTraceInputs<'_, Felt, EF>,
-    ) -> AuxTrace<EF> {
-        build_aux(inputs.main.height(), inputs.challenges)
-    }
-}
-
-/// AIR with no preprocessed columns. Transition `next == local²`.
-#[derive(Clone, Copy, Debug)]
-struct ConstantAir;
-
-impl BaseAir<Felt> for ConstantAir {
-    fn width(&self) -> usize {
-        1
-    }
-    fn num_public_values(&self) -> usize {
-        0
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for ConstantAir {
-    fn aux_width(&self) -> usize {
-        1
-    }
-    fn num_randomness(&self) -> usize {
-        1
-    }
-    fn num_aux_values(&self) -> usize {
-        0
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for ConstantAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let main = builder.main();
-        let local: AB::Expr = main.current_slice()[0].into();
-        let next: AB::Expr = main.next_slice()[0].into();
-
-        let aux = builder.permutation();
-        let aux_local: AB::ExprEF = aux.current_slice()[0].into();
-        let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
-
-        builder.when_transition().assert_eq(next, local.clone() * local);
-        builder.when_first_row().assert_eq_ext(aux_local, challenge);
-    }
-}
-
-impl AirWitness<Felt> for ConstantAir {
-    fn build_aux_trace<EF: ExtensionField<Felt>>(
-        &self,
-        inputs: AuxTraceInputs<'_, Felt, EF>,
-    ) -> AuxTrace<EF> {
-        build_aux(inputs.main.height(), inputs.challenges)
-    }
-}
-
-/// Heterogeneous AIR for mixed-instance tests.
 #[derive(Clone, Debug)]
-enum MixedAir {
-    Constant(ConstantAir),
-    RowCounter(RowCounterAir),
+enum TestAir {
+    /// No fixed columns. The main trace squares at each step.
+    Squaring,
+    /// The main trace starts at the fixed column's first value and follows its increments.
+    RowCounter(FixedTable),
 }
 
-impl BaseAir<Felt> for MixedAir {
-    fn width(&self) -> usize {
-        1
+impl Air<Felt> for TestAir {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: 1,
+            aux_width: 1,
+            num_public_values: 0,
+            num_challenges: 1,
+            num_exports: 0,
+            preprocessed: match self {
+                Self::Squaring => None,
+                Self::RowCounter(table) => Some(table.declared),
+            },
+            periodic_columns: Default::default(),
+        }
     }
-    fn num_public_values(&self) -> usize {
-        0
+
+    fn eval<S: AssertionSink<F = Felt>>(
+        &self,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+    ) {
+        let main = frame.main.current[0].clone();
+        let next = frame.main.next[0].clone();
+        match self {
+            Self::Squaring => sink.when(frame.transition()).assert_eq(next, main.square()),
+            Self::RowCounter(_) => {
+                let fixed = frame.preprocessed.current[0].clone();
+                sink.when(frame.first_row()).assert_eq(main.clone(), fixed.clone());
+                sink.when(frame.transition())
+                    .assert_eq(next - main, frame.preprocessed.next[0].clone() - fixed);
+            },
+        }
+        sink.when(frame.first_row())
+            .assert_eq_ext(frame.aux.current[0].clone(), inputs.challenge(0));
     }
+}
+
+impl AirWitness<Felt> for TestAir {
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
         match self {
-            Self::Constant(_) => None,
-            Self::RowCounter(a) => a.preprocessed_trace(),
-        }
-    }
-    fn preprocessed_width(&self) -> usize {
-        match self {
-            Self::Constant(_) => 0,
-            Self::RowCounter(a) => a.preprocessed_width(),
-        }
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for MixedAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        match self {
-            Self::Constant(a) => a.log_preprocessed_height(),
-            Self::RowCounter(a) => a.log_preprocessed_height(),
+            Self::Squaring => None,
+            Self::RowCounter(table) => Some(table.preprocessed.clone()),
         }
     }
 
-    fn aux_width(&self) -> usize {
-        1
-    }
-    fn num_randomness(&self) -> usize {
-        1
-    }
-    fn num_aux_values(&self) -> usize {
-        0
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for MixedAir {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        match self {
-            Self::Constant(a) => a.eval(builder, &()),
-            Self::RowCounter(a) => a.eval(builder, &()),
-        }
-    }
-}
-
-impl AirWitness<Felt> for MixedAir {
     fn build_aux_trace<EF: ExtensionField<Felt>>(
         &self,
         inputs: AuxTraceInputs<'_, Felt, EF>,
     ) -> AuxTrace<EF> {
-        match self {
-            Self::Constant(a) => a.build_aux_trace(inputs),
-            Self::RowCounter(a) => a.build_aux_trace(inputs),
+        AuxTrace {
+            columns: RowMajorMatrix::new(vec![inputs.challenges[0]; inputs.main.height()], 1),
+            exports: Vec::new(),
         }
     }
 }
@@ -250,20 +120,6 @@ impl AirWitness<Felt> for MixedAir {
 // ---------------------------------------------------------------------------
 // MultiAir + helpers
 // ---------------------------------------------------------------------------
-
-/// Minimal [`MultiAir`] over a homogeneous AIR list.
-#[derive(Clone, Debug)]
-struct PreprocMultiAir<A> {
-    airs: Vec<A>,
-}
-
-impl<A: AirKernel<Felt, QuadFelt>> MultiAir<Felt, QuadFelt> for PreprocMultiAir<A> {
-    type Air = A;
-
-    fn airs(&self) -> &[A] {
-        &self.airs
-    }
-}
 
 fn row_index_trace(height: usize) -> RowMajorMatrix<Felt> {
     RowMajorMatrix::new((0..height).map(|r| Felt::from_u64(r as u64)).collect(), 1)
@@ -273,7 +129,7 @@ fn shifted_row_index_trace(height: usize) -> RowMajorMatrix<Felt> {
     RowMajorMatrix::new((0..height).map(|r| Felt::from_u64((r + 1) as u64)).collect(), 1)
 }
 
-/// Trace satisfying [`ConstantAir`]'s `next == local²` transition.
+/// Trace satisfying [`TestAir::Squaring`]'s `next == local²` transition.
 fn squaring_trace(height: usize) -> RowMajorMatrix<Felt> {
     let mut values = Vec::with_capacity(height);
     let mut current = Felt::from_u64(2);
@@ -284,33 +140,27 @@ fn squaring_trace(height: usize) -> RowMajorMatrix<Felt> {
     RowMajorMatrix::new(values, 1)
 }
 
-/// Constant aux trace `[challenge; height]`, matching every fixture AIR.
-fn build_aux<EF: ExtensionField<Felt>>(height: usize, challenges: &[EF]) -> AuxTrace<EF> {
-    AuxTrace {
-        columns: RowMajorMatrix::new(vec![challenges[0]; height], 1),
-        exports: Vec::new(),
-    }
-}
-
 /// Build a prover statement with fixed public inputs for the fixture AIRs.
-fn prover_statement<A: AirKernel<Felt, QuadFelt>>(
+fn prover_statement<A: AirKernel<Felt>>(
     airs: Vec<A>,
     traces: Vec<RowMajorMatrix<Felt>>,
-) -> ProverStatement<Felt, QuadFelt, PreprocMultiAir<A>> {
+) -> ProverStatement<Felt, QuadFelt, TestMultiAir<A>> {
     let inputs = airs
         .iter()
         .enumerate()
-        .filter(|(_, air)| air.num_public_values() != 0)
-        .map(|(i, air)| (i, vec![Felt::from_usize(i + 3); air.num_public_values()]))
+        .filter_map(|(i, air)| {
+            let count = air.kernel_spec().num_public_values;
+            (count != 0).then(|| (i, vec![Felt::from_usize(i + 3); count]))
+        })
         .collect();
-    let statement = Statement::new(PreprocMultiAir { airs }, inputs, vec![]).expect("statement");
+    let statement = Statement::new(TestMultiAir { airs }, inputs, vec![]).expect("statement");
     ProverStatement::new(statement, traces).expect("prover statement")
 }
 
 fn row_counter_statement(
     traces: Vec<RowMajorMatrix<Felt>>,
-) -> ProverStatement<Felt, QuadFelt, PreprocMultiAir<RowCounterAir>> {
-    let airs = traces.iter().cloned().map(RowCounterAir::new).collect();
+) -> ProverStatement<Felt, QuadFelt, TestMultiAir<TestAir>> {
+    let airs = traces.iter().cloned().map(FixedTable::new).map(TestAir::RowCounter).collect();
     prover_statement(airs, traces)
 }
 
@@ -324,7 +174,7 @@ fn prove_with_preprocessed<MA>(
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: AirWitness<Felt>,
-    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt>>::Prepared<PackedQuadFelt>: Sync,
 {
     let preprocessed = Preprocessed::build(ps.statement(), config).expect("has preprocessed");
     let prover_instance =
@@ -359,7 +209,7 @@ fn prove_verify_reparse<MA>(ps: ProverStatement<Felt, QuadFelt, MA>)
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: AirWitness<Felt>,
-    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt>>::Prepared<PackedQuadFelt>: Sync,
 {
     let config = test_config();
     let (output, preprocessed, statement) = prove_with_preprocessed(&config, ps);
@@ -392,10 +242,7 @@ fn single_air_with_preprocessed() {
 fn mixed_airs_preprocessed_at_index_1() {
     let height = 8;
     let ps = prover_statement(
-        vec![
-            MixedAir::Constant(ConstantAir),
-            MixedAir::RowCounter(RowCounterAir::new(row_index_trace(height))),
-        ],
+        vec![TestAir::Squaring, TestAir::RowCounter(FixedTable::new(row_index_trace(height)))],
         vec![squaring_trace(height), row_index_trace(height)],
     );
 
@@ -405,9 +252,9 @@ fn mixed_airs_preprocessed_at_index_1() {
 #[test]
 fn rejects_width_mismatch() {
     let height = 8;
-    let mut air = RowCounterAir::new(row_index_trace(height));
-    air.declared_width = 2;
-    let ps = prover_statement(vec![air], vec![row_index_trace(height)]);
+    let mut table = FixedTable::new(row_index_trace(height));
+    table.declared.width = 2;
+    let ps = prover_statement(vec![TestAir::RowCounter(table)], vec![row_index_trace(height)]);
     let config = test_config();
 
     let setup = row_counter_statement(vec![row_index_trace(height)]);
@@ -425,8 +272,10 @@ fn rejects_width_mismatch() {
 #[test]
 fn rejects_height_mismatch() {
     // Preprocessed matrix height (4) differs from the main trace height (8).
-    let ps =
-        prover_statement(vec![RowCounterAir::new(row_index_trace(4))], vec![row_index_trace(8)]);
+    let ps = prover_statement(
+        vec![TestAir::RowCounter(FixedTable::new(row_index_trace(4)))],
+        vec![row_index_trace(8)],
+    );
     let config = test_config();
 
     let preprocessed = Preprocessed::build(ps.statement(), &config).expect("has preprocessed");
@@ -539,32 +388,35 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
 #[test]
 #[should_panic(expected = "preprocessed matrix width for AIR 0 differs from its declaration")]
 fn setup_rejects_incorrect_declared_width() {
-    let mut air = RowCounterAir::new(row_index_trace(4));
-    air.declared_width = 2;
+    let mut table = FixedTable::new(row_index_trace(4));
+    table.declared.width = 2;
     let statement =
-        Statement::new(PreprocMultiAir { airs: vec![air] }, vec![], vec![]).expect("statement");
+        Statement::new(TestMultiAir { airs: vec![TestAir::RowCounter(table)] }, vec![], vec![])
+            .expect("statement");
     Preprocessed::build(&statement, &test_config());
 }
 
 #[test]
 #[should_panic(expected = "preprocessed matrix for AIR 0 has an incomplete row")]
 fn setup_rejects_incomplete_storage_before_height_division() {
-    let mut air = RowCounterAir::new(row_index_trace(4));
-    air.declared_width = 2;
-    air.preprocessed.width = 2;
-    air.preprocessed.values.resize(9, Felt::ZERO);
+    let mut table = FixedTable::new(row_index_trace(4));
+    table.declared.width = 2;
+    table.preprocessed.width = 2;
+    table.preprocessed.values.resize(9, Felt::ZERO);
     let statement =
-        Statement::new(PreprocMultiAir { airs: vec![air] }, vec![], vec![]).expect("statement");
+        Statement::new(TestMultiAir { airs: vec![TestAir::RowCounter(table)] }, vec![], vec![])
+            .expect("statement");
     Preprocessed::build(&statement, &test_config());
 }
 
 #[test]
 #[should_panic(expected = "preprocessed matrix height for AIR 0 differs from its declaration")]
 fn setup_rejects_incorrect_declared_height() {
-    let mut air = RowCounterAir::new(row_index_trace(4));
-    air.declared_log_height = Some(3);
+    let mut table = FixedTable::new(row_index_trace(4));
+    table.declared.log_height = 3;
     let statement =
-        Statement::new(PreprocMultiAir { airs: vec![air] }, vec![], vec![]).expect("statement");
+        Statement::new(TestMultiAir { airs: vec![TestAir::RowCounter(table)] }, vec![], vec![])
+            .expect("statement");
     Preprocessed::build(&statement, &test_config());
 }
 
@@ -572,12 +424,12 @@ fn setup_rejects_incorrect_declared_height() {
 fn reuses_setup_with_equal_table_heights_and_variable_main_height() {
     let config = test_config();
     let airs = vec![
-        MixedAir::Constant(ConstantAir),
-        MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))),
-        MixedAir::RowCounter(RowCounterAir::new(shifted_row_index_trace(4))),
+        TestAir::Squaring,
+        TestAir::RowCounter(FixedTable::new(row_index_trace(4))),
+        TestAir::RowCounter(FixedTable::new(shifted_row_index_trace(4))),
     ];
     let statement =
-        Statement::new(PreprocMultiAir { airs: airs.clone() }, vec![], vec![]).expect("statement");
+        Statement::new(TestMultiAir { airs: airs.clone() }, vec![], vec![]).expect("statement");
     let setup = Preprocessed::build(&statement, &config).expect("has preprocessed");
     for height in [2, 4, 8] {
         let ps = prover_statement(
@@ -617,10 +469,7 @@ fn preprocessed_with_short_nonlinear_air() {
     // The two-row squaring trace has a nonzero quotient. On wide SIMD targets this
     // checks that a partial pack writes its output, including without preprocessed columns.
     let ps = prover_statement(
-        vec![
-            MixedAir::Constant(ConstantAir),
-            MixedAir::RowCounter(RowCounterAir::new(row_index_trace(8))),
-        ],
+        vec![TestAir::Squaring, TestAir::RowCounter(FixedTable::new(row_index_trace(8)))],
         vec![squaring_trace(2), row_index_trace(8)],
     );
 
@@ -629,14 +478,11 @@ fn preprocessed_with_short_nonlinear_air() {
 
 #[test]
 fn preprocessed_shorter_than_max_trace() {
-    // The tallest AIR (ConstantAir, height 8) has no preprocessed columns, so the
+    // The tallest AIR (TestAir::Squaring, height 8) has no preprocessed columns, so the
     // tallest preprocessed trace (RowCounter, height 4) sits below the max trace
     // height. The PCS virtually lifts the shorter preprocessed tree.
     let ps = prover_statement(
-        vec![
-            MixedAir::Constant(ConstantAir),
-            MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))),
-        ],
+        vec![TestAir::Squaring, TestAir::RowCounter(FixedTable::new(row_index_trace(4)))],
         vec![squaring_trace(8), row_index_trace(4)],
     );
 
@@ -648,10 +494,7 @@ fn preprocessed_much_shorter_than_max_trace() {
     // Larger lift ratio: the preprocessed tree (height 2) is folded by 4 at query
     // time against a max trace height of 8.
     let ps = prover_statement(
-        vec![
-            MixedAir::Constant(ConstantAir),
-            MixedAir::RowCounter(RowCounterAir::new(row_index_trace(2))),
-        ],
+        vec![TestAir::Squaring, TestAir::RowCounter(FixedTable::new(row_index_trace(2)))],
         vec![squaring_trace(8), row_index_trace(2)],
     );
 
@@ -665,9 +508,9 @@ fn preprocessed_multiple_heights_below_max() {
     // both within-tree lifting and the global query fold.
     let ps = prover_statement(
         vec![
-            MixedAir::Constant(ConstantAir),
-            MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))),
-            MixedAir::RowCounter(RowCounterAir::new(row_index_trace(2))),
+            TestAir::Squaring,
+            TestAir::RowCounter(FixedTable::new(row_index_trace(4))),
+            TestAir::RowCounter(FixedTable::new(row_index_trace(2))),
         ],
         vec![squaring_trace(8), row_index_trace(4), row_index_trace(2)],
     );
@@ -679,7 +522,8 @@ fn preprocessed_multiple_heights_below_max() {
 #[derive(Clone, Debug)]
 struct CountedAir {
     extra_column: bool,
-    inner: MixedAir,
+    inner: TestAir,
+    specs: Arc<AtomicUsize>,
     materializations: Arc<AtomicUsize>,
     aux_calls: Arc<AtomicUsize>,
     borrowed_address: Arc<AtomicUsize>,
@@ -689,10 +533,11 @@ struct CountedAir {
 }
 
 impl CountedAir {
-    fn new(inner: MixedAir) -> Self {
+    fn new(inner: TestAir) -> Self {
         Self {
             inner,
             extra_column: false,
+            specs: Arc::new(AtomicUsize::new(0)),
             materializations: Arc::new(AtomicUsize::new(0)),
             aux_calls: Arc::new(AtomicUsize::new(0)),
             borrowed_address: Arc::new(AtomicUsize::new(0)),
@@ -709,39 +554,16 @@ struct CountedEvalData<E> {
     evaluations: AtomicUsize,
 }
 
-impl BaseAir<Felt> for CountedAir {
-    fn num_public_values(&self) -> usize {
-        1
-    }
-    fn width(&self) -> usize {
-        self.inner.width()
-    }
-    fn preprocessed_width(&self) -> usize {
-        self.inner.preprocessed_width()
-    }
-    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
-        self.materializations.fetch_add(1, Ordering::Relaxed);
-        self.inner.preprocessed_trace()
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for CountedAir {
-    fn log_preprocessed_height(&self) -> Option<u8> {
-        self.inner.log_preprocessed_height()
+impl AirKernel<Felt> for CountedAir {
+    fn kernel_spec(&self) -> AirSpec<'_, Felt> {
+        self.specs.fetch_add(1, Ordering::Relaxed);
+        AirSpec {
+            num_public_values: 1,
+            num_exports: 1,
+            ..self.inner.spec()
+        }
     }
 
-    fn aux_width(&self) -> usize {
-        self.inner.aux_width()
-    }
-    fn num_randomness(&self) -> usize {
-        self.inner.num_randomness()
-    }
-    fn num_aux_values(&self) -> usize {
-        1
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for CountedAir {
     type Prepared<E> = CountedEvalData<E>;
 
     fn prepare<B: Algebra<Felt>, E: Algebra<B>>(
@@ -756,33 +578,41 @@ impl AirKernel<Felt, QuadFelt> for CountedAir {
         }
     }
 
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(
+    fn eval_row<S: AssertionSink<F = Felt>>(
         &self,
-        builder: &mut AB,
-        data: &Self::Prepared<AB::ExprEF>,
+        frame: &Frame<'_, S>,
+        inputs: Inputs<'_, S>,
+        sink: &mut S,
+        data: &Self::Prepared<S::ExtExpr>,
     ) {
         self.prepared_evaluations.fetch_add(1, Ordering::Relaxed);
         let count = data.evaluations.fetch_add(1, Ordering::Relaxed) + 1;
         self.max_batch_evaluations.fetch_max(count, Ordering::Relaxed);
-        let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
-        let public: AB::Expr = builder.public_values()[0].into();
-        let aux: AB::ExprEF = builder.permutation_values()[0].clone().into();
-        // Compare cached inputs with the builder's values independently of preparation.
-        builder.assert_eq_ext(data.value.clone(), challenge.square() + aux * public);
-        self.inner.eval(builder, &());
+        // Compare the cached expression with an independent evaluation.
+        sink.assert_eq_ext(
+            data.value.clone(),
+            inputs.challenge(0).square() + inputs.export(0) * inputs.public(0),
+        );
+        self.inner.eval(frame, inputs, sink);
     }
 }
 
 impl AirWitness<Felt> for CountedAir {
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<Felt>> {
+        self.materializations.fetch_add(1, Ordering::Relaxed);
+        self.inner.preprocessed_trace()
+    }
+
     fn build_aux_trace<EF: ExtensionField<Felt>>(
         &self,
         inputs: AuxTraceInputs<'_, Felt, EF>,
     ) -> AuxTrace<EF> {
         let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
-        assert_eq!(preprocessed.is_some(), self.preprocessed_width() > 0);
+        let spec = self.kernel_spec();
+        assert_eq!(preprocessed.is_some(), spec.preprocessed.is_some());
         if let Some(trace) = preprocessed {
             assert_eq!(trace.height(), main.height());
-            assert_eq!(trace.width(), self.preprocessed_width());
+            assert_eq!(trace.width(), spec.preprocessed_width());
         }
         self.borrowed_address.store(
             preprocessed.map_or(0, |trace| trace.values.as_ptr() as usize),
@@ -799,25 +629,10 @@ impl AirWitness<Felt> for CountedAir {
 }
 
 #[test]
-fn inspecting_declared_shapes_does_not_build_fixed_matrices_or_witnesses() {
-    let air = CountedAir::new(MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))));
-    let spec = air.spec().into_owned();
-    assert_eq!(
-        spec.preprocessed,
-        Some(crate::air::PreprocessedSpec { width: 1, log_height: 2 })
-    );
-    assert_eq!((spec.num_public_values, spec.num_challenges, spec.num_exports), (1, 1, 1));
-    let collection = PreprocMultiAir { airs: vec![air.clone()] };
-    crate::air::debug::assert_multi_air_valid(&collection);
-    assert_eq!(air.materializations.load(Ordering::Relaxed), 0);
-    assert_eq!(air.aux_calls.load(Ordering::Relaxed), 0);
-    assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
-}
-
-#[test]
 fn symbolic_capture_prepares_non_default_data_once() {
-    let air = CountedAir::new(MixedAir::Constant(ConstantAir));
-    let counts = crate::air::ConstraintCounts::from_air::<Felt, QuadFelt, _>(&air);
+    let air = CountedAir::new(TestAir::Squaring);
+    let captured = crate::air::record_kernel::<Felt, Felt>(&air).unwrap();
+    let counts = captured.descriptor().analysis().counts();
     // The wrapper checks the cached expression in addition to the two inner constraints.
     assert_eq!(counts, crate::air::ConstraintCounts { base: 1, ext: 2 });
     assert_eq!(air.preparations.load(Ordering::Relaxed), 1);
@@ -826,8 +641,26 @@ fn symbolic_capture_prepares_non_default_data_once() {
 }
 
 #[test]
+fn plan_derives_layout_capacity_and_fixed_mapping_from_one_capture() {
+    let airs = [CountedAir::new(TestAir::RowCounter(FixedTable::new(row_index_trace(4))))];
+    let order = crate::order::TraceOrder::from_trace_heights::<Felt, _>(&airs, &[4]).unwrap();
+    let before = airs[0].specs.load(Ordering::Relaxed);
+    let mut layouts = Vec::new();
+    let plan = crate::plan::ExecutionPlan::<Felt>::new_with_layouts(&airs, &order, 3, |layout| {
+        layouts.push(layout);
+    })
+    .unwrap();
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(plan.preprocessed_trace_to_air, [0]);
+    assert_eq!(plan.air_to_preprocessed_trace, [Some(0)]);
+    assert_eq!(airs[0].specs.load(Ordering::Relaxed) - before, 1);
+    assert_eq!(airs[0].prepared_evaluations.load(Ordering::Relaxed), 1);
+    assert_eq!(airs[0].materializations.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn mismatched_pass_inputs_are_rejected_before_preparation() {
-    let air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    let air = CountedAir::new(TestAir::Squaring);
     // Each uniform input has exactly one element. Extra entries would otherwise be ignored
     // by this AIR's preparation, which only reads index zero.
     for [public, challenges, aux] in [[2, 1, 1], [1, 2, 1], [1, 1, 2]] {
@@ -847,13 +680,26 @@ fn mismatched_pass_inputs_are_rejected_before_preparation() {
 }
 
 #[test]
+fn inspecting_declared_shapes_does_not_build_fixed_matrices_or_witnesses() {
+    let air = CountedAir::new(TestAir::RowCounter(FixedTable::new(row_index_trace(4))));
+    let spec = air.kernel_spec().into_owned();
+    assert_eq!(spec.preprocessed, Some(PreprocessedSpec { width: 1, log_height: 2 }));
+    assert_eq!((spec.num_public_values, spec.num_challenges, spec.num_exports), (1, 1, 1));
+    let collection = TestMultiAir { airs: vec![air.clone()] };
+    crate::air::debug::assert_multi_air_valid(&collection);
+    assert_eq!(air.materializations.load(Ordering::Relaxed), 0);
+    assert_eq!(air.aux_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(air.preparations.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn prover_reuses_setup_and_evaluation_data() {
     // Include a missing table and different heights in an instance order unlike proof order.
     // The largest trace spans multiple parallel row batches.
     let airs: Vec<_> = [
-        MixedAir::Constant(ConstantAir),
-        MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))),
-        MixedAir::RowCounter(RowCounterAir::new(row_index_trace(2))),
+        TestAir::Squaring,
+        TestAir::RowCounter(FixedTable::new(row_index_trace(4))),
+        TestAir::RowCounter(FixedTable::new(row_index_trace(2))),
     ]
     .into_iter()
     .map(CountedAir::new)
@@ -900,7 +746,7 @@ fn prover_reuses_setup_and_evaluation_data() {
 #[test]
 #[should_panic(expected = "aux trace width mismatch")]
 fn checker_rejects_unused_auxiliary_column() {
-    let mut air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    let mut air = CountedAir::new(TestAir::Squaring);
     air.extra_column = true;
     let statement = prover_statement(vec![air], vec![squaring_trace(4)]);
     check_constraints(&statement, test_challenger());
@@ -909,7 +755,7 @@ fn checker_rejects_unused_auxiliary_column() {
 #[test]
 #[should_panic(expected = "aux trace width mismatch")]
 fn prover_rejects_unused_auxiliary_column() {
-    let mut air = CountedAir::new(MixedAir::Constant(ConstantAir));
+    let mut air = CountedAir::new(TestAir::Squaring);
     air.extra_column = true;
     let statement = prover_statement(vec![air], vec![squaring_trace(4)]);
     let config = test_config();
@@ -922,8 +768,8 @@ fn prover_rejects_unused_auxiliary_column() {
 #[test]
 fn constraint_checker_uses_prover_hooks() {
     for (inner, main) in [
-        (MixedAir::Constant(ConstantAir), squaring_trace(4)),
-        (MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))), row_index_trace(4)),
+        (TestAir::Squaring, squaring_trace(4)),
+        (TestAir::RowCounter(FixedTable::new(row_index_trace(4))), row_index_trace(4)),
     ] {
         let height = main.height();
         let air = CountedAir::new(inner);

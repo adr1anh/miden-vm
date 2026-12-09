@@ -7,10 +7,10 @@ use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, LookupFrame, eval_lookup_builder},
+    lookup::{BoundaryBuilder, Challenges, LookupFrame},
 };
 
-use super::{MidenAir, MidenAirBuilder, boundary::ReduceBoundaryBuilder};
+use super::boundary::ReduceBoundaryBuilder;
 use crate::vm::{
     constraints::{self, columns::ChipletCols, lookup::chiplet_air::ChipletLookupBuilder},
     logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
@@ -26,9 +26,9 @@ use crate::vm::{
 #[derive(Copy, Clone, Debug, Default)]
 pub struct ChipletsAir;
 
-impl crate::equations::Equations for ChipletsAir {
-    fn eval_constraints<B: air::AssertionSink<F = Felt>>(
-        &self,
+impl ChipletsAir {
+    pub(super) fn eval_constraints<B: air::AssertionSink<F = Felt>>(
+        self,
         frame: &air::Frame<'_, B>,
         _inputs: air::Inputs<'_, B>,
         sink: &mut B,
@@ -39,9 +39,7 @@ impl crate::equations::Equations for ChipletsAir {
             constraints::chiplets::selectors::build_chiplet_selectors(frame, sink, local, next);
         constraints::enforce_chiplets(frame, sink, local, next, &selectors);
     }
-}
 
-impl ChipletsAir {
     pub(super) fn width(self) -> usize {
         constraints::columns::NUM_CHIPLETS_COLS
     }
@@ -87,11 +85,6 @@ impl ChipletsAir {
         };
         constraints::lookup::miden_air::emit_chiplets_boundary(&mut reducer);
         reducer.finalize()
-    }
-
-    pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        crate::equations::evaluate(&self, builder);
-        eval_lookup_builder(builder, &MidenAir::Chiplets);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

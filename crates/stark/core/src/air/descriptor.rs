@@ -6,9 +6,9 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 use thiserror::Error;
 
 use super::{
-    AirSpec, SpecError,
+    AirKernel, AirSpec, ConstraintLayout, SpecError,
     analysis::{AirAnalysis, AnalysisError, analyze_with_identity},
-    capture::{Assertion, RawCapture, SymbolicSink, capture_raw_from_spec},
+    capture::{Assertion, RawCapture, SymbolicSink, capture_kernel, capture_raw_from_spec},
 };
 
 /// Validated shape, ordered analysis and structural identity for one immutable configuration.
@@ -59,6 +59,10 @@ impl<F: Field> AirDescriptor<F> {
         &self.analysis
     }
 
+    pub(crate) fn into_layout(self) -> ConstraintLayout {
+        self.analysis.into_layout()
+    }
+
     pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
@@ -83,6 +87,23 @@ impl<F: Field, EF: ExtensionField<F>> Capture<F, EF> {
     pub fn into_parts(self) -> (AirDescriptor<F>, Vec<Assertion<F, EF>>) {
         (self.descriptor, self.assertions)
     }
+}
+
+/// Record the authored equations using exactly one snapshot of the declared inputs.
+pub fn capture_air<F: TwoAdicField, EF: ExtensionField<F>>(
+    air: &impl super::Air<F>,
+) -> Result<Capture<F, EF>, DescriptorError> {
+    capture_from_spec(air.spec(), |frame, inputs, sink| air.eval(frame, inputs, sink))
+}
+
+/// Prepare and evaluate the kernel once over symbolic inputs, then check the emitted assertions.
+///
+/// This always records [`AirKernel::eval_row`], even if the kernel supplies a precomputed
+/// [`AirKernel::descriptor`]. See [`capture_from_spec`] for the field encoding contract.
+pub fn record_kernel<F: TwoAdicField, EF: ExtensionField<F>>(
+    air: &impl AirKernel<F>,
+) -> Result<Capture<F, EF>, DescriptorError> {
+    finish_capture(capture_kernel(air)?)
 }
 
 /// Capture a source without invoking its witness algorithm or fixed-matrix factory.

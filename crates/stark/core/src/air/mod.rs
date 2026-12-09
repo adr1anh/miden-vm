@@ -1,17 +1,15 @@
 //! AIR traits for the Miden lifted STARK protocol.
 //!
 //! This module provides:
-//! - [`LiftedAir`]: trace layout and [`AirSpec`] metadata
+//! - [`Air`]: authored [`AirSpec`] and equations
 //! - [`AirKernel`]: preparation and row evaluation
-//! - [`AirWitness`]: concrete auxiliary witness construction
-//! - [`LiftedAirBuilder`]: super-trait for constraint builders
+//! - [`AirWitness`]: fixed matrices and auxiliary witnesses
 //! - [`MultiAir`]: trusted statement definition for a multi-AIR proof
 //! - [`Statement`]: validated per-proof caller inputs over a `MultiAir`
 //! - [`ProverStatement`]: validated proving input — a `Statement` plus per-AIR main witness traces
 //! - [`debug`]: panic-based AIR structural checks for tests / setup
 
 mod analysis;
-mod builder;
 mod capture;
 mod contracts;
 pub mod debug;
@@ -28,70 +26,19 @@ mod statement;
 mod util;
 
 pub use analysis::{AirAnalysis, AnalysisError, ConstraintLayout};
-pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
 pub use capture::{Assertion, SymbolicSink};
 pub use contracts::{
-    AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees,
-    LiftedAir, MultiAir, ReductionError,
+    Air, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees,
+    MultiAir, ReductionError,
 };
-pub use descriptor::{AirDescriptor, Capture, DescriptorError, DescriptorParts, capture_from_spec};
+pub use descriptor::{
+    AirDescriptor, Capture, DescriptorError, DescriptorParts, capture_air, capture_from_spec,
+    record_kernel,
+};
 pub use encoding::StatementEncoding;
 pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
-// Re-export upstream p3-air types so downstream crates never need to depend on p3-air
-// directly.
-pub use p3_air::{
-    Air, AirBuilder, AirBuilderWithContext, BaseAir, ExtensionBuilder, FilteredAirBuilder,
-    PermutationAirBuilder, RowWindow, WindowAccess,
-};
 pub use session::EvaluationSession;
 pub use sink::{AssertionSink, Filtered};
 pub use spec::{AirSpec, PreprocessedSpec, SpecError};
 pub use statement::{InstanceError, ProverStatement, Statement};
 pub use util::{log2_ceil_u8, log2_strict_u8};
-
-/// Symbolic constraint analysis and AIR evaluation.
-pub mod symbolic {
-    use alloc::vec::Vec;
-
-    pub use p3_air::symbolic::*;
-    use p3_field::{Algebra, ExtensionField, Field};
-
-    use super::{AirBuilder, AirKernel, PermutationAirBuilder, UniformInputs};
-
-    /// Prepare and evaluate an AIR using the builder's symbolic inputs.
-    ///
-    /// The builder must have the layout declared by [`super::LiftedAir::air_layout`].
-    pub fn eval_air<F, EF, SEF>(
-        air: &impl AirKernel<F, EF>,
-        builder: &mut SymbolicAirBuilder<F, SEF>,
-    ) where
-        F: Field,
-        SEF: ExtensionField<F>,
-        SymbolicExpressionExt<F, SEF>: Algebra<SEF>,
-    {
-        let public_values: Vec<SymbolicExpression<F>> =
-            builder.public_values().iter().copied().map(Into::into).collect();
-        let challenges = builder
-            .permutation_randomness()
-            .iter()
-            .copied()
-            .map(Into::into)
-            .collect::<Vec<_>>();
-        let aux_values =
-            builder.permutation_values().iter().cloned().map(Into::into).collect::<Vec<_>>();
-        let session = super::EvaluationSession::bind(
-            air,
-            UniformInputs {
-                public_values: &public_values,
-                challenges: &challenges,
-                exports: &aux_values,
-            },
-        );
-        session.evaluate_builder(builder);
-    }
-}
-
-/// AIR constraint utility functions from upstream p3-air.
-pub mod utils {
-    pub use p3_air::utils::*;
-}
