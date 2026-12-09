@@ -3,7 +3,10 @@ use miden_ace::EXT_DEGREE;
 #[cfg(any(test, feature = "compiler"))]
 use miden_core::{Felt, field::QuadFelt};
 #[cfg(any(test, feature = "compiler"))]
-use miden_stark::air::{AirKernel, ConstraintCounts, ConstraintDegrees};
+use miden_stark::air::{
+    AirKernel,
+    symbolic::{SymbolicAirBuilder, SymbolicExpr, eval_air},
+};
 #[cfg(any(test, feature = "compiler"))]
 use p3_security::budget::{AirShape, LookupShape};
 
@@ -13,30 +16,36 @@ pub(crate) fn derive_air_shape<A: AirKernel<Felt, QuadFelt>>(
     lookup: LookupShape,
     alignment: usize,
 ) -> AirShape {
-    let constraints: usize = airs
-        .iter()
-        .map(|air| ConstraintCounts::from_air::<Felt, QuadFelt, _>(air).total())
-        .sum();
-    let degree = airs
-        .iter()
-        .map(|air| ConstraintDegrees::from_air::<Felt, QuadFelt, _>(air).max())
-        .max()
-        .unwrap_or(0);
+    assert!(!airs.is_empty(), "a relation must contain at least one AIR");
+    let mut constraints = 0;
+    let mut degree = 0;
+    let mut widths = 0;
+    for air in airs {
+        let spec = air.spec();
+        spec.validate().expect("valid source AIR");
+        let mut builder = SymbolicAirBuilder::<Felt>::new(spec.layout());
+        eval_air(air, &mut builder);
+        let base = builder.base_constraints();
+        let ext = builder.extension_constraints();
+        constraints += base.len() + ext.len();
+        degree = base
+            .iter()
+            .map(SymbolicExpr::degree_multiple)
+            .chain(ext.iter().map(SymbolicExpr::degree_multiple))
+            .fold(degree, usize::max);
+        widths += spec.preprocessed_width().next_multiple_of(alignment)
+            + spec.main_width.next_multiple_of(alignment)
+            + (EXT_DEGREE * spec.aux_width).next_multiple_of(alignment);
+    }
     let chunks = degree.saturating_sub(1).max(1).next_power_of_two();
-    let widths: usize = airs
-        .iter()
-        .map(|air| {
-            air.preprocessed_width().next_multiple_of(alignment)
-                + air.width().next_multiple_of(alignment)
-                + (2 * air.aux_width()).next_multiple_of(alignment)
-        })
-        .sum();
     AirShape {
         num_composed_constraints: (constraints + airs.len() - 1) as u32,
         max_constraint_degree: degree as u32,
         num_quotient_chunks: chunks as u32,
         max_combo: 2,
-        num_deep_terms: Some((widths + (2 * chunks).next_multiple_of(alignment) + 2) as u32),
+        num_deep_terms: Some(
+            (widths + (EXT_DEGREE * chunks).next_multiple_of(alignment)) as u32 + NUM_OOD_POINTS,
+        ),
         lookup: Some(lookup),
     }
 }
