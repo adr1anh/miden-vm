@@ -17,11 +17,56 @@ use p3_security::{
             QUERY_LABEL,
         },
     },
-    fixed,
     fri::FriRegime,
 };
 
 use crate::{grinding::GrindingSchedule, pcs::PcsParams};
+
+mod fixed;
+
+/// Number of fractional bits in the recursive estimator's Q16 encoding.
+pub const FIXED_POINT_FRACTIONAL_BITS: u32 = fixed::FRACTIONAL_BITS;
+/// One bit in the recursive estimator's Q16 encoding.
+pub const FIXED_POINT_ONE: u64 = fixed::ONE;
+/// Q16 upper bound on log₂(e) used by the recursive estimator.
+pub const LOG2_E: u64 = fixed::LOG2_E;
+
+/// A nonnegative security bound in bits, with 16 fractional bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(transparent)]
+pub struct FixedBits(u64);
+
+impl FixedBits {
+    /// Raw Q16 representation used by the recursive verifier.
+    pub const fn as_q16(self) -> u64 {
+        self.0
+    }
+
+    /// Whole security bits, rounded down.
+    pub const fn whole_bits(self) -> u32 {
+        fixed::to_bits(self.0)
+    }
+
+    /// Security bits including the fractional part.
+    pub const fn as_f64(self) -> f64 {
+        self.0 as f64 / fixed::ONE as f64
+    }
+}
+
+/// Conjectured security per FRI query over the quadratic extension of Goldilocks.
+/// The rate depends on the field size even when the challenger samples a subset.
+pub const fn bits_per_query(log_blowup: u8) -> FixedBits {
+    FixedBits(fixed::bits_per_query(log_blowup as u32, CHALLENGE_FIELD_BITS))
+}
+
+/// Upper bound on log₂(2 · (arity − 1)), the coefficient in the FRI folding error.
+///
+/// # Panics
+/// Panics if the log arity is outside the range supported by the PCS.
+pub const fn folding_coefficient(log_arity: u8) -> FixedBits {
+    let fold = crate::pcs::fri::fold::FriFold::new(log_arity).expect("unsupported FRI arity");
+    FixedBits(fixed::ceil_log2(2 * (fold.arity() as u64 - 1)))
+}
 
 /// Each column opens at the local and next points, `z` and `z * h`.
 pub const NUM_OOD_POINTS: u32 = 2;
@@ -245,7 +290,10 @@ fn security_report_with_hash(params: &ProofSecurityParameters) -> SecurityReport
     let report = p3_security::budget::security_report(&budget, &sampling_instance, air);
     let cap = instance.cap();
     let query_bits = u64::from(params.pcs.num_queries)
-        .saturating_mul(fixed::bits_per_query(params.pcs.log_blowup().into(), instance.field_bits))
+        .saturating_mul(p3_security::fixed::bits_per_query(
+            params.pcs.log_blowup().into(),
+            instance.field_bits,
+        ))
         .saturating_add(fixed::from_bits(params.grinding.pcs().query() as u32));
     SecurityReport::new((*report.terms()).map(|term| {
         match term.label {
