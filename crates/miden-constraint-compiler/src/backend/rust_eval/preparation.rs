@@ -24,7 +24,7 @@ impl<'g> PreparationPlan<'g> {
                 pending.push(id);
             }
         };
-        for &root in constraints.base_roots.iter().chain(&constraints.ext_roots) {
+        for &(_, root) in &constraints.roots {
             visit(root, &mut pending);
         }
         while let Some(id) = pending.pop() {
@@ -72,19 +72,8 @@ impl<'g> PreparationPlan<'g> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::ir::{GraphBuilder, OpCounts, OpKind};
-
-    fn constraints(base_roots: Vec<NodeId>, ext_roots: Vec<NodeId>) -> CapturedConstraints {
-        CapturedConstraints {
-            base_global_indices: (0..base_roots.len()).collect(),
-            ext_global_indices: (base_roots.len()..base_roots.len() + ext_roots.len()).collect(),
-            base_roots,
-            ext_roots,
-            naive_base: OpCounts::default(),
-            naive_ext: OpCounts::default(),
-        }
-    }
+    use super::{super::tests::constraints, *};
+    use crate::ir::{GraphBuilder, OpKind};
 
     #[test]
     fn slots_cover_live_boundaries_in_graph_order() {

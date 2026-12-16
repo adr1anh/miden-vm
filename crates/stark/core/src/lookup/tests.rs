@@ -12,9 +12,8 @@ use super::{
 };
 use crate::{
     air::{
-        AirKernel, AirWitness, Assertion, AssertionSink, AuxTrace, AuxTraceInputs, BaseAir, Frame,
-        Inputs, LiftedAir, LiftedAirBuilder, UniformInputs, capture_from_spec,
-        native::SymbolicExpr, with_builder_frame,
+        Air, AirSpec, AirWitness, Assertion, AssertionSink, AuxTrace, AuxTraceInputs, Frame,
+        Inputs, capture_air, native::SymbolicExpr,
     },
     testing::configs::goldilocks_poseidon2::{Felt, QuadFelt, prove_and_verify},
 };
@@ -77,38 +76,20 @@ impl<LB: LookupBuilder> LookupAir<LB> for Counter {
     }
 }
 
-impl BaseAir<Felt> for Counter {
-    fn width(&self) -> usize {
-        1
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for Counter {
-    fn num_randomness(&self) -> usize {
-        2
-    }
-
-    fn aux_width(&self) -> usize {
-        3
+impl Air<Felt> for Counter {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            main_width: 1,
+            aux_width: 3,
+            num_public_values: 0,
+            num_challenges: 2,
+            num_exports: 1,
+            preprocessed: None,
+            periodic_columns: Default::default(),
+        }
     }
 
-    fn num_aux_values(&self) -> usize {
-        1
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for Counter {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: UniformInputs<'_, B, E>) {}
-
-    fn eval<B: LiftedAirBuilder<F = Felt>>(&self, builder: &mut B, _: &()) {
-        with_builder_frame(0, builder, |frame, inputs, sink| self.equations(frame, inputs, sink));
-    }
-}
-
-impl Counter {
-    fn equations<S: AssertionSink<F = Felt>>(
+    fn eval<S: AssertionSink<F = Felt>>(
         &self,
         frame: &Frame<'_, S>,
         inputs: Inputs<'_, S>,
@@ -184,10 +165,7 @@ fn expression_lookup_matches_independent_fractions_across_chunks_and_wraparound(
 #[test]
 fn ordinary_equations_precede_the_logup_anchor_recurrence_and_fraction() {
     // Native symbolic inputs are non-Copy. The two declarations borrow the same x.
-    let capture = capture_from_spec::<Felt, QuadFelt>(Counter.spec(), |frame, inputs, sink| {
-        Counter.equations(frame, inputs, sink);
-    })
-    .unwrap();
+    let capture = capture_air::<Felt, QuadFelt>(&Counter).unwrap();
     use Assertion::{Base, Extension};
     let [
         Base(counter),

@@ -2,7 +2,7 @@
 
 use miden_core::{Felt, field::ExtensionField};
 use miden_stark::{
-    air::{AuxTrace, AuxTraceInputs, LiftedAir},
+    air::{Air, AuxTrace, AuxTraceInputs},
     lookup::{LookupAir, ProverLookupBuilder, build_logup_aux_trace},
 };
 
@@ -10,14 +10,14 @@ use super::fill_aux_register;
 
 /// Both VM and PVM compression witnesses reserve a register after their lookup prefix.
 /// The lookup-only interface has no fingerprint register and uses the LogUp driver directly.
-pub(crate) fn build_aux_trace<A, EF, LayoutEF>(
+pub(crate) fn build_aux_trace<A, EF>(
     air: &A,
     inputs: AuxTraceInputs<'_, Felt, EF>,
     register_column: usize,
 ) -> AuxTrace<EF>
 where
     EF: ExtensionField<Felt>,
-    A: LiftedAir<Felt, LayoutEF>,
+    A: Air<Felt>,
     for<'a> A: LookupAir<ProverLookupBuilder<'a, Felt, EF>>,
 {
     let mut aux = build_logup_aux_trace(air, inputs);
@@ -32,7 +32,7 @@ mod tests {
         utils::RowMajorMatrix,
     };
     use miden_stark::{
-        air::{AirWitness, BaseAir},
+        air::AirWitness,
         lookup::{Challenges, accumulate_slow, build_lookup_fractions},
     };
 
@@ -62,8 +62,13 @@ mod tests {
             crate::precompiles::relations::MAX_MESSAGE_WIDTH,
             crate::precompiles::relations::NUM_BUS_IDS,
         );
-        let fractions =
-            build_lookup_fractions(&PvmEidos, &main, None, &PvmEidos.periodic_columns(), &encoding);
+        let fractions = build_lookup_fractions(
+            &PvmEidos,
+            &main,
+            None,
+            &PvmEidos.spec().periodic_columns,
+            &encoding,
+        );
         let (expected, sigma) = accumulate_slow(&fractions);
         let actual = PvmEidos.build_aux_trace(inputs);
         assert_eq!(actual.columns.width, 20);

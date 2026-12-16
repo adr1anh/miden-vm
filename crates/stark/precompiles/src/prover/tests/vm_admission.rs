@@ -21,7 +21,9 @@ use crate::prover::{
 
 fn assert_transcript_rejects(main: &RowMajorMatrix<Felt>, inputs: Vec<Felt>) {
     assert_local_rejects_inputs(TranscriptEvalAir, main, inputs.clone());
-    assert_local_rejects_inputs(ChipletAir::TRANSCRIPT_EVAL, main, inputs);
+    super::assert_constraint_failure(|| {
+        check_local_inputs(ChipletAir::TRANSCRIPT_EVAL, main, inputs)
+    });
 }
 
 fn catalogue_traces() -> SessionTraces {

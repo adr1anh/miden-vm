@@ -45,6 +45,14 @@ impl<F: Field, EF: ExtensionField<F>> AssertionSink for SymbolicSink<F, EF> {
     }
 }
 
+pub(super) fn capture_kernel<F: Field, EF: ExtensionField<F>>(
+    air: &impl super::AirKernel<F>,
+) -> Result<RawCapture<F, EF>, SpecError> {
+    capture_raw_from_spec(air.kernel_spec(), |frame, inputs, sink| {
+        super::EvaluationSession::from_validated(air, inputs).eval(frame, sink);
+    })
+}
+
 /// Evaluate a declaration over symbolic inputs in a single pass.
 pub(super) fn capture_raw_from_spec<F, EF>(
     spec: AirSpec<'_, F>,

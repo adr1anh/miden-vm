@@ -1,16 +1,15 @@
 //! Authored Core AIR constraints and lookup bindings.
 
-use alloc::vec::Vec;
 use core::borrow::Borrow;
 
 use miden_core::{Felt, WORD_SIZE, field::ExtensionField};
 use miden_stark::{
     air,
     air::ReductionError,
-    lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame, eval_lookup_builder},
+    lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame},
 };
 
-use super::{MidenAir, MidenAirBuilder, boundary::ReduceBoundaryBuilder};
+use super::boundary::ReduceBoundaryBuilder;
 use crate::vm::{
     constraints::{
         self,
@@ -29,9 +28,9 @@ use crate::vm::{
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CoreAir;
 
-impl crate::equations::Equations for CoreAir {
-    fn eval_constraints<B: air::AssertionSink<F = Felt>>(
-        &self,
+impl CoreAir {
+    pub(super) fn eval_constraints<B: air::AssertionSink<F = Felt>>(
+        self,
         frame: &air::Frame<'_, B>,
         inputs: air::Inputs<'_, B>,
         sink: &mut B,
@@ -43,15 +42,9 @@ impl crate::equations::Equations for CoreAir {
         constraints::enforce_core(frame, sink, local, next, &op_flags);
         constraints::public_inputs::enforce_main(frame, inputs, sink, local);
     }
-}
 
-impl CoreAir {
     pub(super) fn width(self) -> usize {
         constraints::columns::NUM_CORE_COLS
-    }
-
-    pub(super) fn periodic_columns(self) -> Vec<Vec<Felt>> {
-        Vec::new()
     }
 
     pub(super) fn aux_width(self) -> usize {
@@ -91,11 +84,6 @@ impl CoreAir {
         };
         constraints::lookup::miden_air::emit_core_boundary(&mut reducer);
         reducer.finalize()
-    }
-
-    pub(super) fn eval<AB: MidenAirBuilder>(self, builder: &mut AB) {
-        crate::equations::evaluate(&self, builder);
-        eval_lookup_builder(builder, &MidenAir::Core);
     }
 
     pub(super) fn lookup_column_shape(self) -> &'static [usize] {

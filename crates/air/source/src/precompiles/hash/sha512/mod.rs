@@ -14,19 +14,16 @@ use alloc::{borrow::Cow, vec::Vec};
 
 use miden_core::{
     Felt,
-    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing},
 };
 use miden_stark::{
-    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{
-        Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupMessage,
-        eval_lookup_builder,
-    },
+    air::{Air, AirSpec, AirWitness, AuxTrace, AuxTraceInputs},
+    lookup::{Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupMessage},
 };
 use miden_utils_sync::LazyLock;
 
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
+    air::chiplet_spec,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
 };
 
@@ -100,21 +97,18 @@ static PERIODIC_COLUMNS: LazyLock<Vec<Vec<Felt>>> = LazyLock::new(|| {
     columns
 });
 
-impl BaseAir<Felt> for Sha512Air {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
+impl Air<Felt> for Sha512Air {
+    fn spec(&self) -> AirSpec<'_, Felt> {
+        AirSpec {
+            periodic_columns: Cow::Borrowed(PERIODIC_COLUMNS.as_slice()),
+            ..chiplet_spec(NUM_MAIN_COLS, NUM_AUX_COLS)
+        }
     }
 
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
-    }
-}
-
-impl crate::equations::Equations for Sha512Air {
-    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+    fn eval<AB: air::AssertionSink<F = Felt>>(
         &self,
         frame: &air::Frame<'_, AB>,
-        _inputs: air::Inputs<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
         builder: &mut AB,
     ) {
         let local = frame.main.current;
@@ -141,37 +135,7 @@ impl crate::equations::Equations for Sha512Air {
         // by compression cells, so the continuation bus below must carry state to the next block.
         let carry = io_act.dup() * (AB::Expr::ONE - io_periods[io::program::P_LAST].dup());
         io::eval_main_rows(frame, builder, &io_local, &io_next, io_periods, io_act, carry);
-    }
-}
-
-impl LiftedAir<Felt, QuadFelt> for Sha512Air {
-    fn max_periodic_length(&self) -> usize {
-        <compression::Sha512CompressionAir as LiftedAir<Felt, QuadFelt>>::max_periodic_length(
-            &compression::Sha512CompressionAir,
-        )
-    }
-
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-}
-
-impl AirKernel<Felt, QuadFelt> for Sha512Air {
-    type Prepared<E> = ();
-
-    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        crate::equations::evaluate(self, builder);
-        eval_lookup_builder(builder, self);
+        miden_stark::lookup::eval_lookup(self, frame, inputs, builder);
     }
 }
 
@@ -252,15 +216,16 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512Air {
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use miden_core::{Felt, field::QuadFelt};
+    use miden_core::Felt;
     use miden_stark::{
-        air::LiftedAir,
+        air::Air,
         lookup::{LookupAir, ValidationBuilder, validate_lookup},
     };
 
     fn validate_degrees<A>(air: A)
     where
-        A: LiftedAir<Felt, QuadFelt> + LookupAir<ValidationBuilder>,
+        A: Air<Felt>,
+        A: LookupAir<ValidationBuilder>,
     {
         validate_lookup(&air, &air.spec())
             .expect("SHA-512 lookup degree annotations must match their symbolic expressions");

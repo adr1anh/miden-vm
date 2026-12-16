@@ -4,7 +4,7 @@ use miden_air_definitions::{
     compiler::vm::{CapturedAir, CompiledRelation, LayoutKind},
     vm::AIRS,
 };
-use miden_constraint_compiler::backend::rust_eval::{AirEvaluator, emit_optimized_module};
+use miden_constraint_compiler::backend::{RustAir, RustModules, emit_rust};
 
 #[path = "build/precompiles.rs"]
 mod precompiles;
@@ -18,38 +18,10 @@ fn main() {
         fs::write(&path, contents)
             .unwrap_or_else(|err| panic!("failed to write {}: {err}", path.display()));
     };
-    let captured: Vec<_> = AIRS
-        .iter()
-        .copied()
-        .map(|air| (air, CapturedAir::new(&air).expect("capture VM AIR")))
-        .collect();
-    let labels: Vec<_> =
-        captured.iter().map(|(air, _)| format!("MidenAir::{}", air.name())).collect();
-    let evals: Vec<_> = captured
-        .iter()
-        .zip(&labels)
-        .map(|((air, captured), label)| AirEvaluator {
-            name: air.file_token(),
-            air_label: label,
-            graph: captured.graph(),
-            constraints: captured.constraints(),
-        })
-        .collect();
-    write("evaluators.rs", emit_optimized_module("", &evals));
-    let degree_arms = captured
-        .iter()
-        .map(|(air, captured)| {
-            format!("source::MidenAir::{} => {:?},", air.name(), captured.degrees())
-        })
-        .collect::<String>();
-    write(
-        "degrees.rs",
-        format!(
-            "fn generated_degrees(air: MidenAir) -> ConstraintDegrees {{ match air.0 {{ \
-             {degree_arms} }} }}"
-        ),
-    );
-    let airs: Vec<_> = captured.iter().map(|(_, air)| air).collect();
+    let captured: Vec<_> =
+        AIRS.iter().map(|air| CapturedAir::new(air).expect("capture VM AIR")).collect();
+    emit_registry(&AIRS, &captured, |air| air.file_token(), write);
+    let airs: Vec<_> = captured.iter().collect();
     let relation = CompiledRelation::from_captured(&airs, miden_crypto::hash::eidos::BLOCK_LEN)
         .expect("compile VM relation");
     write(
@@ -79,4 +51,53 @@ fn main() {
                 .collect::<Vec<_>>()
         ),
     );
+}
+
+/// Keep the small, allocation-free part of the captured metadata next to the lazy descriptor.
+fn emit_registry<A: std::fmt::Debug>(
+    airs: &[A],
+    captured: &[CapturedAir],
+    file_token: impl Fn(&A) -> &'static str,
+    write: impl Fn(&str, String),
+) {
+    use std::fmt::Write;
+
+    assert_eq!(airs.len(), captured.len());
+    let kernels: Vec<_> = airs
+        .iter()
+        .zip(captured)
+        .map(|(air, c)| {
+            let name = file_token(air);
+            RustAir {
+                name,
+                air_label: name,
+                capture: c.capture(),
+            }
+        })
+        .collect();
+    let RustModules { evaluators, descriptors: mut data } = emit_rust("", &kernels);
+    write("evaluators.rs", evaluators);
+    data.push_str(
+        "use crate::kernel::Metadata; use super::Source;
+        pub(super) fn get(air: Source) -> &'static Metadata { match air {",
+    );
+    for (air, item) in airs.iter().zip(&kernels) {
+        let spec = item.capture.descriptor().spec();
+        let widths = (spec.preprocessed_width(), spec.main_width, spec.aux_width);
+        let degrees = item.capture.descriptor().analysis().raw_degrees();
+        let token = item.name;
+        writeln!(
+            data,
+            "Source::{air:?} => {{
+            static VALUE: Metadata = Metadata {{
+                widths: {widths:?}, degrees: {degrees:?},
+                descriptor: miden_utils_sync::LazyLock::new(descriptor_{token}),
+            }};
+            &VALUE
+        }},"
+        )
+        .unwrap();
+    }
+    data.push_str("}}");
+    write("descriptors.rs", data);
 }

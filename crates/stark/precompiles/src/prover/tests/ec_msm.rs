@@ -20,7 +20,7 @@ use miden_core::{
 };
 use miden_precompiles::{CurveId, CurvePoint, phi_generator};
 use miden_stark::{
-    air::{ConstraintDegrees, LiftedAir},
+    air::{Air, ConstraintDegrees},
     lookup::{LookupAir, ProverLookupBuilder, validate_lookup},
 };
 
@@ -105,7 +105,7 @@ fn shape_and_degree_match_design() {
         &[2; 12],
     );
     assert_eq!(
-        ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air),
+        ConstraintDegrees::from_air::<Felt, _>(&air),
         ConstraintDegrees { base: 3, ext: 3 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 1);

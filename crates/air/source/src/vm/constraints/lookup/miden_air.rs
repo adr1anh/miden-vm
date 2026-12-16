@@ -100,7 +100,7 @@ mod tests {
         utils::{Matrix, RowMajorMatrix},
     };
     use miden_stark::{
-        air::{BaseAir, LiftedAir},
+        air::{Air, AirWitness},
         lookup::{Challenges, build_lookup_fractions, validate_lookup},
     };
 
@@ -159,8 +159,7 @@ mod tests {
     #[test]
     fn vm_lookup_declarations_match_their_specs() {
         for air in AIRS {
-            validate_lookup(&air, &LiftedAir::<Felt, QuadFelt>::spec(&air))
-                .unwrap_or_else(|err| panic!("{air:?}: {err}"));
+            validate_lookup(&air, &air.spec()).unwrap_or_else(|err| panic!("{air:?}: {err}"));
         }
         assert_eq!(
             crate::vm::constraints::lookup::and8_lookup_air::AND8_LOOKUP_COLUMN_SHAPE,
