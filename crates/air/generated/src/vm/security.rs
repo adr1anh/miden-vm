@@ -8,7 +8,7 @@
 use miden_core::proof::HashFunction;
 /// Types describing the generated AIR and lookup shapes.
 pub use miden_stark::security::{AirShape, LookupShape};
-use miden_stark::security::{CHALLENGE_FIELD_BITS, EIDOS_CHALLENGE_SAMPLE_BITS, InstanceShape};
+use miden_stark::security::{CHALLENGE_FIELD_BITS, EIDOS_CHALLENGE_SAMPLE_BITS, NUM_OOD_POINTS};
 use p3_security::fixed;
 
 use crate::vm::config;
@@ -59,7 +59,7 @@ pub const BITS_PER_QUERY: u64 =
 pub const COLLISION_RESISTANCE: u32 = HashFunction::Eidos.collision_resistance();
 
 /// Upper bound on every reported level, in fixed point.
-pub const SECURITY_CAP: u64 = deployed_instance(0).cap();
+pub const SECURITY_CAP: u64 = fixed::from_bits(COLLISION_RESISTANCE);
 
 /// Q16 upper bound on the log2 of the lookup round's error coefficient.
 pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::ceil_log2(
@@ -79,13 +79,10 @@ pub(crate) const COMPOSITION_COEFFICIENT: u64 =
 /// height-independent coefficient, so `OOD_BASE - log_max_height` stays a lower bound on the
 /// round.
 pub const OOD_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
+    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + NUM_OOD_POINTS as u64);
 
 /// Q16 upper bound on the log2 of the DEEP round's error coefficient.
-pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_deep_terms {
-    Some(n) => n as u64,
-    None => 0,
-});
+pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(AIR_SHAPE.num_deep_terms as u64);
 
 /// Q16 upper bound on the log2 of the FRI folding round's error coefficient.
 pub const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << config::LOG_FOLDING_ARITY) - 1));
@@ -124,21 +121,8 @@ pub const DEEP_BASE: u64 = EIDOS_CHALLENGE_SAMPLE_BITS - DEEP_COEFFICIENT;
 pub const FOLDING_BASE: u64 =
     EIDOS_CHALLENGE_SAMPLE_BITS - FOLDING_COEFFICIENT - fixed::from_bits(config::LOG_BLOWUP as u32);
 
-/// The instance shape of a deployed Miden VM proof at the given maximum AIR log height.
-const fn deployed_instance(log_max_height: u32) -> InstanceShape {
-    InstanceShape {
-        log_max_height,
-        field_bits: CHALLENGE_FIELD_BITS,
-        collision_resistance: COLLISION_RESISTANCE,
-    }
-}
-
 /// `log2(e)`, rounded up, in fixed point. Matches the common MASM estimator's `LOG2_E_FP`.
 pub const LOG2_E: u64 = fixed::LOG2_E;
 
-/// Number of lookup fractions `emit_core_boundary` emits unconditionally: the block-hash seed and
-/// the two log-deferred-root terminals.
-pub const CORE_BOUNDARY_LOOKUP_TERMS: u32 = 3;
-
-/// Number of lookup fractions contributed by the fixed boundary messages.
-pub const FIXED_LOOKUP_ERROR_TERMS: u32 = CORE_BOUNDARY_LOOKUP_TERMS;
+/// Lookup fractions for the block-hash seed and the two log-deferred-root terminals.
+pub const FIXED_LOOKUP_ERROR_TERMS: u32 = LOOKUP_SHAPE.fractions_per_proof;

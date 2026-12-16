@@ -43,7 +43,7 @@ pub enum PcsParamsError {
 /// Full folds must reach the remainder cap while keeping the coefficient bound at least one.
 /// Use [`Self::supports_every_trace_height`] to check this condition for all heights.
 /// The separate [`PcsGrinding`] supplies the difficulty of each fold.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PcsParams {
     /// Log₂ of the LDE blowup factor (LDE domain size / trace size).
     ///

@@ -586,7 +586,14 @@ where
     trees.push(quotient_committed.tree());
 
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
-        open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
+        open_with_channel::<
+            F,
+            EF,
+            SC::Lmcs,
+            RowMajorMatrix<F>,
+            _,
+            { crate::security::NUM_OOD_POINTS as usize },
+        >(
             *config.pcs(),
             grinding.pcs(),
             config.lmcs(),

@@ -1,40 +1,18 @@
 //! Native checks for the mathematics used by the common recursive security estimator.
 
 use miden_air::vm::{config, security as metadata};
-use miden_core::program::KernelDescriptor;
-use miden_stark::grinding::FoldingGrinding;
-use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
+use miden_core::{program::KernelDescriptor, proof::HashFunction};
+use miden_stark::security::{AirShape, LookupShape, ProofSecurityParameters, SecurityReport};
+use miden_vm_stark::security;
 use p3_security::{
-    budget::{
-        AirShape, LookupShape, SecurityReport,
-        report::{
-            COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL,
-            LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
-        },
+    budget::report::{
+        COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, LOOKUP_LABEL,
+        OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
     },
     fixed,
 };
 
-fn security_parameters(
-    protocol_params: ProtocolParams,
-    log_max_height: u32,
-    air_shape: AirShape,
-    num_lookup_boundary_terms: u32,
-) -> ProofSecurityParameters {
-    let mut parameters = security::proof_security_parameters(
-        &config::pcs_params(),
-        &config::grinding(),
-        log_max_height,
-        0,
-        metadata::COMMITMENT_ALIGNMENT,
-        miden_core::proof::HashFunction::Eidos,
-    );
-    parameters.protocol_params = protocol_params;
-    parameters.instance_shape.log_max_height = log_max_height;
-    parameters.air_shape = air_shape;
-    parameters.num_lookup_boundary_terms = num_lookup_boundary_terms;
-    parameters
-}
+use super::security::recursive_params;
 
 /// Checks the lookup slack bound at every coefficient and every remainder where either the exact
 /// or bounded fractional-bit decision can change.
@@ -143,30 +121,29 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
 /// out-of-domain, lookup, and FRI folding terms all depend on height.
 #[test]
 fn omitted_rounds_are_dominated_at_envelope_extremes() {
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
     let air_shape = AirShape {
         num_composed_constraints: 8192,
         max_constraint_degree: 9,
         num_quotient_chunks: 8,
-        max_combo: metadata::AIR_SHAPE.max_combo,
-        num_deep_terms: Some(8192),
+        num_deep_terms: 8192,
         lookup: Some(LookupShape {
             fractions_per_row: 1,
+            fractions_per_proof: 0,
             max_message_width: 255,
         }),
     };
 
     for log_max_height in 6..=29 {
         for (num_queries, query_pow_bits) in [(7, 0), (150, 31)] {
-            let protocol_params = ProtocolParams {
-                num_queries,
-                query_pow_bits,
-                deep_pow_bits: 0,
-                folding_grinding: FoldingGrinding::uniform(0),
-                ..base
-            };
-            let report = security_parameters(protocol_params, log_max_height, air_shape, 0)
-                .conjectured_security_report();
+            let (pcs, grinding) = recursive_params(num_queries, query_pow_bits, 0, 0);
+            let report = ProofSecurityParameters {
+                pcs,
+                grinding,
+                hash_fn: HashFunction::Eidos,
+                log_max_height,
+                air: air_shape,
+            }
+            .conjectured_security_report();
             let lookup = report
                 .terms()
                 .iter()
@@ -235,50 +212,39 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
     let term_bits = |report: &SecurityReport, label| {
         report.terms().iter().find(|term| term.label == label).unwrap().bits
     };
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
-    let zero = security::testing::security_report(
-        &ProtocolParams {
-            deep_pow_bits: 0,
-            folding_grinding: FoldingGrinding::uniform(0),
-            ..base
-        },
-        29,
-        miden_core::proof::HashFunction::Eidos,
-        255,
-    );
+    let report = |deep, folding| {
+        let (pcs, grinding) = recursive_params(
+            config::pcs_params().num_queries(),
+            config::grinding().pcs().query() as u8,
+            deep,
+            folding,
+        );
+        security::proof_security_parameters(
+            &pcs,
+            &grinding,
+            29,
+            255,
+            metadata::COMMITMENT_ALIGNMENT,
+            HashFunction::Eidos,
+        )
+        .conjectured_security_report()
+    };
+    let zero = report(0, 0);
     let zero_deep = term_bits(&zero, DEEP_COMPOSITION_LABEL);
     let zero_folding = term_bits(&zero, FOLDING_LABEL);
 
     for pow_bits in 0..=31 {
-        let deep = security::testing::security_report(
-            &ProtocolParams {
-                deep_pow_bits: pow_bits,
-                folding_grinding: FoldingGrinding::uniform(0),
-                ..base
-            },
-            29,
-            miden_core::proof::HashFunction::Eidos,
-            255,
-        );
+        let deep = report(pow_bits, 0);
         assert_eq!(
             term_bits(&deep, DEEP_COMPOSITION_LABEL),
-            (zero_deep + fixed::from_bits(pow_bits)).min(metadata::SECURITY_CAP),
+            (zero_deep + fixed::from_bits(u32::from(pow_bits))).min(metadata::SECURITY_CAP),
             "DEEP grinding was not credited at {pow_bits} bits"
         );
 
-        let folding = security::testing::security_report(
-            &ProtocolParams {
-                deep_pow_bits: 0,
-                folding_grinding: FoldingGrinding::uniform(pow_bits as u8),
-                ..base
-            },
-            29,
-            miden_core::proof::HashFunction::Eidos,
-            255,
-        );
+        let folding = report(0, pow_bits);
         assert_eq!(
             term_bits(&folding, FOLDING_LABEL),
-            (zero_folding + fixed::from_bits(pow_bits)).min(metadata::SECURITY_CAP),
+            (zero_folding + fixed::from_bits(u32::from(pow_bits))).min(metadata::SECURITY_CAP),
             "FRI folding grinding was not credited at {pow_bits} bits"
         );
     }

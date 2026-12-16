@@ -1,6 +1,11 @@
 //! Tests for the common MVM/PVM recursive security estimator.
 
-use miden_air::vm::security as vm_metadata;
+use miden_air::vm::{config, security as vm_metadata};
+use miden_core::proof::HashFunction;
+use miden_stark::{
+    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    pcs::PcsParams,
+};
 
 use super::{
     EXAMPLE_FIB_SMALL, fib_stack_inputs, generate_recursive_verifier_data, vm_verify_proof_program,
@@ -8,6 +13,26 @@ use super::{
 use crate::support::security::{
     LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
 };
+
+/// Both recursive verifiers use the same PCS geometry and support uniform folding grinding.
+pub(super) fn recursive_params(
+    queries: usize,
+    query_pow: u8,
+    deep_pow: u8,
+    folding_pow: u8,
+) -> (PcsParams, GrindingSchedule) {
+    let preset = config::pcs_params();
+    let pcs = PcsParams::new(
+        preset.log_blowup(),
+        preset.log_folding_arity(),
+        preset.log_final_degree(),
+        queries,
+    )
+    .unwrap();
+    let grinding =
+        PcsGrinding::new(deep_pow, FoldingGrinding::uniform(folding_pow), query_pow).unwrap();
+    (pcs, GrindingSchedule::from_pcs(grinding))
+}
 
 #[test]
 fn vm_verify_proof_rejects_oversized_num_queries() {
@@ -164,7 +189,7 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
         max_message_width = vm_metadata::LOOKUP_SHAPE.max_message_width,
         num_composed_constraints = vm_metadata::AIR_SHAPE.num_composed_constraints,
         max_constraint_degree = vm_metadata::AIR_SHAPE.max_constraint_degree,
-        num_deep_terms = vm_metadata::AIR_SHAPE.num_deep_terms.unwrap(),
+        num_deep_terms = vm_metadata::AIR_SHAPE.num_deep_terms,
         fractions_per_row = vm_metadata::LOOKUP_SHAPE.fractions_per_row,
         core_boundary_terms = vm_metadata::FIXED_LOOKUP_ERROR_TERMS,
     );
@@ -172,14 +197,19 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
     for outer in 0..outer_bound {
         for inner in 0..inner_bound {
             let masm = levels[(outer * inner_bound + inner) as usize];
-            let native = u64::from(security::testing::conjectured_security_level(
-                axes[0].value(outer, inner),
-                axes[1].value(outer, inner),
-                axes[2].value(outer, inner),
-                u8::try_from(axes[3].value(outer, inner)).expect("fold difficulty fits in u8"),
-                axes[4].value(outer, inner),
-                axes[5].value(outer, inner),
-            ));
+            let [queries, query, deep, folding, height, kernel] =
+                axes.map(|axis| axis.value(outer, inner));
+            let (pcs, grinding) =
+                recursive_params(queries as usize, query as u8, deep as u8, folding as u8);
+            let parameters = security::proof_security_parameters(
+                &pcs,
+                &grinding,
+                height as u8,
+                kernel,
+                vm_metadata::COMMITMENT_ALIGNMENT,
+                HashFunction::Eidos,
+            );
+            let native = u64::from(parameters.conjectured_security_level());
             assert_eq!(
                 masm,
                 native,
@@ -260,7 +290,7 @@ fn vm_security_descriptor(
         max_message_width: u64::from(vm_metadata::LOOKUP_SHAPE.max_message_width),
         num_composed_constraints: u64::from(vm_metadata::AIR_SHAPE.num_composed_constraints),
         max_constraint_degree: u64::from(vm_metadata::AIR_SHAPE.max_constraint_degree),
-        num_deep_terms: u64::from(vm_metadata::AIR_SHAPE.num_deep_terms.unwrap()),
+        num_deep_terms: u64::from(vm_metadata::AIR_SHAPE.num_deep_terms),
         lookup_fractions_per_row: u64::from(vm_metadata::LOOKUP_SHAPE.fractions_per_row),
         num_lookup_boundary_terms: u64::from(
             vm_metadata::FIXED_LOOKUP_ERROR_TERMS + num_kernel_procedures,
@@ -271,36 +301,35 @@ fn vm_security_descriptor(
 
 /// Computes the native whole-bit level for a synthetic descriptor.
 ///
-/// The MVM constructor supplies the shared PCS, field, and commitment settings. Every value carried
-/// by the descriptor is then replaced with the synthetic test value.
+/// Use the shared recursive PCS geometry and supply the synthetic shape directly.
 fn native_level(descriptor: &SecurityDescriptor) -> u64 {
-    use miden_air::vm::config;
-    use miden_vm_stark::security;
+    use miden_stark::security::{AirShape, LookupShape, ProofSecurityParameters};
 
-    let mut params = security::proof_security_parameters(
-        &config::pcs_params(),
-        &config::grinding(),
-        descriptor.log_max_height as u32,
-        0,
-        vm_metadata::COMMITMENT_ALIGNMENT,
-        miden_core::proof::HashFunction::Eidos,
+    assert_eq!(descriptor.lookup_pow_bits, 0);
+    let (pcs, grinding) = recursive_params(
+        descriptor.num_queries as usize,
+        descriptor.query_pow_bits as u8,
+        descriptor.deep_pow_bits as u8,
+        descriptor.folding_pow_bits as u8,
     );
-    params.protocol_params.num_queries = descriptor.num_queries as u32;
-    params.protocol_params.query_pow_bits = descriptor.query_pow_bits as u32;
-    params.protocol_params.lookup_pow_bits = descriptor.lookup_pow_bits as u32;
-    params.protocol_params.deep_pow_bits = descriptor.deep_pow_bits as u32;
-    params.protocol_params.folding_grinding = miden_stark::grinding::FoldingGrinding::uniform(
-        u8::try_from(descriptor.folding_pow_bits).expect("fold difficulty fits in u8"),
-    );
-    params.air_shape.num_composed_constraints = descriptor.num_composed_constraints as u32;
-    params.air_shape.max_constraint_degree = descriptor.max_constraint_degree as u32;
-    params.air_shape.num_deep_terms = Some(descriptor.num_deep_terms as u32);
-    params.air_shape.lookup = Some(security::LookupShape {
-        fractions_per_row: descriptor.lookup_fractions_per_row as u32,
-        max_message_width: descriptor.max_message_width as u32,
-    });
-    params.num_lookup_boundary_terms = descriptor.num_lookup_boundary_terms as u32;
-    u64::from(params.conjectured_security_report().security_level())
+    let params = ProofSecurityParameters {
+        pcs,
+        grinding,
+        hash_fn: HashFunction::Eidos,
+        log_max_height: descriptor.log_max_height as u8,
+        air: AirShape {
+            num_composed_constraints: descriptor.num_composed_constraints as u32,
+            max_constraint_degree: descriptor.max_constraint_degree as u32,
+            num_deep_terms: descriptor.num_deep_terms as u32,
+            lookup: Some(LookupShape {
+                fractions_per_row: descriptor.lookup_fractions_per_row as u32,
+                fractions_per_proof: descriptor.num_lookup_boundary_terms as u32,
+                max_message_width: descriptor.max_message_width as u32,
+            }),
+            ..vm_metadata::AIR_SHAPE
+        },
+    };
+    u64::from(params.conjectured_security_level())
 }
 
 fn run_estimator(descriptor: SecurityDescriptor) -> Result<u64, miden_processor::ExecutionError> {
@@ -616,7 +645,6 @@ fn estimator_envelope_violations_trap() {
 #[test]
 fn common_security_estimator_preserves_the_caller_stack() {
     use miden_core::Felt;
-    use miden_vm_stark::security;
 
     let descriptor = vm_security_descriptor(27, 17, 12, 4, 22, 255);
     let caller_values = [91_001, 91_002, 91_003, 91_004];
@@ -629,8 +657,7 @@ fn common_security_estimator_preserves_the_caller_stack() {
             exec.security::compute_conjectured_security_level
         end
     ";
-    let expected_level =
-        u64::from(security::testing::conjectured_security_level(27, 17, 12, 4, 22, 255));
+    let expected_level = native_level(&SecurityDescriptor::from_stack(descriptor));
     let mut expected = vec![expected_level];
     expected.extend(caller_values);
     let claim = build_test!(source, &inputs).execute().expect("the estimator must execute");
@@ -804,7 +831,6 @@ fn security_estimator_root_matches_procref() {
 /// Runs the PVM estimator over an `outer_bound × inner_bound` grid in one VM execution and checks
 /// every cell against the native PVM implementation.
 fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
-    use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
     use miden_precompiles_stark::setup::security;
 
     let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
@@ -833,29 +859,27 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
         max_message_width = security::testing::LOOKUP_SHAPE.max_message_width,
         num_composed_constraints = air_shape.num_composed_constraints,
         max_constraint_degree = air_shape.max_constraint_degree,
-        num_deep_terms = air_shape.num_deep_terms.unwrap(),
+        num_deep_terms = air_shape.num_deep_terms,
         fractions_per_row = security::testing::LOOKUP_SHAPE.fractions_per_row,
         boundary_terms = security::FIXED_LOOKUP_ERROR_TERMS,
     );
     let levels = run_sweep_grid(&adapter, &push_args, outer_bound, inner_bound);
-    let pcs_params = precompile_pcs_params();
 
     for outer in 0..outer_bound {
         for inner in 0..inner_bound {
             let masm = levels[(outer * inner_bound + inner) as usize];
 
-            let mut params =
-                miden_stark::security::protocol_params(&pcs_params, &precompile_grinding());
-            params.num_queries = axes[0].value(outer, inner);
-            params.query_pow_bits = axes[1].value(outer, inner);
-            params.deep_pow_bits = axes[2].value(outer, inner);
-            params.folding_grinding = miden_stark::grinding::FoldingGrinding::uniform(
-                u8::try_from(axes[3].value(outer, inner)).expect("fold difficulty fits in u8"),
+            let [queries, query, deep, folding, height] = axes.map(|axis| axis.value(outer, inner));
+            let (pcs, grinding) =
+                recursive_params(queries as usize, query as u8, deep as u8, folding as u8);
+            let parameters = security::proof_security_parameters(
+                &pcs,
+                &grinding,
+                height as u8,
+                vm_metadata::COMMITMENT_ALIGNMENT,
+                HashFunction::Eidos,
             );
-            let log_height = axes[4].value(outer, inner);
-            let native =
-                u64::from(security::testing::security_report(&params, log_height).security_level());
-
+            let native = u64::from(parameters.conjectured_security_level());
             assert_eq!(
                 masm,
                 native,
@@ -907,9 +931,16 @@ fn synthetic_sweep(
             let descriptor = SecurityDescriptor::from_stack(descriptor_fields);
 
             let masm = levels[(outer * inner_bound + inner) as usize];
+            // PcsParams excludes zero queries. On this shape every other term exceeds the
+            // largest grinding difficulty, so the zero-query level equals the grinding alone.
+            let expected = if descriptor.num_queries == 0 {
+                descriptor.query_pow_bits
+            } else {
+                native_level(&descriptor)
+            };
             assert_eq!(
                 masm,
-                native_level(&descriptor),
+                expected,
                 "synthetic mismatch at outer field {outer_field} = {}, inner field \
                  {inner_field} = {}",
                 outer_start + outer,
@@ -1098,14 +1129,15 @@ fn proven_estimator_protocol_assumptions_match_both_verifiers() {
         miden_core::proof::HashFunction::Eidos,
     );
     for parameters in [vm, pvm] {
-        assert_eq!(parameters.protocol_params.log_blowup, 3);
-        assert_eq!(parameters.protocol_params.log_folding_arity, 2);
-        assert_eq!(parameters.protocol_params.log_final_degree, 7);
-        assert_eq!(parameters.num_ood_points, 2);
-        assert_eq!(parameters.air_shape.max_combo, 2);
-        assert!(parameters.air_shape.num_quotient_chunks <= 8);
-        assert_eq!(parameters.protocol_params.ood_pow_bits, 0);
+        assert_eq!(parameters.pcs.log_blowup(), 3);
+        assert_eq!(parameters.pcs.log_folding_arity(), 2);
+        assert_eq!(parameters.pcs.log_final_degree(), 7);
+        assert!(parameters.air.num_quotient_chunks <= 8);
+        assert_eq!(parameters.grinding.auxiliary(), 0);
+        assert_eq!(parameters.grinding.composition(), 0);
+        assert_eq!(parameters.grinding.ood(), 0);
     }
+    assert_eq!(miden_stark::security::NUM_OOD_POINTS, 2);
     assert_eq!(miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS >> 16, 126);
     assert_eq!(p3_security::proximity::LDR_M_CAP, 1000);
 }

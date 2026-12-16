@@ -7,6 +7,7 @@ use miden_stark::{
 use crate::precompiles::{
     ChipletAir,
     ec::{add::EcGroupAddAir, msm::EcMsmAir, point_store_groups::EcPointStoreGroupsAir},
+    fixed,
     hash::{
         chunk_node_sponge::ChunkNodeSpongeAir, keccak::round::KeccakRoundAir, sha256::Sha256Air,
         sha512::Sha512Air,
@@ -31,6 +32,8 @@ pub(crate) fn lookup_shape() -> LookupShape {
     LookupShape {
         fractions_per_row: ChipletAir::all().into_iter().map(fractions_per_row_of).sum::<usize>()
             as u32,
+        fractions_per_proof: (fixed::fixed_uintval_msgs().count()
+            + fixed::fixed_ecgroup_msgs().count()) as u32,
         max_message_width: MAX_MESSAGE_WIDTH as u32,
     }
 }

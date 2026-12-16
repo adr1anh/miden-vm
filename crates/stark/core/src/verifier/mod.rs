@@ -394,7 +394,7 @@ where
     });
 
     // 8. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
-    let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
+    let opened = verify_aligned::<F, EF, SC::Lmcs, _, { crate::security::NUM_OOD_POINTS as usize }>(
         *config.pcs(),
         grinding.pcs(),
         config.lmcs(),

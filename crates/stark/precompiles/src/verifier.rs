@@ -115,7 +115,8 @@ where
 
     VerifierInstance::new(config, &statement, Some(setup))?.verify(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
+    let log_max_height =
+        proof.log_trace_heights().iter().copied().max().expect("nonempty PVM AIRs");
     Ok(security::proof_security_parameters(
         config.pcs(),
         config.grinding(),

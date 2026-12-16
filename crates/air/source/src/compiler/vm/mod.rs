@@ -4,46 +4,60 @@ mod multi_air;
 mod recursive;
 
 pub use miden_ace::compiler::{CapturedAir, CompiledRelation, LayoutKind};
-use miden_stark::security::{AirShape, LookupShape};
+use miden_core::{Felt, field::QuadFelt};
+use miden_stark::{
+    lookup::{BoundaryBuilder, LookupAir, LookupMessage, ProverLookupBuilder},
+    security::{AirShape, LookupShape},
+};
 
 pub use self::{
     multi_air::build_canonical_multi_air_ace_circuit,
     recursive::build_recursive_verifier_ace_circuit,
 };
-use crate::{
-    shared::geometry::NUM_OOD_POINTS,
-    vm::{AIRS, logup::MIDEN_MAX_MESSAGE_WIDTH},
-};
+use crate::vm::{AIRS, MidenAir, logup::MIDEN_MAX_MESSAGE_WIDTH};
 
 /// Derive the security shape for tooling and differential validation.
 pub fn derive_air_shape() -> AirShape {
     crate::shared::geometry::derive_air_shape(
         &AIRS,
-        LookupShape {
-            fractions_per_row: AIRS
-                .iter()
-                .map(|air| air.column_shape().iter().sum::<usize>())
-                .sum::<usize>() as u32,
-            max_message_width: MIDEN_MAX_MESSAGE_WIDTH as u32,
-        },
+        lookup_shape(),
         miden_crypto::hash::eidos::BLOCK_LEN,
     )
 }
 
 /// Security shape from the same captured relation used for evaluators and ACE generation.
 pub fn air_shape(relation: &CompiledRelation<'_>) -> AirShape {
-    let geometry = relation.geometry();
-    let fractions_per_row: usize =
-        AIRS.iter().map(|air| air.column_shape().iter().sum::<usize>()).sum();
-    AirShape {
-        num_composed_constraints: (geometry.num_constraints + geometry.airs.len() - 1) as u32,
-        max_constraint_degree: geometry.max_constraint_degree as u32,
-        num_quotient_chunks: geometry.num_quotient_chunks as u32,
-        max_combo: NUM_OOD_POINTS,
-        num_deep_terms: Some(geometry.committed_width() as u32 + NUM_OOD_POINTS),
-        lookup: Some(LookupShape {
-            fractions_per_row: fractions_per_row as u32,
-            max_message_width: MIDEN_MAX_MESSAGE_WIDTH as u32,
-        }),
+    super::air_shape(relation.geometry(), lookup_shape())
+}
+
+fn lookup_shape() -> LookupShape {
+    // An empty kernel leaves just the fixed boundary messages. The verifier adds the
+    // authenticated number of kernel procedures for each proof.
+    let mut boundary = BoundaryCount(0);
+    for air in &AIRS {
+        <MidenAir as LookupAir<ProverLookupBuilder<'_, Felt, QuadFelt>>>::eval_boundary(
+            air,
+            &mut boundary,
+        );
+    }
+    LookupShape {
+        fractions_per_row: AIRS.into_iter().flat_map(MidenAir::column_shape).sum::<usize>() as u32,
+        fractions_per_proof: boundary.0,
+        max_message_width: MIDEN_MAX_MESSAGE_WIDTH as u32,
+    }
+}
+
+struct BoundaryCount(u32);
+
+impl BoundaryBuilder for BoundaryCount {
+    type F = Felt;
+    type EF = QuadFelt;
+
+    fn var_len_public_inputs(&self) -> &[&[Felt]] {
+        &[]
+    }
+
+    fn insert<M: LookupMessage<Felt, QuadFelt>>(&mut self, _: &'static str, _: Felt, _: M) {
+        self.0 += 1;
     }
 }

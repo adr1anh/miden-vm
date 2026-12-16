@@ -628,7 +628,7 @@ mod tests {
             "the PVM constraint degree exceeds the estimator envelope"
         );
         assert!(
-            u64::from(air_shape.num_deep_terms.expect("the PVM uses DEEP composition"))
+            u64::from(air_shape.num_deep_terms)
                 <= masm_const(SECURITY_ESTIMATOR_PATH, "MAX_DEEP_TERMS"),
             "the PVM DEEP term count exceeds the estimator envelope"
         );
@@ -669,44 +669,27 @@ mod tests {
                 PVM_WRAPPER_PATH,
                 u64::from(pvm_security::testing::LOOKUP_POW_BITS),
             ),
-            (
-                "MAX_MESSAGE_WIDTH",
-                PVM_PARAMETERS_PATH,
-                u64::from(pvm_security::testing::LOOKUP_SHAPE.max_message_width),
-            ),
+            ("MAX_MESSAGE_WIDTH", PVM_PARAMETERS_PATH, u64::from(lookup.max_message_width)),
             (
                 "NUM_COMPOSED_CONSTRAINTS",
                 PVM_PARAMETERS_PATH,
-                u64::from(
-                    miden_air::precompiles::protocol::PROTOCOL.air_shape.num_composed_constraints,
-                ),
+                u64::from(air_shape.num_composed_constraints),
             ),
             (
                 "MAX_CONSTRAINT_DEGREE",
                 PVM_PARAMETERS_PATH,
-                u64::from(
-                    miden_air::precompiles::protocol::PROTOCOL.air_shape.max_constraint_degree,
-                ),
+                u64::from(air_shape.max_constraint_degree),
             ),
-            (
-                "NUM_DEEP_TERMS",
-                PVM_PARAMETERS_PATH,
-                u64::from(
-                    miden_air::precompiles::protocol::PROTOCOL
-                        .air_shape
-                        .num_deep_terms
-                        .expect("the PVM uses DEEP composition"),
-                ),
-            ),
+            ("NUM_DEEP_TERMS", PVM_PARAMETERS_PATH, u64::from(air_shape.num_deep_terms)),
             (
                 "LOOKUP_FRACTIONS_PER_ROW",
                 PVM_PARAMETERS_PATH,
-                u64::from(pvm_security::testing::LOOKUP_SHAPE.fractions_per_row),
+                u64::from(lookup.fractions_per_row),
             ),
             (
                 "FIXED_LOOKUP_ERROR_TERMS",
                 PVM_PARAMETERS_PATH,
-                u64::from(pvm_security::FIXED_LOOKUP_ERROR_TERMS),
+                u64::from(lookup.fractions_per_proof),
             ),
         ] {
             assert_eq!(

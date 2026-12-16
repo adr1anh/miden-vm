@@ -1,11 +1,11 @@
 //! Independent Eidos security references and MASM comparison constants.
 use miden_air::precompiles::policy::{LOG_BLOWUP, LOG_FOLDING_ARITY};
-use miden_core::proof::HashFunction;
+#[cfg(test)]
+use miden_stark::security::NUM_OOD_POINTS;
 use miden_stark::security::{
-    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, EIDOS_CHALLENGE_SAMPLE_BITS, InstanceShape,
-    LookupShape, ProtocolParams, SecurityReport, SecurityTerm, security_report_with_hash,
+    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, EIDOS_CHALLENGE_SAMPLE_BITS, LookupShape,
 };
-use p3_security::{budget::report::LOOKUP_LABEL, fixed};
+use p3_security::fixed;
 
 use super::AIR_SHAPE;
 
@@ -33,7 +33,7 @@ pub const FIXED_POINT_ONE: u64 = fixed::ONE;
 pub const BITS_PER_QUERY: u64 = fixed::bits_per_query(LOG_BLOWUP as u32, CHALLENGE_FIELD_BITS);
 
 /// Upper bound on every reported level, in fixed point.
-pub const SECURITY_CAP: u64 = deployed_instance(0).cap();
+pub const SECURITY_CAP: u64 = fixed::from_bits(COLLISION_RESISTANCE);
 
 /// Q16 upper bound on the log2 of the lookup round's error coefficient.
 #[cfg(test)]
@@ -56,14 +56,11 @@ pub(crate) const COMPOSITION_COEFFICIENT: u64 =
 /// round.
 #[cfg(test)]
 pub(crate) const OOD_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
+    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + NUM_OOD_POINTS as u64);
 
 /// Q16 upper bound on the log2 of the DEEP round's error coefficient.
 #[cfg(test)]
-pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_deep_terms {
-    Some(n) => n as u64,
-    None => 0,
-});
+pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(AIR_SHAPE.num_deep_terms as u64);
 
 /// Q16 upper bound on the log2 of the FRI folding round's error coefficient.
 pub(crate) const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << LOG_FOLDING_ARITY) - 1));
@@ -102,57 +99,3 @@ pub const FOLDING_BASE: u64 =
 
 /// `log2(e)`, rounded up, in Q16 fixed point.
 pub const LOG2_E: u64 = fixed::LOG2_E;
-
-/// The instance shape of a deployed PVM proof at the given maximum AIR log height.
-const fn deployed_instance(log_max_height: u32) -> InstanceShape {
-    InstanceShape {
-        log_max_height,
-        field_bits: CHALLENGE_FIELD_BITS,
-        collision_resistance: COLLISION_RESISTANCE,
-    }
-}
-
-/// Upper bound on `log2(1 + boundary / (fractions_per_row · 2^log_max_height))`, in fixed point,
-/// via `log2(1 + x) <= x · log2(e)`.
-///
-/// The generic lookup bound counts `fractions_per_row * 2^log_max_height` terms. The PVM boundary
-/// also adds one lookup fraction for every fixed `UintVal` and `EcGroup` message, for a total
-/// of [`super::FIXED_LOOKUP_ERROR_TERMS`] additional terms per proof. These terms are not
-/// included in the production AIR shape's per-row count, so their contribution is accounted for
-/// separately. Both divisions round up, which keeps the correction conservative.
-fn fixed_boundary_correction(log_max_height: u32) -> u64 {
-    let numerator = u64::from(super::FIXED_LOOKUP_ERROR_TERMS) * LOG2_E;
-    numerator
-        .div_ceil(LOOKUP_SHAPE.fractions_per_row as u64)
-        .div_ceil(1u64 << log_max_height)
-}
-
-/// Applies the contribution from the fixed `UintVal` and `EcGroup` boundary messages to the lookup
-/// term.
-fn apply_fixed_boundary_correction(report: SecurityReport, log_max_height: u32) -> SecurityReport {
-    let correction = fixed_boundary_correction(log_max_height);
-    let terms = (*report.terms()).map(|term| {
-        if term.label == LOOKUP_LABEL {
-            SecurityTerm::new(term.label, term.bits.saturating_sub(correction))
-        } else {
-            term
-        }
-    });
-    SecurityReport::new(terms)
-}
-
-/// Computes an Eidos chiplet-stack proof's conjectured security level, per protocol round.
-///
-/// `log_max_height` is the largest chiplet trace height bound by the proof transcript. The lookup
-/// term includes the additional fractions added by the fixed `UintVal` and `EcGroup`
-/// boundary messages.
-///
-/// The recursive verifier admits only 7..=150 queries, 0..=31 query/DEEP/folding grinding bits,
-/// fixed zero lookup grinding, and a maximum log trace height in `16..=29`. This native function
-/// also accepts configurations outside that domain; such inputs are not part of the recursive
-/// estimator's contract.
-pub fn security_report(params: &ProtocolParams, log_max_height: u32) -> SecurityReport {
-    let instance = deployed_instance(log_max_height);
-    let report = security_report_with_hash(params, &instance, &AIR_SHAPE, HashFunction::Eidos);
-    apply_fixed_boundary_correction(report, log_max_height)
-}

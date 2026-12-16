@@ -44,7 +44,7 @@ use crate::{domain::LiftedDomain, grinding::FoldingGrinding, pcs::PcsParamsError
 ///
 /// The trace height in [`LiftedDomain`] gives the initial coefficient bound. Each full fold
 /// divides that bound and the evaluation domain size by the same arity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FriParams {
     /// The FRI folding strategy.
     ///

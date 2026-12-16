@@ -438,12 +438,7 @@ fn render_vm_parameters(
             "MAX_CONSTRAINT_DEGREE",
             miden_air::vm::security::AIR_SHAPE.max_constraint_degree,
         ),
-        (
-            "NUM_DEEP_TERMS",
-            miden_air::vm::security::AIR_SHAPE
-                .num_deep_terms
-                .expect("the VM uses DEEP composition"),
-        ),
+        ("NUM_DEEP_TERMS", miden_air::vm::security::AIR_SHAPE.num_deep_terms),
         (
             "LOOKUP_FRACTIONS_PER_ROW",
             miden_air::vm::security::LOOKUP_SHAPE.fractions_per_row,
@@ -900,9 +895,7 @@ pub fn security_masm_matches_air() -> Result<(), String> {
     if u64::from(air_shape.max_constraint_degree) > parsed("MAX_CONSTRAINT_DEGREE")? {
         return Err("the MVM constraint degree exceeds the estimator envelope".into());
     }
-    if u64::from(air_shape.num_deep_terms.expect("the MVM uses DEEP composition"))
-        > parsed("MAX_DEEP_TERMS")?
-    {
+    if u64::from(air_shape.num_deep_terms) > parsed("MAX_DEEP_TERMS")? {
         return Err("the MVM DEEP term count exceeds the estimator envelope".into());
     }
     if lookup_coefficient < parsed("MIN_LOOKUP_COEFFICIENT")? {
@@ -962,9 +955,7 @@ pub fn security_masm_matches_air() -> Result<(), String> {
         (
             "NUM_DEEP_TERMS",
             parameters_source,
-            miden_air::vm::security::AIR_SHAPE
-                .num_deep_terms
-                .expect("the MVM uses DEEP composition") as u64,
+            miden_air::vm::security::AIR_SHAPE.num_deep_terms as u64,
         ),
         (
             "FIXED_LOOKUP_ERROR_TERMS",

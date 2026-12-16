@@ -4,6 +4,7 @@ use miden_ace::EXT_DEGREE;
 use miden_core::Felt;
 #[cfg(any(test, feature = "compiler"))]
 use miden_stark::air::{Air, capture_air};
+use miden_stark::security::NUM_OOD_POINTS;
 #[cfg(any(test, feature = "compiler"))]
 use miden_stark::security::{AirShape, LookupShape};
 
@@ -38,18 +39,11 @@ pub(crate) fn derive_air_shape<A: Air<Felt>>(
         num_composed_constraints: (constraints + airs.len() - 1) as u32,
         max_constraint_degree: degree as u32,
         num_quotient_chunks: chunks as u32,
-        max_combo: 2,
-        num_deep_terms: Some(
-            (widths + (EXT_DEGREE * chunks).next_multiple_of(alignment)) as u32 + NUM_OOD_POINTS,
-        ),
+        num_deep_terms: (widths + (EXT_DEGREE * chunks).next_multiple_of(alignment)) as u32
+            + NUM_OOD_POINTS,
         lookup: Some(lookup),
     }
 }
-
-/// Number of out-of-domain points opened per committed column.
-///
-/// The AIRs use `local` and `next` rotations only.
-pub const NUM_OOD_POINTS: u32 = 2;
 
 /// Number of DEEP terms for raw committed widths emitted by the relation compiler.
 /// Widths are base-field coordinates; each matrix is padded independently.
