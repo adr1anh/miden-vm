@@ -124,8 +124,8 @@ fn run_estimator_batch(descriptors: &[[u64; 12]]) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Independent reference: exact coefficients rounded to Q16, enumerating every permissible m.
-/// It shares none of the MASM's logarithm approximation, query bound, or search.
+/// Enumerate every permissible m using direct logarithms rounded to Q16. The reference computes
+/// its own conjectured cap and counts all lookup fractions before taking their logarithm.
 fn exhaustive_level(parameters: &ProofSecurityParameters) -> u64 {
     const ONE: i64 = 1 << 16;
     let upper_log = |value: f64| (value.log2() * ONE as f64).ceil() as i64;
@@ -134,7 +134,6 @@ fn exhaustive_level(parameters: &ProofSecurityParameters) -> u64 {
     let h = parameters.log_max_height;
     let height = (1u64 << h) as f64;
     let n = air.num_deep_terms;
-    let cap = i64::from(parameters.conjectured_security_level()) * ONE;
     let batch_pow = grinding.deep() as i64 * ONE;
     let fold_pow = grinding.folding().uniform_bits().unwrap() as i64 * ONE;
     let query_pow = grinding.query() as i64 * ONE;
@@ -144,14 +143,13 @@ fn exhaustive_level(parameters: &ProofSecurityParameters) -> u64 {
     let factor = (degree * (height + 1.0) + height - 1.0).max(9.0 * height + 1.0);
     let base =
         125 * ONE - upper_log(f64::from(air.num_composed_constraints)).max(upper_log(factor));
-    // List decoding charges the lookup round's Q16 bound its list size, as it does `base`.
-    let lookup = parameters
-        .conjectured_security_report()
-        .terms()
-        .iter()
-        .find(|term| term.label == p3_security::budget::report::LOOKUP_LABEL)
-        .map(|term| term.bits as i64)
-        .unwrap();
+    let shape = air.lookup.unwrap();
+    let factors = (u64::from(shape.fractions_per_row) << h) + u64::from(shape.fractions_per_proof);
+    let size = (u64::from(shape.max_message_width) + 2) * factors;
+    let lookup = 126 * ONE - upper_log(size as f64);
+    let deep = i64::from(123 - h) * ONE - upper_log(f64::from(n)) + batch_pow;
+    let query = queries * 193_380 + query_pow;
+    let cap = lookup.min(deep).min(query) / ONE * ONE;
     let mut best = queries
         * ((f64::from(h) + 4.0) * ONE as f64 - (9.0 * height + 2.0).log2() * ONE as f64).floor()
             as i64
@@ -267,22 +265,26 @@ fn envelope_without_batching_remains_conservative() {
     }
 }
 
-/// The largest accepted lookup coefficient and boundary correction leave the least room for
-/// the list-scaled lookup round. Its subtractions must stay in range and remain conservative.
+/// Exercise the lookup chord on both sides of its rescaling threshold and at the largest
+/// normalized coefficient. At 80 queries with no batching and maximum folding grinding the
+/// list-scaled lookup term can bind, even where the deployed preset is query-limited.
 #[test]
 fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
-    let cases: Vec<_> = [6, 7, 11, 29]
-        .into_iter()
-        .map(|h| {
+    let mut cases = Vec::new();
+    for h in [6, 7, 11, 29] {
+        for (width, boundary) in [(65533, 0), (65534, 0), (65534, 1), (65534, 4096)] {
             let mut parameters = vm_parameters(h);
             parameters.air.lookup = Some(LookupShape {
                 fractions_per_row: 1,
-                fractions_per_proof: 4096,
-                max_message_width: 65534,
+                fractions_per_proof: boundary,
+                max_message_width: width,
             });
-            parameters
-        })
-        .collect();
+            cases.push(parameters);
+            parameters.air.num_deep_terms = 1;
+            (parameters.pcs, parameters.grinding) = recursive_params(80, 0, 0, 31);
+            cases.push(parameters);
+        }
+    }
     for (parameters, actual) in cases.iter().zip(run_estimators(cases.iter().map(descriptor))) {
         assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);

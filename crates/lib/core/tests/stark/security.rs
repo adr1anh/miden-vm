@@ -369,7 +369,7 @@ fn common_security_estimator_wires_each_computed_round() {
     };
 
     let cases = [
-        // floor(7 * 193381 / 65536) + 0 = 20.
+        // floor(7 * 193380 / 65536) + 0 = 20.
         (
             "query",
             SecurityDescriptor {
@@ -379,7 +379,7 @@ fn common_security_estimator_wires_each_computed_round() {
             },
             20,
         ),
-        // A = 257 and R = 0: floor(126 - log2(257) - 6) = 111. At this envelope corner,
+        // W * F = 257 and B = 0 give floor(126 - log2(257) - 6) = 111. At this envelope corner,
         // composition is 113 bits, DEEP exceeds it, OOD exceeds 116 bits, and folding exceeds
         // 114 bits.
         (
@@ -393,10 +393,9 @@ fn common_security_estimator_wires_each_computed_round() {
             },
             111,
         ),
-        // A = 504, b = 1477 + 11 = 1488, R = 1: slack covers the correction,
-        // so no borrow is needed and the result is 126 - 9 - 22 = 95.
+        // R = 18 * 28 + ceil(18 * 258 / 2^22) = 505, giving 126 - 9 - 22 = 95.
         (
-            "lookup without a borrow",
+            "lookup with a fraction of a row",
             SecurityDescriptor {
                 log_max_height: 22,
                 max_message_width: 16,
@@ -406,30 +405,27 @@ fn common_security_estimator_wires_each_computed_round() {
             },
             95,
         ),
-        // R = 216_110 = 3 * 65536 + 19_502. The 1,488-unit slack cannot cover the
-        // remainder, so the result is 126 - 9 - 6 - 3 - 1 = 107.
+        // R = 18 * (28 + 4096 / 64) = 1656, giving 126 - 11 - 6 = 109.
         (
-            "lookup with whole-bit correction and a borrow",
+            "lookup with more boundary fractions than per-row emissions",
             SecurityDescriptor {
                 max_message_width: 16,
                 lookup_fractions_per_row: 28,
                 num_lookup_boundary_terms: 4096,
                 ..baseline
             },
-            107,
+            109,
         ),
-        // The largest correction allowed by the envelope, combined with its largest coefficient:
-        // A = 65_536 and R = 6_051_072 = 92 * 65_536 + 21_760 at height 6. Since A is a power of
-        // two, slack is zero and a borrow is needed: 126 - 16 - 6 - 92 - 1 = 11.
+        // R = 65536 * (1 + 4096 / 64) = 4259840, giving 126 - 23 - 6 = 97.
         (
-            "lookup at the correction bound",
+            "largest normalized lookup coefficient",
             SecurityDescriptor {
                 max_message_width: 65_534,
                 lookup_fractions_per_row: 1,
                 num_lookup_boundary_terms: 4096,
                 ..baseline
             },
-            11,
+            97,
         ),
     ];
 
@@ -475,75 +471,44 @@ fn deep_round_matches_native_at_rounding_boundaries() {
     }
 }
 
-/// Checks the conservative lookup approximation on shapes not produced by either verifier.
-///
-/// For some synthetic shapes, the lower bound on the logarithmic slack is too small to determine
-/// whether the native calculation borrows a bit. The first three cases pin examples where
-/// MASM returns exactly one bit less. The following grid checks that MASM never returns more than
-/// the native estimator and never differs by more than one bit. Each grid point is checked against
-/// the estimator's `base >= 1` requirement before execution. Unsupported inputs are tested
-/// separately by `estimator_envelope_violations_trap`.
+/// The proof-wide numerator fits in a u64. Use it directly to check the u32 MASM calculation
+/// and the native guarded logarithm, including the integer transitions at powers of two.
 #[test]
-fn slack_bound_never_overstates_and_loses_at_most_one_bit() {
-    let case = |h, width, frac, boundary| SecurityDescriptor {
-        num_queries: 150,
-        query_pow_bits: 31,
-        lookup_pow_bits: 0,
-        deep_pow_bits: 31,
-        folding_pow_bits: 31,
-        log_max_height: h,
-        max_message_width: width,
-        num_composed_constraints: 1,
-        max_constraint_degree: 0,
-        num_deep_terms: 1,
-        lookup_fractions_per_row: frac,
-        num_lookup_boundary_terms: boundary,
+fn lookup_matches_the_combined_fraction_count() {
+    let check = |h, width, frac, boundary| {
+        let descriptor = SecurityDescriptor {
+            log_max_height: h,
+            max_message_width: width,
+            lookup_fractions_per_row: frac,
+            num_lookup_boundary_terms: boundary,
+            ..minimal_synthetic_shape()
+        };
+        let size = (width + 2) * ((frac << h) + boundary);
+        let expected = 126 - u64::from(size.next_power_of_two().ilog2());
+        let actual = run_estimator(descriptor).expect("supported descriptor must execute");
+        let native = native_level(&descriptor);
+        assert_eq!(
+            (actual, native),
+            (expected, expected),
+            "h={h} width={width} frac={frac} boundary={boundary}"
+        );
     };
 
-    for (descriptor, expected) in [
-        (case(6, 8, 28, 1000), 110),
-        (case(7, 8, 28, 2048), 109),
-        (case(8, 8, 28, 4096), 108),
-    ] {
-        let actual = run_estimator(descriptor).expect("supported descriptor must execute");
-        assert_eq!(actual, expected, "conservative test case changed");
-        assert_eq!(
-            native_level(&descriptor) - actual,
-            1,
-            "conservative test case must remain one bit below native"
-        );
+    for (h, boundary) in [(6, 1000), (7, 2048), (8, 4096)] {
+        check(h, 8, 28, boundary);
     }
-
     for h in [6, 17, 29] {
         for (width, frac) in
             [(255, 1), (16, 28), (18, 317), (30, 2048), (126, 512), (5, 9361), (98, 100)]
         {
             for boundary in [0, 1, 258, 4096] {
-                let descriptor = case(h, width, frac, boundary);
-                let coefficient = (width + 2) * frac;
-                let q = u64::from(64 - (coefficient - 1).leading_zeros());
-                let r_w = correction_fp(boundary, frac, h) >> 16;
-                assert!(
-                    126 - q - h > r_w,
-                    "grid design error: h={h} width={width} frac={frac} boundary={boundary} is \
-                     outside the estimator envelope"
-                );
-                let actual = run_estimator(descriptor).unwrap_or_else(|err| {
-                    panic!("band case h={h} width={width} frac={frac} boundary={boundary}: {err}")
-                });
-                let native = native_level(&descriptor);
-                assert!(
-                    actual <= native,
-                    "estimator overstates security at h={h} width={width} frac={frac} \
-                     boundary={boundary}: {actual} > {native}"
-                );
-                assert!(
-                    native - actual <= 1,
-                    "estimator drifts more than one bit at h={h} width={width} frac={frac} \
-                     boundary={boundary}: {actual} vs {native}"
-                );
+                check(h, width, frac, boundary);
             }
         }
+    }
+    // W = 4, F = 127. At B = 64, the combined numerator reaches 2^15 exactly.
+    for boundary in [63, 64, 65] {
+        check(6, 2, 127, boundary);
     }
 }
 
@@ -670,16 +635,6 @@ fn common_security_estimator_preserves_the_caller_stack() {
     assert_eq!(actual, expected, "the estimator changed caller-owned stack values");
 }
 
-/// Q16 lookup-boundary correction, mirroring `lookup_boundary_correction` in the estimator.
-/// Used to place synthetic descriptors provably inside the envelope before executing them.
-fn correction_fp(boundary: u64, frac: u64, h: u64) -> u64 {
-    use miden_air::vm::security as vm;
-    if boundary == 0 {
-        return 0;
-    }
-    (boundary * vm::LOG2_E).div_ceil(frac).div_ceil(1 << h)
-}
-
 /// Checks requirements shared by the MVM and PVM descriptors.
 ///
 /// The verifier-specific drift tests check each AIR shape against the estimator's bounds. This
@@ -699,18 +654,18 @@ fn recursive_verifier_ranges_fit_security_estimator_envelope() {
     assert_eq!(vm::FOLDING_BASE, pvm::testing::FOLDING_BASE);
     assert_eq!(vm::LOG2_E, pvm::testing::LOG2_E);
 
-    // u32 extremes of the estimator's arithmetic over its asserted envelope: the query product at
-    // 150 queries, the correction numerator at 4,096 boundary terms, and the two slack products
-    // at the largest gap a 65,536-bounded coefficient allows (g < 32,768, t1 < LOG2_E / 2).
     let u32_max = u64::from(u32::MAX);
     assert!(NUM_QUERIES_MAX * vm::BITS_PER_QUERY <= u32_max);
-    assert!(4_096 * vm::LOG2_E <= u32_max);
-    assert!(vm::LOG2_E * 32_767 <= u32_max);
-    assert!((vm::LOG2_E / 2) * 32_767 <= u32_max);
+    // The numerator for ceil(W * B / H) and the resulting normalized coefficient fit in u32.
+    let max_boundary = 65_536u64 * 4_096;
+    assert!(max_boundary + (1 << LOG_HEIGHT_MAX) - 1 <= u32_max);
+    let max_coefficient = 65_536 + max_boundary.div_ceil(1 << MVM_LOG_HEIGHT_MIN);
+    assert_eq!(max_coefficient, 4_259_840);
+    assert!(max_coefficient + 127 <= u32_max);
+    assert!(max_coefficient.div_ceil(128) <= 65_536);
 
-    // A deliberately conservative check combines the maximum accepted height with the largest
-    // correction, which occurs at the minimum accepted height. No reachable proof can have both
-    // effects at once, so this lower-bounds the lookup base for each deployed relation.
+    // Bound the lookup subtraction for both relations by combining the largest normalized
+    // coefficient (at the smallest height) with the largest log height.
     for (name, width, frac, boundary, h_min) in [
         (
             "MVM",
@@ -728,13 +683,11 @@ fn recursive_verifier_ranges_fit_security_estimator_envelope() {
             PVM_LOG_HEIGHT_MIN,
         ),
     ] {
-        let coefficient = (width + 2) * frac;
-        let q = u64::from(64 - (coefficient - 1).leading_zeros());
-        let r_w = correction_fp(boundary, frac, h_min) >> 16;
+        let coefficient = (width + 2) * frac + ((width + 2) * boundary).div_ceil(1 << h_min);
+        let log_coefficient = u64::from(coefficient.next_power_of_two().ilog2());
         let field_whole_bits =
             miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS >> vm::FIXED_POINT_FRACTIONAL_BITS;
-        let base = field_whole_bits - q - LOG_HEIGHT_MAX - r_w;
-        assert!(base >= 1, "{name} lookup base leaves less than one bit for the correction");
+        assert!(log_coefficient + LOG_HEIGHT_MAX < field_whole_bits, "{name} lookup underflow");
     }
 }
 
@@ -952,7 +905,7 @@ fn synthetic_sweep(
 
 /// Returns a synthetic shape whose lookup term has the largest value allowed by the estimator.
 ///
-/// The coefficient and height use their lower bounds and there is no boundary correction, giving
+/// The coefficient and height use their lower bounds and there are no boundary fractions, giving
 /// a 111-bit lookup term. This lets the query term determine the result over as much of its input
 /// range as the estimator permits.
 fn minimal_synthetic_shape() -> SecurityDescriptor {

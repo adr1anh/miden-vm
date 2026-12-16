@@ -16,8 +16,7 @@ pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, LookupShape, ProofSecurityParameters, ProvenSecurityReport, SecurityReport,
-        SecurityTerm,
+        AirShape, LookupShape, ProofSecurityParameters, ProvenSecurityReport, Round, SecurityReport,
     },
 };
 
@@ -70,7 +69,6 @@ mod tests {
     use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
     use miden_air_definitions::precompiles::geometry::derive_air_shape;
     use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
-    use p3_security::budget::report::{LOOKUP_LABEL, QUERY_LABEL};
 
     use super::{testing::*, *};
 
@@ -82,35 +80,15 @@ mod tests {
         assert_eq!(AIR_SHAPE, derive_air_shape(), "AIR_SHAPE in security.rs is stale");
     }
 
-    /// Every derived Rust security constant, checked against a fixed numeric snapshot.
-    ///
-    /// The recursive estimator consumes the raw PVM shape rather than mirroring these Q16 values.
+    /// Pin the Q16 constants used by the recursive estimator independently of the MASM code.
     #[test]
     fn derived_security_constants_match_snapshot() {
-        const FP_SHIFT: u32 = 16;
-        const FP_ONE: u64 = 65_536;
-        const BITS_PER_QUERY_FP: u64 = 193_381;
-        const SECURITY_CAP_FP: u64 = 8_257_536;
-        const LOOKUP_BASE_FP: u64 = 7_466_508;
-        const COMPOSITION_TERM_FP: u64 = 7_623_992;
-        const OOD_BASE_FP: u64 = 8_073_553;
-        const DEEP_BASE_FP: u64 = 7_630_117;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
-        const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
-
-        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
-        assert_eq!(FIXED_POINT_ONE, FP_ONE, "FP_ONE is stale");
-        assert_eq!(BITS_PER_QUERY, BITS_PER_QUERY_FP, "BITS_PER_QUERY_FP is stale");
-        assert_eq!(SECURITY_CAP, SECURITY_CAP_FP, "SECURITY_CAP_FP is stale");
-        assert_eq!(LOOKUP_BASE, LOOKUP_BASE_FP, "LOOKUP_BASE_FP is stale");
-        assert_eq!(COMPOSITION_TERM, COMPOSITION_TERM_FP, "COMPOSITION_TERM_FP is stale");
-        assert_eq!(OOD_BASE, OOD_BASE_FP, "OOD_BASE_FP is stale");
-        assert_eq!(DEEP_BASE, DEEP_BASE_FP, "DEEP_BASE_FP is stale");
-        assert_eq!(FOLDING_BASE, FOLDING_BASE_FP, "FOLDING_BASE_FP is stale");
-        assert_eq!(
-            LOOKUP_POW_BITS, LOOKUP_POW_BITS_SNAPSHOT,
-            "the deployed preset disables lookup grinding"
-        );
+        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, 16);
+        assert_eq!(FIXED_POINT_ONE, 65_536);
+        assert_eq!(BITS_PER_QUERY, 193_380);
+        assert_eq!(SECURITY_CAP, 8_257_536);
+        assert_eq!(FOLDING_BASE, 7_891_518);
+        assert_eq!(LOOKUP_POW_BITS, 0);
     }
 
     /// [`miden_air::precompiles::protocol::ProtocolMetadata::num_deep_terms`] at
@@ -188,10 +166,10 @@ mod tests {
     #[test]
     fn deployed_preset_grades_by_trace_height() {
         for (log_height, expected_level, expected_binding) in [
-            (16, 96, QUERY_LABEL),
-            (18, 95, LOOKUP_LABEL),
-            (20, 93, LOOKUP_LABEL),
-            (24, 89, LOOKUP_LABEL),
+            (16, 96, Round::FriQuery),
+            (18, 95, Round::Lookup),
+            (20, 93, Round::Lookup),
+            (24, 89, Round::Lookup),
         ] {
             let report = deployed_parameters(log_height).conjectured_security_report();
             assert_eq!(
@@ -200,7 +178,7 @@ mod tests {
                 "unexpected level at log height {log_height}"
             );
             assert_eq!(
-                report.binding_term().label,
+                report.binding_term().0,
                 expected_binding,
                 "unexpected binding round at log height {log_height}"
             );
@@ -213,37 +191,39 @@ mod tests {
     /// the minimum. These vectors therefore check all seven terms separately.
     #[test]
     fn security_report_matches_reference_vectors() {
+        // Reference logs use high-precision arithmetic. For each subtracted logarithm,
+        // add two Q16 units to the floor and cap at the next whole bit.
         // (queries, query PoW, DEEP PoW, folding PoW, log height)
-        //   -> [lookup, composition, ood, deep, folding, query, collision], level
-        const VECTORS: &[((usize, u8, u8, u8, u8), [u64; 7], u32)] = &[
+        //   -> [lookup, composition, ood, deep, folding (if active), query, collision], level
+        const VECTORS: &[((usize, u8, u8, u8, u8), &[u64], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
-                [7_073_161, 7_623_992, 7_693_931, 7_826_725, 8_257_536, 6_335_399, 8_257_536],
+                &[7_073_161, 7_623_991, 7_693_930, 7_826_724, 6_335_372, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 16),
-                [6_417_931, 7_623_992, 7_039_549, 7_171_365, 7_105_087, 6_335_399, 8_257_536],
+                &[6_417_931, 7_623_991, 7_039_548, 7_171_364, 7_105_086, 6_335_372, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 19),
-                [6_221_323, 7_623_992, 6_842_942, 6_974_757, 6_908_479, 6_335_399, 8_257_536],
+                &[6_221_323, 7_623_991, 6_842_941, 6_974_756, 6_908_478, 6_335_372, 8_257_536],
                 94,
             ),
             (
                 (27, 17, 12, 4, 20),
-                [6_155_787, 7_623_992, 6_777_406, 6_909_221, 6_842_943, 6_335_399, 8_257_536],
+                &[6_155_787, 7_623_991, 6_777_405, 6_909_220, 6_842_942, 6_335_372, 8_257_536],
                 93,
             ),
             (
                 (27, 17, 12, 4, 24),
-                [5_893_643, 7_623_992, 6_515_262, 6_647_077, 6_580_799, 6_335_399, 8_257_536],
+                &[5_893_643, 7_623_991, 6_515_261, 6_647_076, 6_580_798, 6_335_372, 8_257_536],
                 89,
             ),
             (
                 (7, 0, 0, 0, 16),
-                [6_417_931, 7_623_992, 7_039_549, 6_384_933, 6_842_943, 1_353_667, 8_257_536],
+                &[6_417_931, 7_623_991, 7_039_548, 6_384_932, 6_842_942, 1_353_660, 8_257_536],
                 20,
             ),
         ];
@@ -277,10 +257,9 @@ mod tests {
             );
             let report = params.conjectured_security_report();
 
-            assert_eq!(
-                (*report.terms()).map(|term| term.bits),
-                rounds,
-                "round-bit mismatch at {params:?}, log height {log_height}"
+            assert!(
+                report.terms().map(|(_, bits)| bits.as_q16()).eq(rounds.iter().copied()),
+                "expected {rounds:?}, got {report:?} at {params:?}"
             );
             assert_eq!(
                 report.security_level(),

@@ -5,8 +5,7 @@ pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, LookupShape, ProofSecurityParameters, ProvenSecurityReport, SecurityReport,
-        SecurityTerm,
+        AirShape, LookupShape, ProofSecurityParameters, ProvenSecurityReport, Round, SecurityReport,
     },
 };
 
@@ -59,24 +58,16 @@ mod tests {
     use miden_air::vm::{
         config,
         security::{
-            BITS_PER_QUERY, COMMITMENT_ALIGNMENT, COMPOSITION_TERM, DEEP_BASE,
-            FIXED_POINT_FRACTIONAL_BITS, FIXED_POINT_ONE, FOLDING_BASE, LOOKUP_BASE,
-            LOOKUP_POW_BITS, OOD_BASE, SECURITY_CAP,
+            BITS_PER_QUERY, COMMITMENT_ALIGNMENT, FIXED_POINT_FRACTIONAL_BITS, FIXED_POINT_ONE,
+            FOLDING_BASE, LOOKUP_POW_BITS, SECURITY_CAP,
         },
     };
     use miden_air_definitions::compiler::vm::derive_air_shape;
     use miden_stark::{
         grinding::{FoldingGrinding, PcsGrinding},
-        security::{CHALLENGE_FIELD_BITS, NUM_OOD_POINTS},
+        security::NUM_OOD_POINTS,
     };
-    use p3_security::{
-        ErrorBits,
-        budget::{
-            self,
-            report::{LOOKUP_LABEL, QUERY_LABEL},
-        },
-        fixed,
-    };
+    use p3_security::{ErrorBits, budget::report::LOOKUP_LABEL};
 
     use super::*;
 
@@ -182,17 +173,11 @@ mod tests {
     fn proven_security_includes_lookup_boundary_terms_in_both_regimes() {
         use p3_security::{Regime, proximity::list_size_ldr_m};
 
-        let mut parameters = deployed_parameters(20, 255);
+        // At this height the 258 additional fractions are visible at Q16 precision.
+        let mut parameters = deployed_parameters(16, 255);
         parameters.pcs = PcsParams::new(3, 2, 7, 150).unwrap();
         parameters.grinding = grinding(31, 31, 31);
-        let expected = parameters
-            .conjectured_security_report()
-            .terms()
-            .iter()
-            .find(|term| term.label == LOOKUP_LABEL)
-            .unwrap()
-            .bits as f64
-            / fixed::ONE as f64;
+        let expected = parameters.conjectured_security_report().lookup.unwrap().as_f64();
         let report = parameters.proven_security_report();
         let ldr = report.ldr.as_ref().unwrap();
         let Regime::ListDecoding { m } = ldr.regime else {
@@ -287,14 +272,7 @@ mod tests {
             collision_resistance: parameters.hash_fn.collision_resistance() as usize,
             num_batched_functions: parameters.air.num_deep_terms as usize,
         };
-        let lookup_bits = parameters
-            .conjectured_security_report()
-            .terms()
-            .iter()
-            .find(|term| term.label == LOOKUP_LABEL)
-            .unwrap()
-            .bits as f64
-            / fixed::ONE as f64;
+        let lookup_bits = parameters.conjectured_security_report().lookup.unwrap().as_f64();
         let lookup =
             [p3_security::SecurityTerm::new(LOOKUP_LABEL, ErrorBits::from_log2(lookup_bits))];
         let grinding = GrindingSites {
@@ -321,8 +299,6 @@ mod tests {
     /// estimator's logarithm implementation. The collision cap must be applied after sampling.
     #[test]
     fn eidos_root_counts_use_the_sampling_support_before_capping() {
-        use p3_security::budget::report::{COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL};
-
         let mut parameters = deployed_parameters(20, 0);
         parameters.pcs = PcsParams::new(3, 2, 7, 150).unwrap();
         parameters.grinding = grinding(0, 4, 31);
@@ -337,53 +313,43 @@ mod tests {
             ..AIR_SHAPE
         };
         let report = parameters.conjectured_security_report();
-        for (label, bits) in [
-            // The lookup coefficient is (6 + 2) * 128 = 2^10, at height 2^20:
-            // error <= 2^30 / 2^126 = 2^-96.
-            (LOOKUP_LABEL, 96u32),
-            // Each batching coefficient is 2^10, so error <= 2^10 / 2^126 = 2^-116.
-            (COMPOSITION_LABEL, 116),
-            // DEEP batching also pays the LDE height (20 + 3).
-            (DEEP_COMPOSITION_LABEL, 93),
-        ] {
-            assert_eq!(
-                report.terms().iter().find(|term| term.label == label).unwrap().bits,
-                u64::from(bits) * 65_536,
-                "wrong sampling denominator for {label}"
-            );
-        }
+        // The lookup coefficient is (6 + 2) * 128 = 2^10, at height 2^20.
+        assert_eq!(report.lookup.unwrap().as_q16(), 96 * FIXED_POINT_ONE);
+        // Each batching coefficient is 2^10. DEEP batching also pays the LDE height (20 + 3).
+        assert_eq!(report.composition.as_q16(), 116 * FIXED_POINT_ONE);
+        assert_eq!(report.deep_composition.unwrap().as_q16(), 93 * FIXED_POINT_ONE);
 
         // With 31 grinding bits, the composition term would exceed the Eidos collision cap.
         parameters.grinding = GrindingSchedule::new(0, 31, 0, *parameters.grinding.pcs()).unwrap();
         let capped = parameters.conjectured_security_report();
-        assert_eq!(
-            capped.terms().iter().find(|term| term.label == COMPOSITION_LABEL).unwrap().bits,
-            126 * 65_536
-        );
+        assert_eq!(capped.composition.as_q16(), SECURITY_CAP);
 
         parameters.pcs = config::pcs_params();
         let report = parameters.conjectured_security_report();
         assert_eq!(
-            report.terms().iter().find(|term| term.label == QUERY_LABEL).unwrap().bits,
-            27 * fixed::bits_per_query(3, CHALLENGE_FIELD_BITS) + fixed::from_bits(31),
+            report.fri_query.as_q16(),
+            27 * BITS_PER_QUERY + 31 * FIXED_POINT_ONE,
             "the FRI query rate must retain the ambient field size"
         );
     }
 
+    /// The challenge field contributes twice the rounded-down base-field log. Only DEEP
+    /// depends on alignment, with 268 slots for Blake3 and 359 for Keccak.
     #[test]
     fn full_field_challengers_preserve_their_security_bounds() {
-        let protocol = budget::ProtocolParams {
-            log_blowup: 3,
-            log_folding_arity: 2,
-            num_queries: 27,
-            query_pow_bits: 17,
-            lookup_pow_bits: 0,
-            ood_pow_bits: 0,
-            deep_pow_bits: 12,
-            folding_pow_bits: 4,
-        };
-        for (hash_fn, alignment) in [(HashFunction::Blake3_256, 1), (HashFunction::Keccak, 17)] {
-            let mut parameters = proof_security_parameters(
+        for (hash_fn, alignment, rounds) in [
+            (
+                HashFunction::Blake3_256,
+                1,
+                [6_398_948u64, 7_779_623, 6_860_179, 7_139_089, 6_974_012, 6_335_372, 8_388_606],
+            ),
+            (
+                HashFunction::Keccak,
+                17,
+                [6_398_948u64, 7_779_623, 6_860_179, 7_111_449, 6_974_012, 6_335_372, 8_388_606],
+            ),
+        ] {
+            let parameters = proof_security_parameters(
                 &config::pcs_params(),
                 &config::grinding(),
                 20,
@@ -391,28 +357,10 @@ mod tests {
                 alignment,
                 hash_fn,
             );
-            // Plonky3's reference budget only charges per-row lookup terms.
-            parameters.air.lookup.as_mut().unwrap().fractions_per_proof = 0;
-            let instance = budget::InstanceShape {
-                log_max_height: 20,
-                field_bits: CHALLENGE_FIELD_BITS,
-                collision_resistance: hash_fn.collision_resistance(),
-            };
-            let air = budget::AirShape {
-                num_composed_constraints: AIR_SHAPE.num_composed_constraints,
-                max_constraint_degree: AIR_SHAPE.max_constraint_degree,
-                num_quotient_chunks: AIR_SHAPE.num_quotient_chunks,
-                max_combo: NUM_OOD_POINTS,
-                num_deep_terms: Some(num_deep_terms(alignment)),
-                lookup: Some(budget::LookupShape {
-                    max_message_width: LOOKUP_SHAPE.max_message_width,
-                    fractions_per_row: LOOKUP_SHAPE.fractions_per_row,
-                }),
-            };
-            assert_eq!(
-                parameters.conjectured_security_report(),
-                budget::security_report(&protocol, &instance, &air),
-                "full-field sampling changed for {hash_fn:?}"
+            let report = parameters.conjectured_security_report();
+            assert!(
+                report.terms().map(|(_, bits)| bits.as_q16()).eq(rounds),
+                "expected {rounds:?}, got {report:?} for {hash_fn:?}"
             );
         }
     }
@@ -455,11 +403,11 @@ mod tests {
     #[test]
     fn deployed_preset_grades_by_trace_height() {
         for (log_height, expected_level, expected_binding) in [
-            (18, 96, QUERY_LABEL),
-            (20, 95, LOOKUP_LABEL),
-            (22, 93, LOOKUP_LABEL),
-            (24, 91, LOOKUP_LABEL),
-            (29, 86, LOOKUP_LABEL),
+            (18, 96, Round::FriQuery),
+            (20, 95, Round::Lookup),
+            (22, 93, Round::Lookup),
+            (24, 91, Round::Lookup),
+            (29, 86, Round::Lookup),
         ] {
             let report = deployed_parameters(log_height, 0).conjectured_security_report();
             assert_eq!(
@@ -468,43 +416,22 @@ mod tests {
                 "unexpected level at log height {log_height}"
             );
             assert_eq!(
-                report.binding_term().label,
+                report.binding_term().0,
                 expected_binding,
                 "unexpected binding round at log height {log_height}"
             );
         }
     }
 
-    /// Every derived Rust security constant, checked against a fixed numeric snapshot.
-    ///
-    /// This test does not read the MASM source; it checks that the Rust-side values below have not
-    /// silently drifted from the pinned snapshot.
+    /// Pin the Q16 constants used by the recursive estimator independently of the MASM code.
     #[test]
     fn derived_security_constants_match_snapshot() {
-        const FP_SHIFT: u32 = 16;
-        const FP_ONE: u64 = 65_536;
-        const BITS_PER_QUERY_FP: u64 = 193_381;
-        const SECURITY_CAP_FP: u64 = 8_257_536;
-        const LOOKUP_BASE_FP: u64 = 7_578_599;
-        const COMPOSITION_TERM_FP: u64 = 7_648_554;
-        const OOD_BASE_FP: u64 = 8_030_818;
-        const DEEP_BASE_FP: u64 = 7_726_823;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
-        const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
-
-        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
-        assert_eq!(FIXED_POINT_ONE, FP_ONE, "FP_ONE is stale");
-        assert_eq!(BITS_PER_QUERY, BITS_PER_QUERY_FP, "BITS_PER_QUERY_FP is stale");
-        assert_eq!(SECURITY_CAP, SECURITY_CAP_FP, "SECURITY_CAP_FP is stale");
-        assert_eq!(LOOKUP_BASE, LOOKUP_BASE_FP, "LOOKUP_BASE_FP is stale");
-        assert_eq!(COMPOSITION_TERM, COMPOSITION_TERM_FP, "COMPOSITION_TERM_FP is stale");
-        assert_eq!(OOD_BASE, OOD_BASE_FP, "OOD_BASE_FP is stale");
-        assert_eq!(DEEP_BASE, DEEP_BASE_FP, "DEEP_BASE_FP is stale");
-        assert_eq!(FOLDING_BASE, FOLDING_BASE_FP, "FOLDING_BASE_FP is stale");
-        assert_eq!(
-            LOOKUP_POW_BITS, LOOKUP_POW_BITS_SNAPSHOT,
-            "the deployed preset disables lookup grinding"
-        );
+        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, 16);
+        assert_eq!(FIXED_POINT_ONE, 65_536);
+        assert_eq!(BITS_PER_QUERY, 193_380);
+        assert_eq!(SECURITY_CAP, 8_257_536);
+        assert_eq!(FOLDING_BASE, 7_891_518);
+        assert_eq!(LOOKUP_POW_BITS, 0);
     }
 
     /// Checks every round against values computed independently from its documented formula.
@@ -515,37 +442,39 @@ mod tests {
     /// observable.
     #[test]
     fn security_report_matches_reference_vectors() {
+        // Reference logs use high-precision arithmetic. For each subtracted logarithm,
+        // add two Q16 units to the floor and cap at the next whole bit.
         // (queries, query PoW, DEEP PoW, folding PoW, log height)
-        //   -> [lookup, composition, ood, deep, folding, query, collision], level
-        const VECTORS: &[((usize, u8, u8, u8, u8), [u64; 7], u32)] = &[
+        //   -> [lookup, composition, ood, deep, folding (if active), query, collision], level
+        const VECTORS: &[((usize, u8, u8, u8, u8), &[u64], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
-                [7_185_322, 7_648_554, 7_645_438, 7_923_431, 8_257_536, 6_335_399, 8_257_536],
+                &[7_185_321, 7_648_553, 7_645_437, 7_923_430, 6_335_372, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 20),
-                [6_267_878, 7_648_554, 6_729_109, 7_005_927, 6_842_943, 6_335_399, 8_257_536],
+                &[6_267_878, 7_648_553, 6_729_108, 7_005_926, 6_842_942, 6_335_372, 8_257_536],
                 95,
             ),
             (
                 (27, 17, 12, 4, 23),
-                [6_071_270, 7_648_554, 6_532_501, 6_809_319, 6_646_335, 6_335_399, 8_257_536],
+                &[6_071_270, 7_648_553, 6_532_500, 6_809_318, 6_646_334, 6_335_372, 8_257_536],
                 92,
             ),
             (
                 (27, 17, 12, 4, 29),
-                [5_678_054, 7_648_554, 6_139_285, 6_416_103, 6_253_119, 6_335_399, 8_257_536],
+                &[5_678_054, 7_648_553, 6_139_284, 6_416_102, 6_253_118, 6_335_372, 8_257_536],
                 86,
             ),
             (
                 (7, 0, 0, 0, 20),
-                [6_267_878, 7_648_554, 6_729_109, 6_219_495, 6_580_799, 1_353_667, 8_257_536],
+                &[6_267_878, 7_648_553, 6_729_108, 6_219_494, 6_580_798, 1_353_660, 8_257_536],
                 20,
             ),
             (
                 (150, 31, 31, 31, 29),
-                [5_678_054, 7_648_554, 6_139_285, 7_661_287, 8_022_591, 8_257_536, 8_257_536],
+                &[5_678_054, 7_648_553, 6_139_284, 7_661_286, 8_022_590, 8_257_536, 8_257_536],
                 86,
             ),
         ];
@@ -574,10 +503,9 @@ mod tests {
             );
             let report = params.conjectured_security_report();
 
-            assert_eq!(
-                (*report.terms()).map(|term| term.bits),
-                rounds,
-                "round-bit mismatch at {params:?}, log height {log_height}"
+            assert!(
+                report.terms().map(|(_, bits)| bits.as_q16()).eq(rounds.iter().copied()),
+                "expected {rounds:?}, got {report:?} at {params:?}"
             );
             assert_eq!(
                 report.security_level(),
@@ -595,8 +523,8 @@ mod tests {
                 deployed_parameters(log_height, 0)
                     .conjectured_security_report()
                     .binding_term()
-                    .label
-                    == LOOKUP_LABEL
+                    .0
+                    == Round::Lookup
             })
             .expect("the lookup round must bind at some supported height");
 
@@ -607,13 +535,16 @@ mod tests {
     /// at the same height, since `emit_chiplets_boundary` adds one lookup fraction per kernel
     /// procedure digest on top of the per-row bus terms `AIR_SHAPE` counts.
     #[test]
-    fn lookup_boundary_correction_lowers_the_lookup_term_with_a_full_kernel_witness() {
-        let lookup_bits = |report: SecurityReport| {
-            report.terms().iter().find(|term| term.label == LOOKUP_LABEL).unwrap().bits
+    fn full_kernel_witness_lowers_the_lookup_bound() {
+        let lookup_bits = |procedures| {
+            deployed_parameters(6, procedures)
+                .conjectured_security_report()
+                .lookup
+                .unwrap()
+                .as_q16()
         };
-
-        let bare = lookup_bits(deployed_parameters(6, 0).conjectured_security_report());
-        let full_kernel = lookup_bits(deployed_parameters(6, 255).conjectured_security_report());
+        let bare = lookup_bits(0);
+        let full_kernel = lookup_bits(255);
         assert!(
             full_kernel < bare,
             "a full kernel witness should lower the lookup round's bound, got {full_kernel} vs \
