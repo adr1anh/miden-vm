@@ -10,22 +10,25 @@ pub mod ops;
 pub mod overflow;
 pub mod stack_arith;
 
-use crate::vm::{CoreCols, MidenAirBuilder, constraints::op_flags::OpFlags};
+use miden_stark::air::Frame;
+
+use crate::vm::{CoreCols, NativeMidenAirBuilder, constraints::op_flags::OpFlags};
 
 // ENTRY POINTS
 // ================================================================================================
 
 /// Enforces stack main-trace constraints for this group.
 pub fn enforce_main<AB>(
+    frame: &Frame<'_, AB>,
     builder: &mut AB,
-    local: &CoreCols<AB::Var>,
-    next: &CoreCols<AB::Var>,
+    local: &CoreCols<AB::Expr>,
+    next: &CoreCols<AB::Expr>,
     op_flags: &OpFlags<AB::Expr>,
 ) where
-    AB: MidenAirBuilder,
+    AB: NativeMidenAirBuilder,
 {
-    general::enforce_main(builder, local, next, op_flags);
-    overflow::enforce_main(builder, local, next, op_flags);
+    general::enforce_main(frame, builder, local, next, op_flags);
+    overflow::enforce_main(frame, builder, local, next, op_flags);
     ops::enforce_main(builder, local, next, op_flags);
     crypto::enforce_main(builder, local, next, op_flags);
     stack_arith::enforce_main(builder, local, next, op_flags);

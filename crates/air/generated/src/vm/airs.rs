@@ -10,8 +10,8 @@ use miden_core::{
 };
 use miden_stark::{
     air::{
-        AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, EvalInputs, LiftedAir,
-        LiftedAirBuilder,
+        AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
+        LiftedAirBuilder, UniformInputs,
     },
     lookup,
 };
@@ -70,8 +70,6 @@ impl BaseAir<Felt> for MidenAir {
     }
 }
 impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = Vec<E>;
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         LiftedAir::<Felt, EF>::log_preprocessed_height(&self.0)
     }
@@ -87,12 +85,12 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
     fn num_aux_values(&self) -> usize {
         LiftedAir::<Felt, EF>::num_aux_values(&self.0)
     }
+}
 
-    fn constraint_degree(&self) -> ConstraintDegrees {
-        generated_degrees(*self)
-    }
+impl<EF: ExtensionField<Felt>> AirKernel<Felt, EF> for MidenAir {
+    type Prepared<E> = Vec<E>;
 
-    fn prepare<B: Algebra<Felt>, E: Algebra<B>>(&self, inputs: EvalInputs<'_, B, E>) -> Vec<E> {
+    fn prepare<B: Algebra<Felt>, E: Algebra<B>>(&self, inputs: UniformInputs<'_, B, E>) -> Vec<E> {
         let challenges = inputs.challenges;
         match self.0 {
             source::MidenAir::Core => generated::precompute_core::<B, E>(challenges).into(),
@@ -109,7 +107,7 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
     fn eval<AB: LiftedAirBuilder<F = Felt>>(
         &self,
         builder: &mut AB,
-        terms: &Self::EvalData<AB::Expr, AB::ExprEF>,
+        terms: &Self::Prepared<AB::ExprEF>,
     ) {
         match self.0 {
             source::MidenAir::Core => generated::eval_core(builder, terms),
@@ -117,6 +115,10 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
             source::MidenAir::EidosCompression => generated::eval_eidos_compression(builder, terms),
             source::MidenAir::And8Lookup => generated::eval_and8_lookup(builder, terms),
         }
+    }
+
+    fn constraint_degree(&self) -> ConstraintDegrees {
+        generated_degrees(*self)
     }
 }
 

@@ -20,7 +20,7 @@ pub use super::{Felt, PackedFelt, PackedQuadFelt, QuadFelt};
 #[cfg(test)]
 use crate::air::{AirWitness, ProverStatement, Statement};
 use crate::{
-    air::{LiftedAir, MultiAir},
+    air::{AirKernel, MultiAir},
     testing::TEST_SEED,
 };
 
@@ -159,7 +159,7 @@ pub(crate) fn prove_and_verify_statement<MA>(prover_statement: ProverStatement<F
 where
     MA: MultiAir<Felt, QuadFelt>,
     MA::Air: AirWitness<Felt>,
-    <MA::Air as LiftedAir<Felt, QuadFelt>>::EvalData<PackedFelt, PackedQuadFelt>: Sync,
+    <MA::Air as AirKernel<Felt, QuadFelt>>::Prepared<PackedQuadFelt>: Sync,
 {
     let config = test_config();
 
@@ -199,7 +199,7 @@ impl<F, EF, A> MultiAir<F, EF> for TestMultiAir<A>
 where
     F: p3_field::Field,
     EF: p3_field::ExtensionField<F>,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
 {
     type Air = A;
 
@@ -212,8 +212,8 @@ where
 #[cfg(test)]
 pub(crate) fn prove_and_verify<A>(air: &A, air_inputs: &[Felt], traces: &[RowMajorMatrix<Felt>])
 where
-    A: AirWitness<Felt> + LiftedAir<Felt, QuadFelt> + Clone,
-    A::EvalData<PackedFelt, PackedQuadFelt>: Sync,
+    A: AirWitness<Felt> + AirKernel<Felt, QuadFelt> + Clone,
+    A::Prepared<PackedQuadFelt>: Sync,
 {
     let airs: Vec<A> = core::iter::repeat_n(air.clone(), traces.len()).collect();
     let traces_owned: Vec<RowMajorMatrix<Felt>> = traces.to_vec();

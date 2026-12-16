@@ -711,9 +711,6 @@ mod tests {
         }
     }
     impl LiftedAir<Felt, QuadFelt> for FakeAir {
-        type EvalData<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
-        fn eval<AB: crate::air::LiftedAirBuilder<F = Felt>>(&self, _: &mut AB, _: &()) {}
-
         fn aux_width(&self) -> usize {
             1
         }

@@ -16,7 +16,7 @@ use miden_air_definitions::precompiles::{
 use miden_constraint_compiler::ir::{GraphBuilder, auxiliary, capture_into, capture_into_with};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
-    air::{LiftedAir, symbolic::SymbolicAirBuilder},
+    air::{AirKernel, symbolic::SymbolicAirBuilder},
     lookup::{ConstraintLookupBuilder, LookupAir},
 };
 
@@ -24,7 +24,7 @@ type Symbolic = SymbolicAirBuilder<Felt, QuadFelt>;
 
 fn degree<A>(air: &A) -> Result<usize, &'static str>
 where
-    A: LiftedAir<Felt, QuadFelt> + for<'a> LookupAir<ConstraintLookupBuilder<'a, Symbolic>>,
+    A: AirKernel<Felt, QuadFelt> + for<'a> LookupAir<ConstraintLookupBuilder<'a, Symbolic>>,
 {
     let mut builder = GraphBuilder::new();
     let full = capture_into(air, &mut builder);

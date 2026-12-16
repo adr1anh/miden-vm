@@ -65,13 +65,17 @@ use miden_core::{
 };
 use miden_precompiles::{CurveId, CurvePrecompile, UintDomain, UintPrecompile};
 use miden_stark::{
-    air::{AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air,
+    air::{
+        AirKernel, AirWitness, AssertionSink as _, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir,
+        LiftedAirBuilder,
+    },
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup,
     },
 };
-use p3_field::Algebra;
+use p3_field::Dup;
 
 use crate::precompiles::{
     ec::{
@@ -87,7 +91,7 @@ use crate::precompiles::{
         initial_cv_from_frame,
     },
     uint::{UintValMsg, add::UintAddMsg, mul::UintMulMsg},
-    utils::{current_main, next_main},
+    utils::current_main,
 };
 
 // MAIN COLUMN LAYOUT
@@ -305,36 +309,36 @@ const _: () = {
 };
 
 /// ZERO_HASH is the remaining active family. Its boolean constraint enforces the family one-hot.
-pub fn zero_flag<E: PrimeCharacteristicRing, V: Copy + Into<E>>(row: &[V]) -> E {
-    row[COL_ACT].into()
-        - row[COL_IS_AND].into()
-        - row[COL_IS_UINT_LEAF].into()
-        - row[COL_IS_UINT_OP].into()
-        - row[COL_IS_EC_CREATE].into()
-        - row[COL_IS_EC_PAI].into()
-        - row[COL_IS_EC_OP].into()
-        - row[COL_IS_EC_MSM].into()
+pub fn zero_flag<E: PrimeCharacteristicRing, V: Dup + Into<E>>(row: &[V]) -> E {
+    row[COL_ACT].dup().into()
+        - row[COL_IS_AND].dup().into()
+        - row[COL_IS_UINT_LEAF].dup().into()
+        - row[COL_IS_UINT_OP].dup().into()
+        - row[COL_IS_EC_CREATE].dup().into()
+        - row[COL_IS_EC_PAI].dup().into()
+        - row[COL_IS_EC_OP].dup().into()
+        - row[COL_IS_EC_MSM].dup().into()
 }
 
 /// Add is the remaining operation in either op family; constrain this expression to be boolean.
-pub fn add_flag<E: PrimeCharacteristicRing, V: Copy + Into<E>>(row: &[V]) -> E {
-    row[COL_IS_UINT_OP].into() + row[COL_IS_EC_OP].into()
-        - row[COL_IS_SUB].into()
-        - row[COL_IS_MUL].into()
-        - row[COL_IS_IS].into()
+pub fn add_flag<E: PrimeCharacteristicRing, V: Dup + Into<E>>(row: &[V]) -> E {
+    row[COL_IS_UINT_OP].dup().into() + row[COL_IS_EC_OP].dup().into()
+        - row[COL_IS_SUB].dup().into()
+        - row[COL_IS_MUL].dup().into()
+        - row[COL_IS_IS].dup().into()
 }
 
 // The constrained uint add/sub flags let us derive frame parameter 0 linearly,
 // avoiding a separate witness column.
-fn frame_op_id<E: PrimeCharacteristicRing, V: Copy + Into<E>>(row: &[V]) -> E {
-    let uint_add: E = row[COL_IS_UINT_ADD].into();
-    let uint_sub: E = row[COL_IS_UINT_SUB].into();
-    let uint_mul: E = row[COL_IS_MUL].into();
+fn frame_op_id<E: PrimeCharacteristicRing, V: Dup + Into<E>>(row: &[V]) -> E {
+    let uint_add: E = row[COL_IS_UINT_ADD].dup().into();
+    let uint_sub: E = row[COL_IS_UINT_SUB].dup().into();
+    let uint_mul: E = row[COL_IS_MUL].dup().into();
     let uint_eq =
-        row[COL_IS_UINT_OP].into() - uint_add.clone() - uint_sub.clone() - uint_mul.clone();
+        row[COL_IS_UINT_OP].dup().into() - uint_add.clone() - uint_sub.clone() - uint_mul.clone();
     let ec_add = add_flag::<E, V>(row) - uint_add.clone();
-    let ec_sub = row[COL_IS_SUB].into() - uint_sub.clone();
-    let ec_eq = row[COL_IS_IS].into() - uint_eq.clone();
+    let ec_sub = row[COL_IS_SUB].dup().into() - uint_sub.clone();
+    let ec_eq = row[COL_IS_IS].dup().into() - uint_eq.clone();
     uint_add * E::from_u64(UintPrecompile::ADD_OP_ID)
         + uint_sub * E::from_u64(UintPrecompile::SUB_OP_ID)
         + uint_mul * E::from_u64(UintPrecompile::MUL_OP_ID)
@@ -342,7 +346,7 @@ fn frame_op_id<E: PrimeCharacteristicRing, V: Copy + Into<E>>(row: &[V]) -> E {
         + ec_add * E::from_u64(CurvePrecompile::ADD_OP_ID)
         + ec_sub * E::from_u64(CurvePrecompile::SUB_OP_ID)
         + ec_eq * E::from_u64(CurvePrecompile::EQ_OP_ID)
-        + row[COL_IS_EC_MSM].into() * E::from_u64(CurvePrecompile::MSM_OP_ID)
+        + row[COL_IS_EC_MSM].dup().into() * E::from_u64(CurvePrecompile::MSM_OP_ID)
 }
 
 // PUBLIC VALUES LAYOUT
@@ -397,37 +401,34 @@ impl BaseAir<Felt> for TranscriptEvalAir {
 // LIFTED AIR — local constraints
 // ================================================================================================
 
-impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for TranscriptEvalAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        let local: &[AB::Expr; NUM_MAIN_COLS] = frame.main.current[..NUM_MAIN_COLS]
+            .try_into()
+            .expect("transcript eval current main row");
+        let next: &[AB::Expr; NUM_MAIN_COLS] = frame.main.next[..NUM_MAIN_COLS]
+            .try_into()
+            .expect("transcript eval next main row");
 
-    fn num_randomness(&self) -> usize {
-        NUM_RANDOMNESS
-    }
-
-    fn aux_width(&self) -> usize {
-        NUM_AUX_COLS
-    }
-
-    fn num_aux_values(&self) -> usize {
-        NUM_LOGUP_VALUES
-    }
-
-    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-
-        let act: AB::Expr = local[COL_ACT].into();
-        let act_next: AB::Expr = next[COL_ACT].into();
-        let is_zero: AB::Expr = zero_flag(&local);
-        let out_mult: AB::Expr = local[COL_OUT_MULT].into();
-        let h: [AB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_H_BEGIN + i].into());
+        let act: AB::Expr = local[COL_ACT].dup();
+        let act_next: AB::Expr = next[COL_ACT].dup();
+        let is_zero: AB::Expr = zero_flag(local);
+        let out_mult: AB::Expr = local[COL_OUT_MULT].dup();
+        let h: [AB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_H_BEGIN + i].dup());
 
         let public_root: [AB::Expr; DIGEST_WIDTH] =
-            array::from_fn(|i| builder.public_values()[PUBLIC_ROOT_BEGIN + i].into());
+            array::from_fn(|i| inputs.public(PUBLIC_ROOT_BEGIN + i));
 
         // Activity: binary, sticky-downward.
-        builder.assert_bool(local[COL_ACT]);
-        builder.when_transition().assert_zero((AB::Expr::ONE - act.clone()) * act_next);
+        builder.assert_bool(local[COL_ACT].dup());
+        builder
+            .when(frame.transition())
+            .assert_zero((AB::Expr::ONE - act.clone()) * act_next);
 
         // ZERO_HASH leaf: boolean flag, and `h = 0` when set (so a prover
         // can't shortcut a non-zero hash to the `True` base case).
@@ -440,7 +441,9 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // transcript root. (Empty transcript: row 0 is a ZERO_HASH leaf,
         // so `h = 0` forces `public_root = 0`.)
         for i in 0..DIGEST_WIDTH {
-            builder.when_first_row().assert_zero(h[i].clone() - public_root[i].clone());
+            builder
+                .when(frame.first_row())
+                .assert_zero(h[i].clone() - public_root[i].clone());
         }
 
         // Inactive rows provide nothing: pin `out_mult = 0` so the
@@ -453,16 +456,16 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // is_uint_leaf + is_uint_op + is_ec_create + is_ec_pai + is_ec_op + is_ec_msm = act. The
         // two operation families carry only a family bit; the shared op one-hot below selects the
         // operation.
-        let is_and: AB::Expr = local[COL_IS_AND].into();
-        let is_uint_leaf: AB::Expr = local[COL_IS_UINT_LEAF].into();
-        let is_uint_op: AB::Expr = local[COL_IS_UINT_OP].into();
-        let is_ec_create: AB::Expr = local[COL_IS_EC_CREATE].into();
-        let is_ec_pai: AB::Expr = local[COL_IS_EC_PAI].into();
-        let is_ec_op: AB::Expr = local[COL_IS_EC_OP].into();
+        let is_and: AB::Expr = local[COL_IS_AND].dup();
+        let is_uint_leaf: AB::Expr = local[COL_IS_UINT_LEAF].dup();
+        let is_uint_op: AB::Expr = local[COL_IS_UINT_OP].dup();
+        let is_ec_create: AB::Expr = local[COL_IS_EC_CREATE].dup();
+        let is_ec_pai: AB::Expr = local[COL_IS_EC_PAI].dup();
+        let is_ec_op: AB::Expr = local[COL_IS_EC_OP].dup();
         // EcMsm: the family bit (every absorb row) + the boundary (last
         // absorb). is_msm_last is a sub-flag, not in the activity one-hot.
-        let is_ec_msm: AB::Expr = local[COL_IS_EC_MSM].into();
-        let is_msm_last: AB::Expr = local[COL_IS_MSM_LAST].into();
+        let is_ec_msm: AB::Expr = local[COL_IS_EC_MSM].dup();
+        let is_msm_last: AB::Expr = local[COL_IS_MSM_LAST].dup();
         for col in [
             COL_IS_AND,
             COL_IS_UINT_LEAF,
@@ -473,21 +476,21 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
             COL_IS_EC_MSM,
             COL_IS_MSM_LAST,
         ] {
-            builder.assert_bool(local[col]);
+            builder.assert_bool(local[col].dup());
         }
         // The boundary is an absorb row.
         builder.assert_zero(is_msm_last.clone() * (AB::Expr::ONE - is_ec_msm.clone()));
         // Shared op one-hot: the operation on a uint-op OR ec-op row (the two
         // op families never coexist, so the columns serve both).
-        let is_add: AB::Expr = add_flag(&local);
-        let is_sub: AB::Expr = local[COL_IS_SUB].into();
-        let is_mul: AB::Expr = local[COL_IS_MUL].into();
-        let is_is: AB::Expr = local[COL_IS_IS].into();
+        let is_add: AB::Expr = add_flag(local);
+        let is_sub: AB::Expr = local[COL_IS_SUB].dup();
+        let is_mul: AB::Expr = local[COL_IS_MUL].dup();
+        let is_is: AB::Expr = local[COL_IS_IS].dup();
         builder.assert_bool(is_add.clone());
-        builder.assert_eq(local[COL_IS_UINT_ADD], is_uint_op.clone() * is_add.clone());
-        builder.assert_eq(local[COL_IS_UINT_SUB], is_uint_op.clone() * is_sub.clone());
+        builder.assert_eq(local[COL_IS_UINT_ADD].dup(), is_uint_op.clone() * is_add.clone());
+        builder.assert_eq(local[COL_IS_UINT_SUB].dup(), is_uint_op.clone() * is_sub.clone());
         for col in [COL_IS_SUB, COL_IS_MUL, COL_IS_IS] {
-            builder.assert_bool(local[col]);
+            builder.assert_bool(local[col].dup());
         }
         let is_op = is_add + is_sub + is_mul.clone() + is_is.clone();
         // The op one-hot sums to "this is an op row" = is_uint_op + is_ec_op,
@@ -499,19 +502,19 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // This excludes value rows and EcMsm interior absorbs, whose `h` is not
         // a public assertion digest.
         let root_truthy = is_zero + is_and + is_is.clone();
-        builder.when_first_row().assert_zero(root_truthy - AB::Expr::ONE);
+        builder.when(frame.first_row()).assert_zero(root_truthy - AB::Expr::ONE);
 
         // Both create modes (finite + PAI) carry the group in frame parameter 1 and
         // consume EcPoint. PAI has no coordinate children, so its VALUE payload is the canonical
         // `(TRUE_DIGEST, TRUE_DIGEST)` pair (zero digest in both block halves).
         let is_create = is_ec_create.clone() + is_ec_pai.clone();
         for i in 0..DIGEST_WIDTH {
-            let lhs_i: AB::Expr = local[COL_LHS_BEGIN + i].into();
-            let rhs_i: AB::Expr = local[COL_RHS_BEGIN + i].into();
+            let lhs_i: AB::Expr = local[COL_LHS_BEGIN + i].dup();
+            let rhs_i: AB::Expr = local[COL_RHS_BEGIN + i].dup();
             builder.assert_zero(is_ec_pai.clone() * lhs_i);
             builder.assert_zero(is_ec_pai.clone() * rhs_i);
         }
-        let group_ptr: AB::Expr = local[COL_EC_CONTEXT_GROUP_PTR].into();
+        let group_ptr: AB::Expr = local[COL_EC_CONTEXT_GROUP_PTR].dup();
         // Result-binding op rows (all ops but `Is`, which binds True) —
         // degree-1, since `is_is` is one shared flag pulled out of the op
         // sum; spans both families' value-producing ops.
@@ -521,13 +524,13 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // bound_ptr is used by Uint messages (leaf / uint-op / finite create) and
         // EcMsm scalar consumes; it is zero elsewhere, including AND rows.
         let not_uint_leaf: AB::Expr = AB::Expr::ONE - is_uint_leaf.clone();
-        let ptr: AB::Expr = local[COL_PTR].into();
-        let bound_ptr: AB::Expr = local[COL_BOUND_PTR].into();
+        let ptr: AB::Expr = local[COL_PTR].dup();
+        let bound_ptr: AB::Expr = local[COL_BOUND_PTR].dup();
         // VM admission uses the native fixed catalogue. The uint store and
         // arithmetic chiplets retain their generic pointer-based relations.
         let uint_context =
             is_uint_leaf.clone() + is_uint_op.clone() + is_ec_create.clone() + is_ec_msm.clone();
-        let selector: AB::Expr = local[COL_UINT_DOMAIN_SELECTOR].into();
+        let selector: AB::Expr = local[COL_UINT_DOMAIN_SELECTOR].dup();
         builder.assert_zero(
             selector.clone()
                 * (selector.clone() - uint_context.clone() * Felt::from_u8(3))
@@ -571,7 +574,7 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // Keep frame parameter 1 linear in the Eidos messages. Uint VALUE rows carry the bound,
         // and curve VALUE rows carry the admitted group. EcMsm carries its term count, checked
         // at the run's tail below.
-        let frame_param1: AB::Expr = local[COL_FRAME_PARAM1].into();
+        let frame_param1: AB::Expr = local[COL_FRAME_PARAM1].dup();
         let expected_frame_param1 =
             is_uint_leaf * bound_ptr + is_create.clone() * group_ptr.clone();
         builder.assert_zero(
@@ -582,8 +585,8 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // finite EcCreate. On `Is` (either family) b_ptr = a_ptr *is* the equality.
         // a_ptr / b_ptr also carry the absorb's (Pᵢ_ptr, sᵢ_ptr) on EcMsm
         // rows — the MsmClaimTerm base/scalar and the child binding consumes.
-        let a_ptr: AB::Expr = local[COL_A_PTR].into();
-        let b_ptr: AB::Expr = local[COL_B_PTR].into();
+        let a_ptr: AB::Expr = local[COL_A_PTR].dup();
+        let b_ptr: AB::Expr = local[COL_B_PTR].dup();
         builder.assert_zero(
             (AB::Expr::ONE - is_op.clone() - is_ec_create.clone() - is_ec_msm.clone())
                 * a_ptr.clone(),
@@ -597,9 +600,8 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // Point equality compares child pointers and carries no group context.
         // For curve contexts, the roots are the native group pointers; elsewhere the cubic
         // becomes group_ptr^3 = 0.
-        let uint_result_op = AB::Expr::from(local[COL_IS_UINT_ADD])
-            + AB::Expr::from(local[COL_IS_UINT_SUB])
-            + AB::Expr::from(local[COL_IS_MUL]);
+        let uint_result_op =
+            local[COL_IS_UINT_ADD].dup() + local[COL_IS_UINT_SUB].dup() + local[COL_IS_MUL].dup();
         let curve_context = is_create + is_result_op - uint_result_op + is_ec_msm.clone();
         let [first, second, third] =
             CurveId::ALL.map(|curve| AB::Expr::from(Felt::from(curve.group_ptr())));
@@ -611,31 +613,31 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
 
         // ---- EcMsm chaining run: the head binds the initial frame, continuations are
         //      private Eidos compression steps, and the tail consumes the terminal `EidosOut`.
-        let is_ec_msm_next: AB::Expr = next[COL_IS_EC_MSM].into();
-        let is_msm_head: AB::Expr = local[COL_MSM_IS_HEAD].into();
-        let is_msm_head_next: AB::Expr = next[COL_MSM_IS_HEAD].into();
-        builder.assert_bool(local[COL_MSM_IS_HEAD]);
+        let is_ec_msm_next: AB::Expr = next[COL_IS_EC_MSM].dup();
+        let is_msm_head: AB::Expr = local[COL_MSM_IS_HEAD].dup();
+        let is_msm_head_next: AB::Expr = next[COL_MSM_IS_HEAD].dup();
+        builder.assert_bool(local[COL_MSM_IS_HEAD].dup());
         builder.assert_zero(is_msm_head.clone() * (AB::Expr::ONE - is_ec_msm.clone()));
 
         let continues = is_ec_msm.clone() - is_msm_last.clone();
         let starts =
             is_ec_msm_next.clone() * (AB::Expr::ONE - is_ec_msm.clone() + is_msm_last.clone());
         builder
-            .when_first_row()
+            .when(frame.first_row())
             .assert_zero(is_ec_msm.clone() * (is_msm_head - AB::Expr::ONE));
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(continues.clone() * (AB::Expr::ONE - is_ec_msm_next));
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(continues.clone() * is_msm_head_next.clone());
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(starts.clone() * (is_msm_head_next - AB::Expr::ONE));
 
-        let absorption_id_local_for_msm: AB::Expr = local[COL_ABSORPTION_ID].into();
-        let absorption_id_next_for_msm: AB::Expr = next[COL_ABSORPTION_ID].into();
-        builder.when_transition().assert_zero(
+        let absorption_id_local_for_msm: AB::Expr = local[COL_ABSORPTION_ID].dup();
+        let absorption_id_next_for_msm: AB::Expr = next[COL_ABSORPTION_ID].dup();
+        builder.when(frame.transition()).assert_zero(
             continues.clone()
                 * (absorption_id_next_for_msm - absorption_id_local_for_msm - AB::Expr::ONE),
         );
@@ -646,16 +648,16 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // which terms the run absorbed. The seam matches the *positionless*
         // `MsmClaimTerm`, so the absorb order (hence the root) is the caller's,
         // decoupled from the chiplet's `idx`.
-        let msm_idx: AB::Expr = local[COL_MSM_IDX].into();
-        let msm_idx_next: AB::Expr = next[COL_MSM_IDX].into();
+        let msm_idx: AB::Expr = local[COL_MSM_IDX].dup();
+        let msm_idx_next: AB::Expr = next[COL_MSM_IDX].dup();
         // Keep the position cell canonical off MSM rows. Besides ruling out
         // irrelevant witness freedom, this makes `absorption_id - msm_idx` a
         // linear expression for the head-aware terminal relation.
         builder.assert_zero((AB::Expr::ONE - is_ec_msm.clone()) * msm_idx.clone());
-        builder.when_first_row().assert_zero(is_ec_msm * msm_idx.clone());
-        builder.when_transition().assert_zero(starts * msm_idx_next.clone());
+        builder.when(frame.first_row()).assert_zero(is_ec_msm * msm_idx.clone());
+        builder.when(frame.transition()).assert_zero(starts * msm_idx_next.clone());
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(continues.clone() * (msm_idx_next - msm_idx.clone() - AB::Expr::ONE));
         builder.assert_zero(is_msm_last * (frame_param1.clone() - msm_idx - AB::Expr::ONE));
 
@@ -665,22 +667,46 @@ impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
         // prover could hash the terms of one expression while binding the node to another
         // expression's value. Holding `group_ptr` constant also aligns the boundary message with
         // the complete run.
-        let msm_expr: AB::Expr = local[COL_MSM_EXPR].into();
-        let msm_expr_next: AB::Expr = next[COL_MSM_EXPR].into();
-        let group_local: AB::Expr = local[COL_EC_CONTEXT_GROUP_PTR].into();
-        let group_next_const: AB::Expr = next[COL_EC_CONTEXT_GROUP_PTR].into();
+        let msm_expr: AB::Expr = local[COL_MSM_EXPR].dup();
+        let msm_expr_next: AB::Expr = next[COL_MSM_EXPR].dup();
+        let group_local: AB::Expr = local[COL_EC_CONTEXT_GROUP_PTR].dup();
+        let group_next_const: AB::Expr = next[COL_EC_CONTEXT_GROUP_PTR].dup();
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(continues.clone() * (msm_expr_next - msm_expr));
-        let frame_param1_next: AB::Expr = next[COL_FRAME_PARAM1].into();
+        let frame_param1_next: AB::Expr = next[COL_FRAME_PARAM1].dup();
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(continues.clone() * (frame_param1_next - frame_param1));
         builder
-            .when_transition()
+            .when(frame.transition())
             .assert_zero(continues * (group_next_const - group_local));
 
         // Evaluate this AIR's LogUp relations through the shared adapter.
+    }
+}
+
+impl LiftedAir<Felt, QuadFelt> for TranscriptEvalAir {
+    fn num_randomness(&self) -> usize {
+        NUM_RANDOMNESS
+    }
+
+    fn aux_width(&self) -> usize {
+        NUM_AUX_COLS
+    }
+
+    fn num_aux_values(&self) -> usize {
+        NUM_LOGUP_VALUES
+    }
+}
+
+impl AirKernel<Felt, QuadFelt> for TranscriptEvalAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
+
+    fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();

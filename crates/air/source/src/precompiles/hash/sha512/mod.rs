@@ -5,6 +5,8 @@
 //! The same row ownership selects between compression and IO lookup batches. IO state crosses
 //! the intervening compression rows through [`Sha512IoContinuation`] rather than next-row copies.
 
+use miden_stark::air;
+use p3_field::Dup;
 pub mod compression;
 pub mod io;
 
@@ -15,7 +17,7 @@ use miden_core::{
     field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupMessage},
 };
 use miden_utils_sync::LazyLock;
@@ -106,9 +108,41 @@ impl BaseAir<Felt> for Sha512Air {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for Sha512Air {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for Sha512Air {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        let local = frame.main.current;
+        let next = frame.main.next;
+        let io_periods: &[AB::Expr; io::NUM_PERIODIC_COLS] = frame.periodic
+            [IO_PERIODIC_OFFSET..IO_PERIODIC_OFFSET + io::NUM_PERIODIC_COLS]
+            .try_into()
+            .expect("SHA-512 composed IO periodic band");
+        let io_act: AB::Expr = local[COL_IO_ACT].dup();
+        builder.assert_bool(local[COL_IO_ACT].dup());
+        // The two padding cycles are exactly the sixty-four-row IO window.
+        // Equality fixes IO ownership in both directions: it forbids IO on compression rows
+        // and requires all sixty-four IO rows in each active block, so no block can omit binding.
+        builder.assert_zero(
+            io_act.dup()
+                - local[compression::COL_ACT].dup()
+                    * local[compression::COL_PHASE_BEGIN + compression::program::PHASE_PADDING]
+                        .dup(),
+        );
+        compression::eval_main_with_io(frame, builder, 0, 0, io_act.dup());
+        let io_local = IO_COLUMNS.map(|column| local[column].dup());
+        let io_next = IO_COLUMNS.map(|column| next[column].dup());
+        // Adjacent-row copies are valid only within this IO window. Its last row is followed
+        // by compression cells, so the continuation bus below must carry state to the next block.
+        let carry = io_act.dup() * (AB::Expr::ONE - io_periods[io::program::P_LAST].dup());
+        io::eval_main_rows(frame, builder, &io_local, &io_next, io_periods, io_act, carry);
+    }
+}
 
+impl LiftedAir<Felt, QuadFelt> for Sha512Air {
     fn max_periodic_length(&self) -> usize {
         <compression::Sha512CompressionAir as LiftedAir<Felt, QuadFelt>>::max_periodic_length(
             &compression::Sha512CompressionAir,
@@ -126,31 +160,15 @@ impl LiftedAir<Felt, QuadFelt> for Sha512Air {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for Sha512Air {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-        let periods = builder.periodic_values();
-        let io_periods = core::array::from_fn(|i| periods[IO_PERIODIC_OFFSET + i].into());
-        let io_act: AB::Expr = local[COL_IO_ACT].into();
-        builder.assert_bool(local[COL_IO_ACT]);
-        // The two padding cycles are exactly the sixty-four-row IO window.
-        // Equality fixes IO ownership in both directions: it forbids IO on compression rows
-        // and requires all sixty-four IO rows in each active block, so no block can omit binding.
-        builder.assert_zero(
-            io_act.clone()
-                - AB::Expr::from(local[compression::COL_ACT])
-                    * local[compression::COL_PHASE_BEGIN + compression::program::PHASE_PADDING]
-                        .into(),
-        );
-        compression::eval_main_with_io(builder, 0, 0, io_act.clone());
-        let io_local = IO_COLUMNS.map(|column| local[column]);
-        let io_next = IO_COLUMNS.map(|column| next[column]);
-        // Adjacent-row copies are valid only within this IO window. Its last row is followed
-        // by compression cells, so the continuation bus below must carry state to the next block.
-        let carry = io_act.clone() * (AB::Expr::ONE - io_periods[io::program::P_LAST].clone());
-        io::eval_main_rows(builder, &io_local, &io_next, &io_periods, io_act, carry);
-
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();

@@ -12,6 +12,8 @@
 //! The periodic program below defines the slot and address layout, including the decomposition for
 //! `ρ > 30`.
 
+use miden_stark::{air, air::AssertionSink as _};
+use p3_field::Dup;
 pub mod program;
 
 use alloc::{borrow::Cow, vec::Vec};
@@ -22,7 +24,7 @@ use miden_core::{
     field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup, build_logup_aux_trace,
@@ -36,7 +38,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     primitives::byte_pair_lut::{BytePairLutMsg, andnot_result_from_xor},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, halves_le, next_main, pack_le},
+    utils::{current_main, halves_le, pack_le},
 };
 
 // MAIN COLUMN LAYOUT
@@ -138,9 +140,83 @@ impl BaseAir<Felt> for KeccakRoundAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for KeccakRoundAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        // Phase 1: local row constraints, replicated per lane over its
+        // disjoint column band. The periodic program is shared — every lane
+        // sits on the same program slot each row.
+        let local = frame.main.current;
+        let next_window = frame.main.next;
 
+        let periodic = frame.periodic;
+        let p_last = periodic[PCOL_P_LAST].dup();
+        let is_xor = periodic[PCOL_IS_XOR].dup();
+        let is_andnot = periodic[PCOL_IS_ANDNOT].dup();
+
+        for lane in 0..NUM_LANES {
+            let base = lane_base(lane);
+            let ip = local[base + COL_IP].dup();
+            let next_ip = next_window[base + COL_IP].dup();
+            let act = local[base + COL_ACT].dup();
+            let next_act = next_window[base + COL_ACT].dup();
+
+            // IP boundary: only lane 0 is anchored at ip = 25 (sponge
+            // addresses 0..25 precede the trace IP range). A later lane
+            // starts mid address-space at a data-dependent ip; its absolute
+            // frame is pinned by the memory64 bus (its round-0 reads of the
+            // sponge-provided initial state), so no constant boundary applies.
+            if lane == 0 {
+                builder
+                    .when(frame.first_row())
+                    .assert_eq(ip.dup(), AB::Expr::from(Felt::from(25u8)));
+            }
+
+            // IP transition: ip' − ip − 1 = 0, per lane. `when_transition` skips the cyclic wrap
+            // at row N−1 → 0; the centered LogUp recurrence independently includes that wrap.
+            builder.when(frame.transition()).assert_zero(next_ip - ip - AB::Expr::ONE);
+
+            // Active binarity: act ∈ {0, 1}.
+            builder.assert_bool(local[base + COL_ACT].dup());
+
+            // Active constant within a round: `(1 − p_last) · (act' − act) =
+            // 0`. `p_last` is the period-128 indicator that fires at slot 127
+            // (the row whose transition crosses a round boundary), so `act`
+            // may change only into slot 0 of the next round. Applied ungated:
+            // at the cyclic wrap (row N−1 → 0), N−1 lands on slot 127 (any
+            // pow2 height ≥ 128), so `p_last = 1` and the constraint is
+            // vacuous. The sponge bus forces `act = 1` at row 0 by providing
+            // RC[0] to the iota row, whose `act` equals the round's through this constraint.
+            builder.assert_zero((AB::Expr::ONE - p_last.dup()) * (next_act - act));
+
+            // Active pure-ROL rows range-check both vectors through BytePairLut. Each
+            // packed u32 embeds injectively in the field, so two equalities bind all eight
+            // bytes. NOP and inactive rows have no observable operand/result bus traffic.
+            let no_logic = AB::Expr::ONE - is_xor.dup() - is_andnot.dup();
+            for half in 0..2 {
+                let a: AB::Expr = pack_le(
+                    &local[base + A_BYTES_RANGE.start + 4 * half
+                        ..base + A_BYTES_RANGE.start + 4 * half + 4],
+                    256,
+                );
+                let r: AB::Expr = pack_le(
+                    &local[base + R_BYTES_RANGE.start + 4 * half
+                        ..base + R_BYTES_RANGE.start + 4 * half + 4],
+                    256,
+                );
+                builder.assert_zero(no_logic.dup() * (r - a));
+            }
+        }
+
+        // Phase 2: LogUp argument via the LogUp adapter.
+    }
+}
+
+impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
     fn max_periodic_length(&self) -> usize {
         ROUND_PERIOD
     }
@@ -156,75 +232,15 @@ impl LiftedAir<Felt, QuadFelt> for KeccakRoundAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for KeccakRoundAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        // Phase 1: local row constraints, replicated per lane over its
-        // disjoint column band. The periodic program is shared — every lane
-        // sits on the same program slot each row.
-        let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next_window: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-
-        let periodic = builder.periodic_values();
-        let p_last: AB::Expr = periodic[PCOL_P_LAST].into();
-        let is_xor: AB::Expr = periodic[PCOL_IS_XOR].into();
-        let is_andnot: AB::Expr = periodic[PCOL_IS_ANDNOT].into();
-
-        for lane in 0..NUM_LANES {
-            let base = lane_base(lane);
-            let ip = local[base + COL_IP];
-            let next_ip = next_window[base + COL_IP];
-            let act: AB::Expr = local[base + COL_ACT].into();
-            let next_act = next_window[base + COL_ACT];
-
-            // IP boundary: only lane 0 is anchored at ip = 25 (sponge
-            // addresses 0..25 precede the trace IP range). A later lane
-            // starts mid address-space at a data-dependent ip; its absolute
-            // frame is pinned by the memory64 bus (its round-0 reads of the
-            // sponge-provided initial state), so no constant boundary applies.
-            if lane == 0 {
-                builder.when_first_row().assert_eq(ip, AB::Expr::from(Felt::from(25u8)));
-            }
-
-            // IP transition: ip' − ip − 1 = 0, per lane. `when_transition` skips the cyclic wrap
-            // at row N−1 → 0; the centered LogUp recurrence independently includes that wrap.
-            builder
-                .when_transition()
-                .assert_zero(AB::Expr::from(next_ip) - AB::Expr::from(ip) - AB::Expr::ONE);
-
-            // Active binarity: act ∈ {0, 1}.
-            builder.assert_bool(local[base + COL_ACT]);
-
-            // Active constant within a round: `(1 − p_last) · (act' − act) =
-            // 0`. `p_last` is the period-128 indicator that fires at slot 127
-            // (the row whose transition crosses a round boundary), so `act`
-            // may change only into slot 0 of the next round. Applied ungated:
-            // at the cyclic wrap (row N−1 → 0), N−1 lands on slot 127 (any
-            // pow2 height ≥ 128), so `p_last = 1` and the constraint is
-            // vacuous. The sponge bus forces `act = 1` at row 0 by providing
-            // RC[0] to the iota row, whose `act` equals the round's through this constraint.
-            builder
-                .assert_zero((AB::Expr::ONE - p_last.clone()) * (AB::Expr::from(next_act) - act));
-
-            // Active pure-ROL rows range-check both vectors through BytePairLut. Each
-            // packed u32 embeds injectively in the field, so two equalities bind all eight
-            // bytes. NOP and inactive rows have no observable operand/result bus traffic.
-            let no_logic = AB::Expr::ONE - is_xor.clone() - is_andnot.clone();
-            for half in 0..2 {
-                let a: AB::Expr = pack_le(
-                    &local[base + A_BYTES_RANGE.start + 4 * half
-                        ..base + A_BYTES_RANGE.start + 4 * half + 4],
-                    256,
-                );
-                let r: AB::Expr = pack_le(
-                    &local[base + R_BYTES_RANGE.start + 4 * half
-                        ..base + R_BYTES_RANGE.start + 4 * half + 4],
-                    256,
-                );
-                builder.assert_zero(no_logic.clone() * (r - a));
-            }
-        }
-
-        // Phase 2: LogUp argument via the LogUp adapter.
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();

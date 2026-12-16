@@ -27,28 +27,37 @@ pub mod selectors;
 #[cfg(test)]
 mod transition_tests;
 
+use miden_stark::air::Frame;
 use selectors::ChipletSelectors;
 
-use crate::vm::{ChipletCols, MidenAirBuilder};
+use crate::vm::{ChipletCols, NativeMidenAirBuilder};
 
 // ENTRY POINTS
 // ================================================================================================
 
 /// Enforces chiplets main-trace constraints.
 pub fn enforce_main<AB>(
+    frame: &Frame<'_, AB>,
     builder: &mut AB,
-    local: &ChipletCols<AB::Var>,
-    next: &ChipletCols<AB::Var>,
+    local: &ChipletCols<AB::Expr>,
+    next: &ChipletCols<AB::Expr>,
     selectors: &ChipletSelectors<AB::Expr>,
 ) where
-    AB: MidenAirBuilder,
+    AB: NativeMidenAirBuilder,
 {
     // Each evaluator sees its own payload and the gates derived from the shared selectors.
     let controller = local.controller_cols();
     let controller_next = next.controller_cols();
-    hasher_control::enforce_controller_constraints(builder, controller, controller_next, selectors);
+    hasher_control::enforce_controller_constraints(
+        frame,
+        builder,
+        controller,
+        controller_next,
+        selectors,
+    );
 
     aead_stream::enforce_aead_stream_constraints(
+        frame,
         builder,
         local.aead_stream_cols(),
         next.aead_stream_cols(),

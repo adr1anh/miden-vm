@@ -1,5 +1,7 @@
 //! SHA-256 IO serialized over raw, chaining, digest and assertion rows.
 
+use miden_stark::{air, air::AssertionSink as _};
+use p3_field::Dup;
 pub mod program;
 
 use alloc::{borrow::Cow, vec::Vec};
@@ -12,7 +14,7 @@ use miden_core::{
 };
 use miden_precompiles::Sha256Precompile;
 use miden_stark::{
-    air::{AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
         ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
         LookupGroup, build_logup_aux_trace,
@@ -84,9 +86,18 @@ impl BaseAir<Felt> for Sha256IoAir {
     }
 }
 
-impl LiftedAir<Felt, QuadFelt> for Sha256IoAir {
-    type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+impl crate::equations::Equations for Sha256IoAir {
+    fn eval_constraints<AB: air::AssertionSink<F = Felt>>(
+        &self,
+        frame: &air::Frame<'_, AB>,
+        _inputs: air::Inputs<'_, AB>,
+        builder: &mut AB,
+    ) {
+        eval_main(frame, builder, 0, 0);
+    }
+}
 
+impl LiftedAir<Felt, QuadFelt> for Sha256IoAir {
     fn max_periodic_length(&self) -> usize {
         IO_PERIOD
     }
@@ -100,8 +111,15 @@ impl LiftedAir<Felt, QuadFelt> for Sha256IoAir {
     fn num_aux_values(&self) -> usize {
         NUM_LOGUP_VALUES
     }
+}
+
+impl AirKernel<Felt, QuadFelt> for Sha256IoAir {
+    type Prepared<E> = ();
+
+    fn prepare<B, E>(&self, _: air::UniformInputs<'_, B, E>) {}
+
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        eval_main(builder, 0, 0);
+        crate::equations::evaluate(self, builder);
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         eval_lookups(&mut lb, 0, 0);
         lb.finish();
@@ -118,149 +136,158 @@ impl AirWitness<Felt> for Sha256IoAir {
 }
 
 /// Evaluate the local constraints in an independent main/periodic column band.
-pub fn eval_main<AB: LiftedAirBuilder<F = Felt>>(
+pub fn eval_main<AB: air::AssertionSink<F = Felt>>(
+    frame: &air::Frame<'_, AB>,
     builder: &mut AB,
     main_col_offset: usize,
     periodic_col_offset: usize,
 ) {
-    let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), main_col_offset);
-    let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), main_col_offset);
-    let periods = builder.periodic_values();
-    let p: [AB::Expr; NUM_PERIODIC_COLS] =
-        array::from_fn(|i| periods[periodic_col_offset + i].into());
+    let local: &[AB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-256 current row band");
+    let next: &[AB::Expr; NUM_MAIN_COLS] = frame.main.next
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-256 next row band");
+    let p: &[AB::Expr; NUM_PERIODIC_COLS] = frame.periodic
+        [periodic_col_offset..periodic_col_offset + NUM_PERIODIC_COLS]
+        .try_into()
+        .expect("SHA-256 IO periodic band");
     let one = AB::Expr::ONE;
-    let v = |i: usize| -> AB::Expr { local[i].into() };
-    let nv = |i: usize| -> AB::Expr { next[i].into() };
+    let v = |i: usize| -> AB::Expr { local[i].dup() };
+    let nv = |i: usize| -> AB::Expr { next[i].dup() };
     let act = v(COL_ACT);
     let next_act = nv(COL_ACT);
     let first = v(COL_FIRST_BLOCK);
     let final_block = v(COL_FINAL_BLOCK);
-    let last = p[program::P_LAST].clone();
-    let end = last.clone() * final_block.clone();
-    let carry = next_act.clone() * (one.clone() - end);
+    let last = p[program::P_LAST].dup();
+    let end = last.dup() * final_block.dup();
+    let carry = next_act.dup() * (one.dup() - end);
 
-    eval_main_rows(builder, &local, &next, &p, one.clone(), carry);
+    eval_main_rows(frame, builder, local, next, p, one.dup(), carry);
 
     // These controller constraints belong to the dense standalone wrapper. A composite caller
     // supplies the corresponding block/coverage constraints from the shared compression rows.
-    builder.when_first_row().assert_zero(v(COL_BLOCK_ID));
-    builder.when_first_row().assert_zero(act.clone() * (first - one.clone()));
+    builder.when(frame.first_row()).assert_zero(v(COL_BLOCK_ID));
+    builder.when(frame.first_row()).assert_zero(act.dup() * (first - one.dup()));
     builder
-        .when_transition()
-        .assert_zero(nv(COL_BLOCK_ID) - v(COL_BLOCK_ID) - last.clone());
+        .when(frame.transition())
+        .assert_zero(nv(COL_BLOCK_ID) - v(COL_BLOCK_ID) - last.dup());
     builder
-        .when_transition()
-        .assert_zero((one.clone() - act.clone()) * next_act.clone());
+        .when(frame.transition())
+        .assert_zero((one.dup() - act.dup()) * next_act.dup());
     builder
-        .when_transition()
-        .assert_zero((one.clone() - last.clone()) * (next_act.clone() - act.clone()));
+        .when(frame.transition())
+        .assert_zero((one.dup() - last.dup()) * (next_act.dup() - act.dup()));
     builder
-        .when_transition()
-        .assert_zero(next_act.clone() * last.clone() * (nv(COL_FIRST_BLOCK) - final_block.clone()));
+        .when(frame.transition())
+        .assert_zero(next_act.dup() * last.dup() * (nv(COL_FIRST_BLOCK) - final_block.dup()));
     builder
-        .when_transition()
-        .assert_zero((act.clone() - next_act) * last * (one.clone() - final_block.clone()));
-    builder.when_last_row().assert_zero(act * (one - final_block));
+        .when(frame.transition())
+        .assert_zero((act.dup() - next_act) * last * (one.dup() - final_block.dup()));
+    builder.when(frame.last_row()).assert_zero(act * (one - final_block));
 }
 
 /// `owned` gates reused cells; `carry` also includes non-final block boundaries in standalone IO.
-pub(super) fn eval_main_rows<AB: LiftedAirBuilder<F = Felt>>(
+pub(super) fn eval_main_rows<AB: air::AssertionSink<F = Felt>>(
+    frame: &air::Frame<'_, AB>,
     builder: &mut AB,
-    local: &[AB::Var; NUM_MAIN_COLS],
-    next: &[AB::Var; NUM_MAIN_COLS],
+    local: &[AB::Expr; NUM_MAIN_COLS],
+    next: &[AB::Expr; NUM_MAIN_COLS],
     p: &[AB::Expr; NUM_PERIODIC_COLS],
     owned: AB::Expr,
     carry: AB::Expr,
 ) {
-    let v = |i: usize| -> AB::Expr { local[i].into() };
-    let nv = |i: usize| -> AB::Expr { next[i].into() };
+    let v = |i: usize| -> AB::Expr { local[i].dup() };
+    let nv = |i: usize| -> AB::Expr { next[i].dup() };
     let one = AB::Expr::ONE;
     let act = v(COL_ACT);
     let first = v(COL_FIRST_BLOCK);
     let final_block = v(COL_FINAL_BLOCK);
-    let raw = owned.clone() * p[program::P_RAW].clone();
+    let raw = owned.dup() * p[program::P_RAW].dup();
     for column in [COL_ACT, COL_FIRST_BLOCK, COL_FINAL_BLOCK, COL_BEFORE] {
-        builder.assert_zero(owned.clone() * v(column) * (one.clone() - v(column)));
+        builder.assert_zero(owned.dup() * v(column) * (one.dup() - v(column)));
     }
-    builder.assert_zero(raw.clone() * v(COL_CHUNK_ACTIVE) * (one.clone() - v(COL_CHUNK_ACTIVE)));
+    builder.assert_zero(raw.dup() * v(COL_CHUNK_ACTIVE) * (one.dup() - v(COL_CHUNK_ACTIVE)));
     for column in [COL_FIRST_BLOCK, COL_FINAL_BLOCK] {
-        builder.when_transition().assert_zero(
-            owned.clone() * (one.clone() - p[program::P_LAST].clone()) * (nv(column) - v(column)),
+        builder.when(frame.transition()).assert_zero(
+            owned.dup() * (one.dup() - p[program::P_LAST].dup()) * (nv(column) - v(column)),
         );
     }
     for column in [COL_LEN, COL_INPUT_HEAD] {
-        builder.when_transition().assert_zero(carry.clone() * (nv(column) - v(column)));
+        builder
+            .when(frame.transition())
+            .assert_zero(carry.dup() * (nv(column) - v(column)));
     }
-    let start = act.clone() * p[program::P_FIRST].clone() * first.clone();
-    builder.assert_zero(start.clone() * (v(COL_LEFT) - v(COL_LEN)));
-    builder.assert_zero(start.clone() * (v(COL_BEFORE) - one.clone()));
+    let start = act.dup() * p[program::P_FIRST].dup() * first.dup();
+    builder.assert_zero(start.dup() * (v(COL_LEFT) - v(COL_LEN)));
+    builder.assert_zero(start.dup() * (v(COL_BEFORE) - one.dup()));
     builder.assert_zero(start * (v(COL_INPUT_HEAD) - v(COL_INPUT_EIDOS)));
     builder.assert_zero(
-        act.clone()
-            * p[program::P_RAW].clone()
+        act.dup()
+            * p[program::P_RAW].dup()
             * (v(COL_LEFT) - v(COL_LEFT_LO16) - v(COL_LEFT_HI16) * Felt::from_u32(1 << 16)),
     );
     let mut sum = AB::Expr::ZERO;
     let mut previous = v(COL_BEFORE);
     let padded: [AB::Expr; 4] = array::from_fn(|i| {
         let msg = v(COL_MSG_BEGIN + i);
-        builder.assert_zero(raw.clone() * msg.clone() * (one.clone() - msg.clone()));
-        builder.assert_zero(raw.clone() * msg.clone() * (one.clone() - previous.clone()));
-        builder.assert_zero(raw.clone() * v(COL_RAW_BEGIN + i) * (one.clone() - msg.clone()));
-        let byte = v(COL_RAW_BEGIN + i) + (previous.clone() - msg.clone()) * Felt::from_u8(128);
-        sum += msg.clone();
+        builder.assert_zero(raw.dup() * msg.dup() * (one.dup() - msg.dup()));
+        builder.assert_zero(raw.dup() * msg.dup() * (one.dup() - previous.dup()));
+        builder.assert_zero(raw.dup() * v(COL_RAW_BEGIN + i) * (one.dup() - msg.dup()));
+        let byte = v(COL_RAW_BEGIN + i) + (previous.dup() - msg.dup()) * Felt::from_u8(128);
+        sum += msg.dup();
         previous = msg;
         byte
     });
-    builder.assert_zero(raw * (one.clone() - previous.clone()) * (v(COL_LEFT) - sum.clone()));
-    builder.when_transition().assert_zero(
-        carry.clone() * (nv(COL_LEFT) - v(COL_LEFT) + p[program::P_RAW].clone() * sum.clone()),
+    builder.assert_zero(raw * (one.dup() - previous.dup()) * (v(COL_LEFT) - sum.dup()));
+    builder.when(frame.transition()).assert_zero(
+        carry.dup() * (nv(COL_LEFT) - v(COL_LEFT) + p[program::P_RAW].dup() * sum.dup()),
     );
-    builder.when_transition().assert_zero(
-        carry.clone()
+    builder.when(frame.transition()).assert_zero(
+        carry.dup()
             * (nv(COL_BEFORE)
                 - v(COL_BEFORE)
-                - p[program::P_RAW].clone() * (previous - v(COL_BEFORE))),
+                - p[program::P_RAW].dup() * (previous - v(COL_BEFORE))),
     );
     builder.assert_zero(
-        act.clone() * p[program::P_RAW_LAST].clone() * final_block.clone() * (v(COL_LEFT) - sum),
+        act.dup() * p[program::P_RAW_LAST].dup() * final_block.dup() * (v(COL_LEFT) - sum),
     );
     // The marker must precede W14/W15 exactly when this block is final.
     builder.assert_zero(
-        act.clone()
-            * p[program::P_LENGTH].clone()
-            * (final_block.clone() + v(COL_BEFORE) - one.clone()),
+        act.dup() * p[program::P_LENGTH].dup() * (final_block.dup() + v(COL_BEFORE) - one.dup()),
     );
     let padded_word = padded
         .into_iter()
         .fold(AB::Expr::ZERO, |word, byte| word * Felt::from_u32(256) + byte);
     builder.assert_zero(
-        act.clone()
-            * (p[program::P_RAW].clone() - final_block.clone() * p[program::P_SUFFIX].clone())
+        act.dup()
+            * (p[program::P_RAW].dup() - final_block.dup() * p[program::P_SUFFIX].dup())
             * (v(COL_WORD) - padded_word),
     );
     builder.assert_zero(
-        act.clone()
-            * p[program::P_LENGTH].clone()
-            * final_block.clone()
+        act.dup()
+            * p[program::P_LENGTH].dup()
+            * final_block.dup()
             * (nv(COL_WORD) + v(COL_WORD) * Felt::new_unchecked(1u64 << 32)
                 - v(COL_LEN) * Felt::from_u8(8)),
     );
-    let expected_chunk = v(COL_MSG_BEGIN)
-        + p[program::P_FIRST].clone() * first.clone() * (one.clone() - v(COL_MSG_BEGIN));
+    let expected_chunk =
+        v(COL_MSG_BEGIN) + p[program::P_FIRST].dup() * first.dup() * (one.dup() - v(COL_MSG_BEGIN));
     builder.assert_zero(
-        act.clone() * p[program::P_CHUNK_FIRST].clone() * (v(COL_CHUNK_ACTIVE) - expected_chunk),
+        act.dup() * p[program::P_CHUNK_FIRST].dup() * (v(COL_CHUNK_ACTIVE) - expected_chunk),
     );
-    builder.when_transition().assert_zero(
-        owned.clone()
-            * (p[program::P_RAW].clone() - p[program::P_CHUNK_END].clone())
+    builder.when(frame.transition()).assert_zero(
+        owned.dup()
+            * (p[program::P_RAW].dup() - p[program::P_CHUNK_END].dup())
             * (nv(COL_CHUNK_ACTIVE) - v(COL_CHUNK_ACTIVE)),
     );
-    builder.when_transition().assert_zero(
+    builder.when(frame.transition()).assert_zero(
         carry
             * (nv(COL_INPUT_EIDOS)
                 - v(COL_INPUT_EIDOS)
-                - (p[program::P_CHUNK_ADVANCE].clone() + p[program::P_LAST].clone())
+                - (p[program::P_CHUNK_ADVANCE].dup() + p[program::P_LAST].dup())
                     * nv(COL_CHUNK_ACTIVE)),
     );
     for i in 0..7 {
@@ -269,35 +296,37 @@ pub(super) fn eval_main_rows<AB: LiftedAirBuilder<F = Felt>>(
         } else {
             pack_le(&local[COL_RAW_BEGIN..COL_RAW_BEGIN + 4], 256)
         };
-        builder.when_transition().assert_zero(
-            owned.clone() * p[program::P_RAW_NEXT].clone() * (nv(COL_RAW_BUFFER + i) - value),
+        builder.when(frame.transition()).assert_zero(
+            owned.dup() * p[program::P_RAW_NEXT].dup() * (nv(COL_RAW_BUFFER + i) - value),
         );
     }
-    let state = act.clone() * first * p[program::P_STATE].clone();
-    builder.assert_zero(state.clone() * (v(COL_STATE_HI) - p[program::P_IV_HI].clone()));
-    builder.assert_zero(state * (v(COL_STATE_LO) - p[program::P_IV_LO].clone()));
-    let digest: [AB::Var; 8] = array::from_fn(|i| local[COL_DIGEST_BEGIN + i]);
-    for (i, half) in halves_le(&digest, 256).into_iter().enumerate() {
-        builder.when_transition().assert_zero(
-            act.clone()
-                * final_block.clone()
-                * p[program::P_DIGEST_NEXT].clone()
+    let state = act.dup() * first * p[program::P_STATE].dup();
+    builder.assert_zero(state.dup() * (v(COL_STATE_HI) - p[program::P_IV_HI].dup()));
+    builder.assert_zero(state * (v(COL_STATE_LO) - p[program::P_IV_LO].dup()));
+    let digest: &[AB::Expr; 8] = local[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
+        .try_into()
+        .expect("SHA-256 digest byte band");
+    for (i, half) in halves_le::<AB::Expr, _>(digest, 256).into_iter().enumerate() {
+        builder.when(frame.transition()).assert_zero(
+            act.dup()
+                * final_block.dup()
+                * p[program::P_DIGEST_NEXT].dup()
                 * (nv(COL_PREVIOUS_DIGEST + i) - half),
         );
-        builder.when_transition().assert_zero(
-            act.clone()
-                * final_block.clone()
-                * p[program::P_DIGEST_SECOND].clone()
+        builder.when(frame.transition()).assert_zero(
+            act.dup()
+                * final_block.dup()
+                * p[program::P_DIGEST_SECOND].dup()
                 * (nv(COL_CHUNK_HEAD_DIGEST + i) - v(COL_PREVIOUS_DIGEST + i)),
         );
     }
-    builder.when_transition().assert_zero(
-        act.clone()
-            * final_block.clone()
-            * p[program::P_DIGEST_CARRY].clone()
+    builder.when(frame.transition()).assert_zero(
+        act.dup()
+            * final_block.dup()
+            * p[program::P_DIGEST_CARRY].dup()
             * (nv(COL_DIGEST_EIDOS) - v(COL_DIGEST_EIDOS)),
     );
-    builder.assert_zero(act * p[program::P_BIND].clone() * (one - final_block) * v(COL_OUT_MULT));
+    builder.assert_zero(act * p[program::P_BIND].dup() * (one - final_block) * v(COL_OUT_MULT));
 }
 
 fn chunks_initial_cv<E: Algebra<Felt>>(num_felts: E) -> [E; 4] {

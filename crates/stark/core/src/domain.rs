@@ -32,7 +32,7 @@ use p3_util::reverse_slice_index_bits;
 use thiserror::Error;
 
 use crate::{
-    air::{LiftedAir, log2_ceil_u8},
+    air::{AirKernel, log2_ceil_u8},
     selectors::Selectors,
     transcript::Channel,
 };
@@ -587,7 +587,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
 pub fn log_quotient_degree<F, EF, A>(air: &A) -> u8
 where
     F: Field,
-    A: LiftedAir<F, EF>,
+    A: AirKernel<F, EF>,
 {
     // Maximum degree over base and extension field constraints.
     let constraint_degree = air.constraint_degree().max();

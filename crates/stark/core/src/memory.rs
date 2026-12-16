@@ -327,7 +327,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        air::{BaseAir, LiftedAirBuilder, WindowAccess},
+        air::{AirKernel, BaseAir, LiftedAirBuilder, WindowAccess},
         testing::configs::{Felt, QuadFelt},
     };
 
@@ -357,8 +357,6 @@ mod tests {
             (self.preprocessed_width > 0).then_some(3)
         }
 
-        type EvalData<B: p3_field::Algebra<Felt>, E: p3_field::Algebra<B>> = ();
-
         fn num_randomness(&self) -> usize {
             0
         }
@@ -370,6 +368,12 @@ mod tests {
         fn num_aux_values(&self) -> usize {
             0
         }
+    }
+
+    impl AirKernel<Felt, QuadFelt> for TestAir {
+        type Prepared<E> = ();
+
+        fn prepare<B, E>(&self, _: crate::air::UniformInputs<'_, B, E>) {}
 
         fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
             let value: AB::Expr = builder.main().current_slice()[0].into();

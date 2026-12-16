@@ -2,7 +2,7 @@
 
 use miden_constraint_compiler::ir::{CapturedConstraints, Graph, Leaf, Node, OpKind, capture};
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::air::{ConstraintCounts, ConstraintDegrees, LiftedAir};
+use miden_stark::air::{AirKernel, ConstraintCounts, ConstraintDegrees};
 
 use crate::{
     AceError, EXT_DEGREE, InputCounts, InputKey, InputLayout, MAX_ORDER_AIRS,
@@ -27,7 +27,7 @@ pub struct CapturedAir {
 }
 
 impl CapturedAir {
-    pub fn new<A: LiftedAir<Felt, QuadFelt>>(air: &A) -> Result<Self, AceError> {
+    pub fn new<A: AirKernel<Felt, QuadFelt>>(air: &A) -> Result<Self, AceError> {
         if air.num_randomness() != 2 {
             return Err(invalid(format!(
                 "AIR must declare exactly 2 randomness challenges (alpha, beta), got {}",
