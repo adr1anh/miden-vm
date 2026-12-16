@@ -64,6 +64,7 @@ use core::array;
 
 use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
+use p3_field::Dup;
 
 use super::super::operations::merkle;
 use crate::vm::{
@@ -86,7 +87,7 @@ pub(in crate::vm::constraints::lookup) const MAX_INTERACTIONS_PER_ROW: usize = 4
 /// Emit the merged block-stack + u32/Merkle-depth range-check + logpre column.
 pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
     builder: &mut LB,
-    ctx: &MainBusContext<LB>,
+    ctx: &MainBusContext<'_, LB::Expr>,
 ) where
     LB: MainLookupBuilder,
 {
@@ -105,25 +106,25 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
     // (see `end_block_flags()`). DYNCALL reads `h[4]`/`h[5]` as the caller stack depth and
     // caller overflow address; END reads its semantic flags through the typed `EndBlockFlags`
     // overlay.
-    let addr = dec.addr;
-    let addr_next = dec_next.addr;
-    let h4 = dec.hasher_state[4];
-    let h5 = dec.hasher_state[5];
-    let h1_next = dec_next.hasher_state[1];
+    let addr = dec.addr.dup();
+    let addr_next = dec_next.addr.dup();
+    let h4 = dec.hasher_state[4].dup();
+    let h5 = dec.hasher_state[5].dup();
+    let h1_next = dec_next.hasher_state[1].dup();
     let end_flags = dec.end_block_flags();
 
-    let b0 = stk.b0;
-    let b1 = stk.b1;
-    let b0_next = stk_next.b0;
-    let b1_next = stk_next.b1;
+    let b0 = stk.b0.dup();
+    let b1 = stk.b1.dup();
+    let b0_next = stk_next.b0.dup();
+    let b1_next = stk_next.b1.dup();
 
-    let sys_ctx = local.system.ctx;
-    let sys_ctx_next = next.system.ctx;
+    let sys_ctx = local.system.ctx.dup();
+    let sys_ctx_next = next.system.ctx.dup();
 
     // `fn_hash` is used by caller-frame additions (DYNCALL, CALL, SYSCALL), and `fn_hash_next`
     // is used by caller-frame END removals.
-    let fn_hash = local.system.fn_hash;
-    let fn_hash_next = next.system.fn_hash;
+    let fn_hash = local.system.fn_hash.clone();
+    let fn_hash_next = next.system.fn_hash.clone();
 
     // ---- u32 and Merkle-depth range-check + logpre captures (from range_logcap.rs) ----
 
@@ -132,12 +133,13 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
     let f_log_deferred = op_flags.log_deferred();
 
     // u32rc helpers: first 4 of the 6 user_op_helpers.
-    let u32rc_helpers: [LB::Var; 4] = array::from_fn(|i| user_helpers[i]);
+    let u32rc_helpers: [LB::Expr; 4] = array::from_fn(|i| user_helpers[i].dup());
 
     // LOGDEFERRED transcript-state add/remove payloads.
-    let state_prev: [LB::Var; 4] =
-        array::from_fn(|i| user_helpers[HELPER_STATE_PREV_RANGE.start + i]);
-    let state_new: [LB::Var; 4] = array::from_fn(|i| stk_next.get(STACK_STATE_NEW_RANGE.start + i));
+    let state_prev: [LB::Expr; 4] =
+        array::from_fn(|i| user_helpers[HELPER_STATE_PREV_RANGE.start + i].dup());
+    let state_new: [LB::Expr; 4] =
+        array::from_fn(|i| stk_next.get(STACK_STATE_NEW_RANGE.start + i));
 
     builder.next_column(
         |col| {
@@ -150,126 +152,96 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                     // JOIN/SPLIT/SPAN/DYN: continuation push with `is_loop = 0`.
                     let f =
                         op_flags.join() + op_flags.split() + op_flags.span() + op_flags.dyn_op();
-                    g.add(
-                        "join_split_span_dyn",
-                        f,
-                        || {
-                            let block_id = addr_next.into();
-                            let parent_id = addr.into();
-                            let is_loop = LB::Expr::ZERO;
-                            BlockStackMsg::Continuation { block_id, parent_id, is_loop }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("join_split_span_dyn", f, || {
+                        let block_id = addr_next.dup();
+                        let parent_id = addr.dup();
+                        let is_loop = LB::Expr::ZERO;
+                        BlockStackMsg::Continuation { block_id, parent_id, is_loop }
+                    });
 
                     // LOOP: push with `is_loop = 1`. Under do-while semantics LOOP reads no
                     // stack input, as it unconditionally enters the loop.
-                    g.add(
-                        "loop",
-                        op_flags.loop_op(),
-                        || {
-                            let block_id = addr_next.into();
-                            let parent_id = addr.into();
-                            let is_loop = LB::Expr::ONE;
-                            BlockStackMsg::Continuation { block_id, parent_id, is_loop }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("loop", op_flags.loop_op(), || {
+                        let block_id = addr_next.dup();
+                        let parent_id = addr.dup();
+                        let is_loop = LB::Expr::ONE;
+                        BlockStackMsg::Continuation { block_id, parent_id, is_loop }
+                    });
 
                     // DYNCALL: caller-frame push with h[4]/h[5] carrying the caller stack depth
                     // and overflow address.
-                    g.add(
-                        "dyncall",
-                        op_flags.dyncall(),
-                        || {
-                            let block_id = addr_next.into();
-                            let parent_id = addr.into();
-                            let caller_ctx = sys_ctx.into();
-                            let caller_stack_depth = h4.into();
-                            let caller_overflow_addr = h5.into();
-                            let caller_fn_hash = fn_hash.map(LB::Expr::from);
-                            BlockStackMsg::CallerFrame {
-                                block_id,
-                                parent_id,
-                                caller_ctx,
-                                caller_stack_depth,
-                                caller_overflow_addr,
-                                caller_fn_hash,
-                            }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.add("dyncall", op_flags.dyncall(), || {
+                        let block_id = addr_next.dup();
+                        let parent_id = addr.dup();
+                        let caller_ctx = sys_ctx.dup();
+                        let caller_stack_depth = h4.dup();
+                        let caller_overflow_addr = h5.dup();
+                        let caller_fn_hash = fn_hash.clone();
+                        BlockStackMsg::CallerFrame {
+                            block_id,
+                            parent_id,
+                            caller_ctx,
+                            caller_stack_depth,
+                            caller_overflow_addr,
+                            caller_fn_hash,
+                        }
+                    });
 
                     // CALL/SYSCALL: caller-frame push saving the caller state.
                     let f = op_flags.call() + op_flags.syscall();
-                    g.add(
-                        "call_syscall",
-                        f,
-                        || {
-                            let block_id = addr_next.into();
-                            let parent_id = addr.into();
-                            let caller_ctx = sys_ctx.into();
-                            let caller_stack_depth = b0.into();
-                            let caller_overflow_addr = b1.into();
-                            let caller_fn_hash = fn_hash.map(LB::Expr::from);
-                            BlockStackMsg::CallerFrame {
-                                block_id,
-                                parent_id,
-                                caller_ctx,
-                                caller_stack_depth,
-                                caller_overflow_addr,
-                                caller_fn_hash,
-                            }
-                        },
-                        Deg { v: 4, u: 5 },
-                    );
+                    g.add("call_syscall", f, || {
+                        let block_id = addr_next.dup();
+                        let parent_id = addr.dup();
+                        let caller_ctx = sys_ctx.dup();
+                        let caller_stack_depth = b0.dup();
+                        let caller_overflow_addr = b1.dup();
+                        let caller_fn_hash = fn_hash.clone();
+                        BlockStackMsg::CallerFrame {
+                            block_id,
+                            parent_id,
+                            caller_ctx,
+                            caller_stack_depth,
+                            caller_overflow_addr,
+                            caller_fn_hash,
+                        }
+                    });
 
                     // END of a continuation: pop with the stored is_loop.
-                    let restores_caller_frame: LB::Expr = end_flags.restores_caller_frame.into();
+                    let restores_caller_frame: LB::Expr = end_flags.restores_caller_frame.dup();
                     let f = op_flags.end() * restores_caller_frame.not();
-                    g.remove(
-                        "end_continuation",
-                        f,
-                        || {
-                            let block_id = addr.into();
-                            let parent_id = addr_next.into();
-                            let is_loop = end_flags.is_loop.into();
-                            BlockStackMsg::Continuation { block_id, parent_id, is_loop }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("end_continuation", f, || {
+                        let block_id = addr.dup();
+                        let parent_id = addr_next.dup();
+                        let is_loop = end_flags.is_loop.dup();
+                        BlockStackMsg::Continuation { block_id, parent_id, is_loop }
+                    });
 
                     // END of a caller frame: pop with restored caller state.
                     let f = op_flags.end() * restores_caller_frame;
-                    g.remove(
-                        "end_caller_frame",
-                        f,
-                        || {
-                            let block_id = addr.into();
-                            let parent_id = addr_next.into();
-                            let caller_ctx = sys_ctx_next.into();
-                            let caller_stack_depth = b0_next.into();
-                            let caller_overflow_addr = b1_next.into();
-                            let caller_fn_hash = fn_hash_next.map(LB::Expr::from);
-                            BlockStackMsg::CallerFrame {
-                                block_id,
-                                parent_id,
-                                caller_ctx,
-                                caller_stack_depth,
-                                caller_overflow_addr,
-                                caller_fn_hash,
-                            }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+                    g.remove("end_caller_frame", f, || {
+                        let block_id = addr.dup();
+                        let parent_id = addr_next.dup();
+                        let caller_ctx = sys_ctx_next.dup();
+                        let caller_stack_depth = b0_next.dup();
+                        let caller_overflow_addr = b1_next.dup();
+                        let caller_fn_hash = fn_hash_next.clone();
+                        BlockStackMsg::CallerFrame {
+                            block_id,
+                            parent_id,
+                            caller_ctx,
+                            caller_stack_depth,
+                            caller_overflow_addr,
+                            caller_fn_hash,
+                        }
+                    });
 
                     // RESPAN: simultaneous push + pop — one batch under the RESPAN flag.
                     g.batch(
                         "respan",
                         op_flags.respan(),
                         |b| {
-                            let block_id_add = addr_next.into();
-                            let parent_id_add = h1_next.into();
+                            let block_id_add = addr_next.dup();
+                            let parent_id_add = h1_next.dup();
                             let is_loop_add = LB::Expr::ZERO;
                             b.add(
                                 "respan_add",
@@ -278,10 +250,9 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                                     parent_id: parent_id_add,
                                     is_loop: is_loop_add,
                                 },
-                                Deg { v: 4, u: 5 },
                             );
-                            let block_id_rem = addr.into();
-                            let parent_id_rem = h1_next.into();
+                            let block_id_rem = addr.dup();
+                            let parent_id_rem = h1_next.dup();
                             let is_loop_rem = LB::Expr::ZERO;
                             b.remove(
                                 "respan_remove",
@@ -290,10 +261,8 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                                     parent_id: parent_id_rem,
                                     is_loop: is_loop_rem,
                                 },
-                                Deg { v: 4, u: 5 },
                             );
-                        },
-                        Deg { v: 5, u: 6 }, // (V, U) = (1 + 4, 2 + 4)
+                        }, // (V, U) = (1 + 4, 2 + 4)
                     );
 
                     // ---- u32 range-check removes (BusId::RangeCheck) ----
@@ -303,13 +272,12 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                     g.batch(
                         "u32_range_check",
                         f_u32rc,
-                        move |b| {
+                        |b| {
                             for helper in u32rc_helpers {
-                                let value = helper.into();
-                                b.remove("u32rc_remove", RangeMsg { value }, Deg { v: 3, u: 4 });
+                                let value = helper.dup();
+                                b.remove("u32rc_remove", RangeMsg { value });
                             }
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (3 + 3, 4 + 3)
+                        }, // (V, U) = (3 + 3, 4 + 3)
                     );
 
                     merkle::emit_core_range_checks::<LB, _>(g, ctx);
@@ -325,44 +293,30 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                     g.batch(
                         "log_deferred_state",
                         f_log_deferred,
-                        move |b| {
-                            let state_prev_expr = state_prev.map(LB::Expr::from);
+                        |b| {
+                            let state_prev_expr = state_prev.clone();
                             b.remove(
                                 "logpre_state_remove",
                                 LogDeferredMsg { state: state_prev_expr },
-                                Deg { v: 5, u: 6 },
                             );
-                            let state_new_expr = state_new.map(LB::Expr::from);
-                            b.add(
-                                "logpre_state_add",
-                                LogDeferredMsg { state: state_new_expr },
-                                Deg { v: 5, u: 6 },
-                            );
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
+                            let state_new_expr = state_new.clone();
+                            b.add("logpre_state_add", LogDeferredMsg { state: state_new_expr });
+                        }, // (V, U) = (1 + 5, 2 + 5)
                     );
 
-                    let root_to_clear: [LB::Var; 4] = array::from_fn(|i| stk.get(i));
-                    g.batch(
-                        "clear_deferred_state",
-                        op_flags.clear_deferred(),
-                        |b| {
-                            b.remove(
-                                "clear_deferred_state_remove",
-                                LogDeferredMsg { state: root_to_clear.map(LB::Expr::from) },
-                                Deg { v: 7, u: 8 },
-                            );
-                            b.add(
-                                "clear_deferred_state_add",
-                                LogDeferredMsg {
-                                    state: array::from_fn(|_| LB::Expr::ZERO),
-                                },
-                                Deg { v: 7, u: 7 },
-                            );
-                        },
-                        // The constant new root keeps the lookup transition at degree 9.
-                        Deg { v: 8, u: 8 },
-                    );
+                    let root_to_clear: [LB::Expr; 4] = array::from_fn(|i| stk.get(i));
+                    g.batch("clear_deferred_state", op_flags.clear_deferred(), |b| {
+                        b.remove(
+                            "clear_deferred_state_remove",
+                            LogDeferredMsg { state: root_to_clear.clone() },
+                        );
+                        b.add(
+                            "clear_deferred_state_add",
+                            LogDeferredMsg {
+                                state: array::from_fn(|_| LB::Expr::ZERO),
+                            },
+                        );
+                    });
                 },
                 Deg { v: 8, u: 8 },
             );

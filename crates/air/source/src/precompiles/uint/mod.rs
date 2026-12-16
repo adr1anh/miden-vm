@@ -73,8 +73,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -83,7 +83,6 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, next_main},
 };
 
 // MESSAGES
@@ -416,9 +415,7 @@ impl AirKernel<Felt, QuadFelt> for UintStoreAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -450,53 +447,48 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; NUM_MAIN_COLS] =
+            frame.main.current[..NUM_MAIN_COLS].try_into().expect("uint lookup row band");
+        let next: &[LB::Expr; NUM_MAIN_COLS] =
+            frame.main.next[..NUM_MAIN_COLS].try_into().expect("uint lookup row band");
 
         let (v_lo_sel, v_hi_sel, comp_sel, bound_sel): (LB::Expr, LB::Expr, LB::Expr, LB::Expr) = {
-            let p = builder.periodic_values();
-            (
-                p[PCOL_V_LO].into(),
-                p[PCOL_V_HI].into(),
-                p[PCOL_COMP].into(),
-                p[PCOL_BOUND].into(),
-            )
+            let p = frame.periodic;
+            (p[PCOL_V_LO].dup(), p[PCOL_V_HI].dup(), p[PCOL_COMP].dup(), p[PCOL_BOUND].dup())
         };
 
-        let ptr: LB::Expr = local[COL_PTR].into();
-        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].into();
+        let ptr: LB::Expr = local[COL_PTR].dup();
+        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].dup();
         // The provide multiplicities live in `v` hi's own hub cells,
         // read via `next` from `v` lo's row (the only row either merged
         // provide fires from).
-        let neg_mult: LB::Expr = LB::Expr::ZERO - next[HUB_CELL_UINTVAL_MULT].into();
-        let neg_limbs_mult: LB::Expr = LB::Expr::ZERO - next[HUB_CELL_UINTLIMBS_MULT].into();
+        let neg_mult: LB::Expr = LB::Expr::ZERO - next[HUB_CELL_UINTVAL_MULT].dup();
+        let neg_limbs_mult: LB::Expr = LB::Expr::ZERO - next[HUB_CELL_UINTLIMBS_MULT].dup();
 
         // Complete 8×32-bit recombined view: the lo half local (this row
         // is `v` lo), the hi half from `v` hi via `next`.
         let two16: LB::Expr = LB::Expr::from(Felt::from(1u32 << 16));
         let recomb: [LB::Expr; 8] = array::from_fn(|k| {
             if k < 4 {
-                local[2 * k].into() + two16.clone() * local[2 * k + 1].into()
+                local[2 * k].dup() + two16.clone() * local[2 * k + 1].dup()
             } else {
                 let k = k - 4;
-                next[2 * k].into() + two16.clone() * next[2 * k + 1].into()
+                next[2 * k].dup() + two16.clone() * next[2 * k + 1].dup()
             }
         });
         // Complete 8×32-bit direct view: both halves local (this row is
         // `bound`, hosting both).
         let direct: [LB::Expr; 8] =
-            array::from_fn(|k| if k < 4 { local[k].into() } else { local[4 + k].into() });
+            array::from_fn(|k| if k < 4 { local[k].dup() } else { local[4 + k].dup() });
         // Complete 16×16-bit raw view: the lo half local, the hi half via
         // `next`.
         let raw: [LB::Expr; 16] =
-            array::from_fn(|j| if j < 8 { local[j].into() } else { next[j - 8].into() });
+            array::from_fn(|j| if j < 8 { local[j].dup() } else { next[j - 8].dup() });
 
         let provide_deg = Deg { v: 2, u: 1 };
-        let consume_deg = Deg { v: 1, u: 1 };
         // Each ordinary column holds at most two linear-multiplicity fractions.
         let pair_deg = Deg { v: 2, u: 2 };
-        let rc_deg = Deg { v: 1, u: 1 };
 
         // col 0: the merged UintVal provide (running sum, single
         // degree-2 fraction) — fires at `v` lo, reading `v` hi via next.
@@ -505,23 +497,17 @@ where
                 col.group(
                     "uintval",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide",
-                                    neg_mult * v_lo_sel.clone(),
-                                    UintValMsg {
-                                        ptr: ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: recomb,
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "provide",
+                                neg_mult * v_lo_sel.clone(),
+                                UintValMsg {
+                                    ptr: ptr.clone(),
+                                    bound_ptr: bound_ptr.clone(),
+                                    limbs: recomb,
+                                },
+                            );
+                        });
                     },
                     provide_deg,
                 );
@@ -535,29 +521,22 @@ where
                 col.group(
                     "uintval",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "consume",
-                                    bound_sel.clone(),
-                                    UintValMsg {
-                                        ptr: bound_ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: direct,
-                                    },
-                                    consume_deg,
-                                );
-                                b.insert(
-                                    "range16-gap",
-                                    bound_sel.clone(),
-                                    Range16Msg { w: local[TERM_CELL_GAP].into() },
-                                    consume_deg,
-                                );
-                            },
-                            pair_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "consume",
+                                bound_sel.clone(),
+                                UintValMsg {
+                                    ptr: bound_ptr.clone(),
+                                    bound_ptr: bound_ptr.clone(),
+                                    limbs: direct,
+                                },
+                            );
+                            b.insert(
+                                "range16-gap",
+                                bound_sel.clone(),
+                                Range16Msg { w: local[TERM_CELL_GAP].dup() },
+                            );
+                        });
                     },
                     pair_deg,
                 );
@@ -587,21 +566,15 @@ where
                     col.group(
                         "range16",
                         |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, cell) in group {
-                                        b.insert(
-                                            "range16-limb",
-                                            mult,
-                                            Range16Msg { w: local[cell].into() },
-                                            rc_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
-                            );
+                            g.batch("f", LB::Expr::ONE, |b| {
+                                for (mult, cell) in group {
+                                    b.insert(
+                                        "range16-limb",
+                                        mult,
+                                        Range16Msg { w: local[cell].dup() },
+                                    );
+                                }
+                            });
                         },
                         pair_deg,
                     );
@@ -616,19 +589,13 @@ where
                 col.group(
                     "uintlimbs",
                     |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide-raw",
-                                    neg_limbs_mult * v_lo_sel,
-                                    UintLimbsMsg { ptr, bound_ptr, limbs: raw },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
+                        g.batch("f", LB::Expr::ONE, |b| {
+                            b.insert(
+                                "provide-raw",
+                                neg_limbs_mult * v_lo_sel,
+                                UintLimbsMsg { ptr, bound_ptr, limbs: raw },
+                            );
+                        });
                     },
                     provide_deg,
                 );

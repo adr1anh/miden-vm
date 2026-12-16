@@ -57,17 +57,22 @@ where
     for<'a> A: LookupAir<ProverLookupBuilder<'a, F, EF>>,
 {
     let AuxTraceInputs { main, preprocessed, challenges, .. } = inputs;
-    let aux_width = air.aux_width();
+    let spec = air.spec();
+    let aux_width = spec.aux_width;
     let _span = tracing::trace_span!(target: "miden::vm::prove", "build_aux_trace_logup").entered();
 
-    debug_assert!(
-        challenges.len() >= 2,
-        "build_logup_aux_trace expects at least 2 challenges (alpha, beta), got {}",
-        challenges.len(),
-    );
+    let num_cols = air.column_shape().len();
+    super::contracts::check_lookup_shape(
+        num_cols,
+        aux_width,
+        spec.num_challenges,
+        spec.num_exports,
+    )
+    .expect("invalid LogUp declaration");
+    assert_eq!(challenges.len(), spec.num_challenges, "LogUp challenge count mismatch");
     let num_rows = main.height();
     assert!(num_rows > 0, "LogUp normalization requires a non-empty trace");
-    let preprocessed_width = air.preprocessed_width();
+    let preprocessed_width = spec.preprocessed_width();
     assert_eq!(
         preprocessed.is_some(),
         preprocessed_width > 0,
@@ -77,18 +82,11 @@ where
         assert_eq!(trace.width(), preprocessed_width, "LogUp preprocessed width mismatch");
         assert_eq!(trace.height(), num_rows, "LogUp preprocessed height mismatch");
     }
-    let num_cols = air.column_shape().len();
-    assert!(num_cols > 0, "LogUp requires at least one accumulator column");
-    assert!(
-        aux_width >= num_cols,
-        "auxiliary trace width must accommodate all LogUp columns",
-    );
-
     let alpha = challenges[0];
     let beta = challenges[1];
     let lookup_challenges =
         Challenges::<EF>::new(alpha, beta, air.max_message_width(), air.num_bus_ids());
-    let periodic = air.periodic_columns();
+    let periodic = spec.periodic_columns;
 
     let mut output = EF::zero_vec(num_rows * aux_width);
     let mut row_totals = EF::zero_vec(num_rows);
@@ -174,7 +172,7 @@ where
     /// `num_rows` rows. The flat fraction capacity is `num_rows * Σ shape`, so the row loop
     /// does not re-allocate as long as each row stays within its declared bound. The flat
     /// count capacity is `num_rows * shape.len()`.
-    pub(crate) fn from_shape(shape: Vec<usize>, num_rows: usize) -> Self {
+    pub fn from_shape(shape: Vec<usize>, num_rows: usize) -> Self {
         let num_cols = shape.len();
         let total_fraction_capacity: usize = num_rows * shape.iter().sum::<usize>();
         let fractions = Vec::with_capacity(total_fraction_capacity);
@@ -605,7 +603,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::lookup::{LookupAir, LookupBuilder};
+    use crate::lookup::{LookupAir, LookupBuilder, LookupFrame};
 
     type QuadFelt = BinomialExtensionField<Felt, 2>;
 
@@ -702,9 +700,8 @@ mod tests {
         fn num_bus_ids(&self) -> usize {
             0
         }
-        fn eval(&self, _builder: &mut LB) {}
+        fn eval(&self, _frame: &LookupFrame<'_, LB::Expr>, _builder: &mut LB) {}
     }
-
     impl crate::air::BaseAir<Felt> for FakeAir {
         fn width(&self) -> usize {
             1
@@ -723,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "auxiliary trace width must accommodate all LogUp columns")]
+    #[should_panic(expected = "invalid LogUp declaration")]
     fn logup_rejects_width_smaller_than_lookup_columns() {
         let air = FakeAir { shape: [1, 1] };
         build_logup_aux_trace(

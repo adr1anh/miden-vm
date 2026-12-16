@@ -8,17 +8,11 @@ use miden_stark::{
         AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
         ReductionError,
     },
-    lookup::{BoundaryBuilder, Challenges, LookupAir, build_logup_aux_trace},
+    lookup::{BoundaryBuilder, Challenges, LookupAir, LookupFrame, build_logup_aux_trace},
 };
 
 use crate::vm::{
-    constraints::{
-        eidos_compression::lookup::EidosCompressionLookupBuilder,
-        lookup::{
-            and8_lookup_air::And8LookupBuilder, chiplet_air::ChipletLookupBuilder,
-            main_air::MainLookupBuilder,
-        },
-    },
+    constraints::lookup::{chiplet_air::ChipletLookupBuilder, main_air::MainLookupBuilder},
     inputs::{AUX_KERNEL_DIGESTS, NUM_PUBLIC_VALUES},
     trace,
 };
@@ -244,10 +238,7 @@ impl AirWitness<Felt> for MidenAir {
 
 impl<LB> LookupAir<LB> for MidenAir
 where
-    LB: MainLookupBuilder
-        + ChipletLookupBuilder
-        + EidosCompressionLookupBuilder
-        + And8LookupBuilder,
+    LB: MainLookupBuilder + ChipletLookupBuilder,
 {
     fn column_shape(&self) -> &[usize] {
         MidenAir::column_shape(*self)
@@ -271,18 +262,18 @@ where
         }
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         match self {
-            Self::Core => CoreAir.lookup_eval(builder),
-            Self::Chiplets => ChipletsAir.lookup_eval(builder),
-            Self::EidosCompression => EidosCompressionAir.lookup_eval(builder),
-            Self::And8Lookup => And8LookupAir.lookup_eval(builder),
+            Self::Core => CoreAir.lookup_eval(frame, builder),
+            Self::Chiplets => ChipletsAir.lookup_eval(frame, builder),
+            Self::EidosCompression => EidosCompressionAir.lookup_eval(frame, builder),
+            Self::And8Lookup => And8LookupAir.lookup_eval(frame, builder),
         }
     }
 
     fn eval_boundary<B>(&self, boundary: &mut B)
     where
-        B: BoundaryBuilder<F = LB::F, EF = LB::EF>,
+        B: BoundaryBuilder<F = LB::F>,
     {
         match self {
             Self::Core => CoreAir.lookup_eval_boundary(boundary),

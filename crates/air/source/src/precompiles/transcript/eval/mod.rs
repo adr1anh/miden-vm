@@ -71,8 +71,8 @@ use miden_stark::{
         LiftedAirBuilder,
     },
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        eval_lookup_builder,
     },
 };
 use p3_field::Dup;
@@ -91,7 +91,6 @@ use crate::precompiles::{
         initial_cv_from_frame,
     },
     uint::{UintValMsg, add::UintAddMsg, mul::UintMulMsg},
-    utils::current_main,
 };
 
 // MAIN COLUMN LAYOUT
@@ -707,9 +706,7 @@ impl AirKernel<Felt, QuadFelt> for TranscriptEvalAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -741,36 +738,38 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current[..NUM_MAIN_COLS]
+            .try_into()
+            .expect("transcript eval lookup main row");
 
-        let is_and: LB::Expr = local[COL_IS_AND].into();
-        let is_zero: LB::Expr = zero_flag(&local);
-        let is_uint_leaf: LB::Expr = local[COL_IS_UINT_LEAF].into();
-        let is_add: LB::Expr = add_flag(&local);
-        let is_sub: LB::Expr = local[COL_IS_SUB].into();
-        let is_mul: LB::Expr = local[COL_IS_MUL].into();
-        let is_is: LB::Expr = local[COL_IS_IS].into();
-        let absorption_id: LB::Expr = local[COL_ABSORPTION_ID].into();
-        let out_mult: LB::Expr = local[COL_OUT_MULT].into();
-        let ptr: LB::Expr = local[COL_PTR].into();
-        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].into();
-        let frame_param1: LB::Expr = local[COL_FRAME_PARAM1].into();
-        let a_ptr: LB::Expr = local[COL_A_PTR].into();
-        let b_ptr: LB::Expr = local[COL_B_PTR].into();
-        let frame_param0: LB::Expr = frame_op_id(&local);
-        let is_uint_op: LB::Expr = local[COL_IS_UINT_OP].into();
-        let is_ec_create: LB::Expr = local[COL_IS_EC_CREATE].into();
-        let is_ec_pai: LB::Expr = local[COL_IS_EC_PAI].into();
-        let is_ec_op: LB::Expr = local[COL_IS_EC_OP].into();
+        let is_and: LB::Expr = local[COL_IS_AND].dup();
+        let is_zero: LB::Expr = zero_flag(local);
+        let is_uint_leaf: LB::Expr = local[COL_IS_UINT_LEAF].dup();
+        let is_add: LB::Expr = add_flag(local);
+        let is_sub: LB::Expr = local[COL_IS_SUB].dup();
+        let is_mul: LB::Expr = local[COL_IS_MUL].dup();
+        let is_is: LB::Expr = local[COL_IS_IS].dup();
+        let absorption_id: LB::Expr = local[COL_ABSORPTION_ID].dup();
+        let out_mult: LB::Expr = local[COL_OUT_MULT].dup();
+        let ptr: LB::Expr = local[COL_PTR].dup();
+        let bound_ptr: LB::Expr = local[COL_BOUND_PTR].dup();
+        let frame_param1: LB::Expr = local[COL_FRAME_PARAM1].dup();
+        let a_ptr: LB::Expr = local[COL_A_PTR].dup();
+        let b_ptr: LB::Expr = local[COL_B_PTR].dup();
+        let frame_param0: LB::Expr = frame_op_id(local);
+        let is_uint_op: LB::Expr = local[COL_IS_UINT_OP].dup();
+        let is_ec_create: LB::Expr = local[COL_IS_EC_CREATE].dup();
+        let is_ec_pai: LB::Expr = local[COL_IS_EC_PAI].dup();
+        let is_ec_op: LB::Expr = local[COL_IS_EC_OP].dup();
         let is_create = is_ec_create.clone() + is_ec_pai;
         // EcMsm: the family bit selects the chain input. Boundary/idx/expr fields are re-read for
         // the MSM column.
-        let is_ec_msm: LB::Expr = local[COL_IS_EC_MSM].into();
+        let is_ec_msm: LB::Expr = local[COL_IS_EC_MSM].dup();
 
-        let lhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_LHS_BEGIN + i].into());
-        let rhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_RHS_BEGIN + i].into());
-        let h: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_H_BEGIN + i].into());
+        let lhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_LHS_BEGIN + i].dup());
+        let rhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_RHS_BEGIN + i].dup());
+        let h: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_H_BEGIN + i].dup());
 
         // Uint value ops (bind Uint, not True). Shared `is_is` spans both
         // families, so gate to uint — degree-2, within col 4's budget.
@@ -816,16 +815,14 @@ where
                 rhs[idx - DIGEST_WIDTH].clone()
             }
         });
-        let is_msm_head: LB::Expr = local[COL_MSM_IS_HEAD].into();
-        let msm_idx: LB::Expr = local[COL_MSM_IDX].into();
+        let is_msm_head: LB::Expr = local[COL_MSM_IS_HEAD].dup();
+        let msm_idx: LB::Expr = local[COL_MSM_IDX].dup();
         let chain_head_id = absorption_id.clone() - msm_idx;
         let init_gate = node.clone() - is_ec_msm.clone() + is_msm_head;
-        let output_gate = node.clone() - is_ec_msm + LB::Expr::from(local[COL_IS_MSM_LAST]);
+        let output_gate = node.clone() - is_ec_msm + local[COL_IS_MSM_LAST].dup();
 
         // Exact (numerator, denominator) degrees for the interaction forms
-        // below. ValidateLookupAir checks the group and column declarations.
-        let linear_deg = Deg { v: 1, u: 1 };
-        let selected_mult_deg = Deg { v: 2, u: 1 };
+        // below. Native lookup validation checks the group and column declarations.
         let selected_relation_deg = Deg { v: 1, u: 2 };
         let value_provide_deg = Deg { v: 3, u: 1 };
         let group_provide_deg = Deg { v: 3, u: 1 };
@@ -851,8 +848,7 @@ where
                     value_tag: child_tag.clone(),
                     ptr: a_ptr.clone(),
                     bound_ptr: bound_ptr.clone(),
-                },
-                linear_deg
+                }
             ),
             (
                 "consume-rhs",
@@ -862,8 +858,7 @@ where
                     value_tag: child_tag,
                     ptr: b_ptr.clone(),
                     bound_ptr: bound_ptr.clone(),
-                },
-                linear_deg
+                }
             ),
         );
         // Terminal Eidos output and True binding share a degree-three product batch.
@@ -878,10 +873,9 @@ where
                     chain_head_id,
                     compression_id: absorption_id.clone(),
                     digest: h.clone(),
-                },
-                linear_deg
+                }
             ),
-            ("provide-h", and_provide, BindingMsg::truth(h.clone()), selected_mult_deg),
+            ("provide-h", and_provide, BindingMsg::truth(h.clone())),
         );
 
         // col 2: every hashing row supplies a block; chain heads also supply the initial CV.
@@ -897,8 +891,7 @@ where
                 EidosBlockMsg {
                     compression_id: absorption_id.clone(),
                     block: message,
-                },
-                linear_deg
+                }
             ),
             (
                 "eidos-init",
@@ -906,15 +899,14 @@ where
                 EidosInitMsg {
                     compression_id: absorption_id.clone(),
                     initial_cv,
-                },
-                linear_deg
+                }
             ),
         );
 
         // Each row selects at most one relation. Splitting add/sub keeps payloads affine;
         // the witnessed uint selectors and their EC complements keep all selectors affine too.
-        let uint_add: LB::Expr = local[COL_IS_UINT_ADD].into();
-        let uint_sub: LB::Expr = local[COL_IS_UINT_SUB].into();
+        let uint_add: LB::Expr = local[COL_IS_UINT_ADD].dup();
+        let uint_sub: LB::Expr = local[COL_IS_UINT_SUB].dup();
         let ec_add = is_add - uint_add.clone();
         let ec_sub = is_sub - uint_sub.clone();
         builder.next_column(
@@ -922,79 +914,54 @@ where
                 col.group(
                     "typed-value-relations",
                     |g| {
-                        g.add(
-                            "consume-uint",
-                            uint_gate,
-                            || UintValMsg {
-                                ptr: ptr.clone(),
-                                bound_ptr: bound_ptr.clone(),
-                                limbs: array::from_fn(|i| {
-                                    if i < 4 { lhs[i].clone() } else { rhs[i - 4].clone() }
-                                }),
-                            },
-                            selected_relation_deg,
-                        );
-                        g.add(
-                            "consume-uintmul",
-                            is_mul.clone(),
-                            || UintMulMsg {
-                                kappa_a: LB::Expr::ONE,
-                                kappa_c: LB::Expr::ZERO,
-                                a_ptr: a_ptr.clone(),
-                                b_ptr: b_ptr.clone(),
-                                c_ptr: bound_ptr.clone(),
-                                r_ptr: ptr.clone(),
-                                bound_ptr: bound_ptr.clone(),
-                                is_sub: LB::Expr::ZERO,
-                            },
-                            selected_relation_deg,
-                        );
-                        g.add(
-                            "consume-ecpoint",
-                            is_create.clone(),
-                            || EcPointMsg {
-                                point_ptr: local[COL_EC_CREATE_POINT_PTR].into(),
-                                group_ptr: local[COL_EC_CREATE_GROUP_PTR].into(),
-                                x_ptr: local[COL_EC_CREATE_X_PTR].into(),
-                                y_ptr: local[COL_EC_CREATE_Y_PTR].into(),
-                                is_pai: local[COL_IS_EC_PAI].into(),
-                            },
-                            selected_relation_deg,
-                        );
+                        g.add("consume-uint", uint_gate, || UintValMsg {
+                            ptr: ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            limbs: array::from_fn(|i| {
+                                if i < 4 { lhs[i].clone() } else { rhs[i - 4].clone() }
+                            }),
+                        });
+                        g.add("consume-uintmul", is_mul.clone(), || UintMulMsg {
+                            kappa_a: LB::Expr::ONE,
+                            kappa_c: LB::Expr::ZERO,
+                            a_ptr: a_ptr.clone(),
+                            b_ptr: b_ptr.clone(),
+                            c_ptr: bound_ptr.clone(),
+                            r_ptr: ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            is_sub: LB::Expr::ZERO,
+                        });
+                        g.add("consume-ecpoint", is_create.clone(), || EcPointMsg {
+                            point_ptr: local[COL_EC_CREATE_POINT_PTR].dup(),
+                            group_ptr: local[COL_EC_CREATE_GROUP_PTR].dup(),
+                            x_ptr: local[COL_EC_CREATE_X_PTR].dup(),
+                            y_ptr: local[COL_EC_CREATE_Y_PTR].dup(),
+                            is_pai: local[COL_IS_EC_PAI].dup(),
+                        });
                         // For subtraction, UintAdd checks b + result = a.
                         // The EC relation below checks result + Q = P.
                         for (flag, a, b, c) in [
                             (uint_add, a_ptr.clone(), b_ptr.clone(), ptr.clone()),
                             (uint_sub, b_ptr.clone(), ptr.clone(), a_ptr.clone()),
                         ] {
-                            g.add(
-                                "consume-uintadd",
-                                flag,
-                                || UintAddMsg {
-                                    bound_ptr: bound_ptr.clone(),
-                                    a_ptr: a,
-                                    b_ptr: b,
-                                    c_ptr: c,
-                                    nz: LB::Expr::ZERO,
-                                },
-                                selected_relation_deg,
-                            );
+                            g.add("consume-uintadd", flag, || UintAddMsg {
+                                bound_ptr: bound_ptr.clone(),
+                                a_ptr: a,
+                                b_ptr: b,
+                                c_ptr: c,
+                                nz: LB::Expr::ZERO,
+                            });
                         }
                         for (flag, p, r) in [
                             (ec_add, a_ptr.clone(), ptr.clone()),
                             (ec_sub, ptr.clone(), a_ptr.clone()),
                         ] {
-                            g.add(
-                                "consume-ecgroupadd",
-                                flag,
-                                || EcGroupAddMsg {
-                                    group_ptr: local[COL_EC_CONTEXT_GROUP_PTR].into(),
-                                    p_ptr: p,
-                                    q_ptr: b_ptr.clone(),
-                                    r_ptr: r,
-                                },
-                                selected_relation_deg,
-                            );
+                            g.add("consume-ecgroupadd", flag, || EcGroupAddMsg {
+                                group_ptr: local[COL_EC_CONTEXT_GROUP_PTR].dup(),
+                                p_ptr: p,
+                                q_ptr: b_ptr.clone(),
+                                r_ptr: r,
+                            });
                         }
                     },
                     selected_relation_deg,
@@ -1015,25 +982,24 @@ where
                     value_tag: LB::Expr::from(Felt::from(ValueTag::Uint as u8)),
                     ptr: ptr.clone(),
                     bound_ptr: bound_ptr.clone(),
-                },
-                value_provide_deg
+                }
             ),
         );
 
-        // The EC columns read their fields fresh from `local` (cheap Copy
-        // reads), so the earlier columns are free to move their copies.
-        let g_h: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_H_BEGIN + i].into());
-        let ec_value_ptr: LB::Expr = local[COL_PTR].into();
+        // The EC columns duplicate their fields from `local`, so the earlier columns can
+        // consume their own expressions.
+        let g_h: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_H_BEGIN + i].dup());
+        let ec_value_ptr: LB::Expr = local[COL_PTR].dup();
         // An EcMsm boundary binds its value point as a `Group` node — it
         // rides the same Group provide as create / result ops.
-        let g_is_msm_last: LB::Expr = local[COL_IS_MSM_LAST].into();
+        let g_is_msm_last: LB::Expr = local[COL_IS_MSM_LAST].dup();
         // EC family / op gates. The family bit gates the binding + relation
         // consumes (degree-1); a specific op is `is_ec_op · op` (degree-2),
         // used only where a gate must exclude an op. The relation *messages*
         // ride the bare op flags — the consume's family gate already pins us
         // to an ec-op row, keeping those degree-1.
         let ec_result: LB::Expr = is_ec_op * (LB::Expr::ONE - is_is);
-        let g_out_mult: LB::Expr = local[COL_OUT_MULT].into();
+        let g_out_mult: LB::Expr = local[COL_OUT_MULT].dup();
         let g_neg_out_mult: LB::Expr = LB::Expr::ZERO - g_out_mult;
 
         // col 5: provide the created / result point's `Group` binding
@@ -1046,8 +1012,7 @@ where
             (
                 "provide-group",
                 g_neg_out_mult * (is_create.clone() + ec_result.clone() + g_is_msm_last.clone()),
-                BindingMsg::group(g_h.clone(), ec_value_ptr.clone()),
-                group_provide_deg
+                BindingMsg::group(g_h.clone(), ec_value_ptr.clone())
             ),
         );
 
@@ -1058,27 +1023,22 @@ where
         // order is the caller's). At the boundary: `MsmExpr(expr, group,
         // val, k = idx + 1)` (every term named, the value bound). Fields
         // re-read fresh from `local`.
-        let m_msm: LB::Expr = local[COL_IS_EC_MSM].into();
-        let m_last: LB::Expr = local[COL_IS_MSM_LAST].into();
-        let m_lhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_LHS_BEGIN + i].into());
-        let m_rhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_RHS_BEGIN + i].into());
-        let m_a: LB::Expr = local[COL_A_PTR].into();
-        let m_b: LB::Expr = local[COL_B_PTR].into();
-        let m_bound: LB::Expr = local[COL_BOUND_PTR].into();
-        let m_group: LB::Expr = local[COL_EC_CONTEXT_GROUP_PTR].into();
-        let m_val: LB::Expr = local[COL_PTR].into();
-        let m_idx: LB::Expr = local[COL_MSM_IDX].into();
-        let m_expr: LB::Expr = local[COL_MSM_EXPR].into();
+        let m_msm: LB::Expr = local[COL_IS_EC_MSM].dup();
+        let m_last: LB::Expr = local[COL_IS_MSM_LAST].dup();
+        let m_lhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_LHS_BEGIN + i].dup());
+        let m_rhs: [LB::Expr; DIGEST_WIDTH] = array::from_fn(|i| local[COL_RHS_BEGIN + i].dup());
+        let m_a: LB::Expr = local[COL_A_PTR].dup();
+        let m_b: LB::Expr = local[COL_B_PTR].dup();
+        let m_bound: LB::Expr = local[COL_BOUND_PTR].dup();
+        let m_group: LB::Expr = local[COL_EC_CONTEXT_GROUP_PTR].dup();
+        let m_val: LB::Expr = local[COL_PTR].dup();
+        let m_idx: LB::Expr = local[COL_MSM_IDX].dup();
+        let m_expr: LB::Expr = local[COL_MSM_EXPR].dup();
         frac_col!(
             builder,
             "ec-msm-absorb",
             linear_pair_deg,
-            (
-                "consume-base-group",
-                m_msm.clone(),
-                BindingMsg::group(m_lhs, m_a.clone()),
-                linear_deg
-            ),
+            ("consume-base-group", m_msm.clone(), BindingMsg::group(m_lhs, m_a.clone())),
             (
                 "consume-scalar-uint",
                 m_msm.clone(),
@@ -1087,8 +1047,7 @@ where
                     value_tag: LB::Expr::from(Felt::from(ValueTag::Uint as u8)),
                     ptr: m_b.clone(),
                     bound_ptr: m_bound.clone(),
-                },
-                linear_deg
+                }
             ),
         );
         frac_col!(
@@ -1105,8 +1064,7 @@ where
                     base_ptr: m_a,
                     scalar_ptr: m_b,
                     scalar_bound_ptr: m_bound,
-                },
-                linear_deg
+                }
             ),
             (
                 "consume-msmexpr",
@@ -1116,8 +1074,7 @@ where
                     group_ptr: m_group,
                     val_ptr: m_val,
                     k: m_idx + LB::Expr::ONE,
-                },
-                linear_deg
+                }
             ),
         );
     }

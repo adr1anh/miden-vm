@@ -20,8 +20,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -32,7 +32,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     primitives::byte_pair_lut::BytePairLutMsg,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, halves_le},
+    utils::halves_le,
 };
 
 // MAIN COLUMN LAYOUT
@@ -223,9 +223,7 @@ impl AirKernel<Felt, QuadFelt> for KeccakSpongeAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -559,50 +557,59 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        eval_lookups(builder, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        eval_lookups(frame, builder, 0);
     }
 }
 
 /// Evaluate this component's LogUp columns in a main-trace column band.
-pub(crate) fn eval_lookups<LB>(builder: &mut LB, main_col_offset: usize)
-where
+pub(crate) fn eval_lookups<LB>(
+    frame: &LookupFrame<'_, LB::Expr>,
+    builder: &mut LB,
+    main_col_offset: usize,
+) where
     LB: LookupBuilder<F = Felt>,
 {
-    let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), main_col_offset);
-    let periodic = builder.periodic_values();
-    let p_first: LB::Expr = periodic[PCOL_FIRST].into();
-    let p_rate_block: LB::Expr = periodic[PCOL_RATE_BLOCK].into();
-    let p_capacity: LB::Expr = periodic[PCOL_CAPACITY].into();
-    let p_rc_active: LB::Expr = periodic[PCOL_RC_ACTIVE].into();
-    let p_squeeze_active: LB::Expr = periodic[PCOL_SQUEEZE_ACTIVE].into();
-    let p_pad_0x80: LB::Expr = periodic[PCOL_PAD_0X80].into();
-    let p_extra: LB::Expr = periodic[PCOL_EXTRA].into();
-    let p_idx: LB::Expr = periodic[PCOL_IDX].into();
-    let rc_lo: LB::Expr = periodic[PCOL_RC_LO].into();
-    let rc_hi: LB::Expr = periodic[PCOL_RC_HI].into();
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("sponge lookup main band");
+    let periodic = frame.periodic;
+    let p_first: LB::Expr = periodic[PCOL_FIRST].dup();
+    let p_rate_block: LB::Expr = periodic[PCOL_RATE_BLOCK].dup();
+    let p_capacity: LB::Expr = periodic[PCOL_CAPACITY].dup();
+    let p_rc_active: LB::Expr = periodic[PCOL_RC_ACTIVE].dup();
+    let p_squeeze_active: LB::Expr = periodic[PCOL_SQUEEZE_ACTIVE].dup();
+    let p_pad_0x80: LB::Expr = periodic[PCOL_PAD_0X80].dup();
+    let p_extra: LB::Expr = periodic[PCOL_EXTRA].dup();
+    let p_idx: LB::Expr = periodic[PCOL_IDX].dup();
+    let rc_lo: LB::Expr = periodic[PCOL_RC_LO].dup();
+    let rc_hi: LB::Expr = periodic[PCOL_RC_HI].dup();
     let p_state_lane: LB::Expr = p_rate_block.clone() + p_capacity;
 
-    let act: LB::Expr = local[COL_ACT].into();
-    let sponge_seq_id: LB::Expr = local[COL_SPONGE_SEQ_ID].into();
-    let chunk_ptr: LB::Expr = local[COL_CHUNK_PTR].into();
-    let bytes_left: LB::Expr = local[COL_BYTES_LEFT].into();
-    let is_first_block: LB::Expr = local[COL_IS_FIRST_BLOCK_OF_INVOCATION].into();
-    let is_chunk_avail: LB::Expr = local[COL_IS_CHUNK_AVAIL].into();
-    let is_zero: LB::Expr = local[COL_IS_ZERO].into();
-    let state_out_lo: LB::Expr = local[COL_STATE_OUT_LO].into();
-    let state_out_hi: LB::Expr = local[COL_STATE_OUT_HI].into();
-    let chunk_bytes: [LB::Var; 8] = array::from_fn(|i| local[CHUNK_BYTES_RANGE.start + i]);
-    let state_prev_bytes: [LB::Var; 8] =
-        array::from_fn(|i| local[STATE_PREV_BYTES_RANGE.start + i]);
-    let state_new_bytes: [LB::Var; 8] = array::from_fn(|i| local[STATE_NEW_BYTES_RANGE.start + i]);
-    let [chunk_lo, chunk_hi]: [LB::Expr; 2] = halves_le(&chunk_bytes, 256);
-    let chunk_lo = chunk_lo - local[COL_PAD_LO];
-    let chunk_hi = chunk_hi - local[COL_PAD_HI];
-    let [state_prev_lo, state_prev_hi]: [LB::Expr; 2] = halves_le(&state_prev_bytes, 256);
-    let [state_new_lo, state_new_hi]: [LB::Expr; 2] = halves_le(&state_new_bytes, 256);
+    let act: LB::Expr = local[COL_ACT].dup();
+    let sponge_seq_id: LB::Expr = local[COL_SPONGE_SEQ_ID].dup();
+    let chunk_ptr: LB::Expr = local[COL_CHUNK_PTR].dup();
+    let bytes_left: LB::Expr = local[COL_BYTES_LEFT].dup();
+    let is_first_block: LB::Expr = local[COL_IS_FIRST_BLOCK_OF_INVOCATION].dup();
+    let is_chunk_avail: LB::Expr = local[COL_IS_CHUNK_AVAIL].dup();
+    let is_zero: LB::Expr = local[COL_IS_ZERO].dup();
+    let state_out_lo: LB::Expr = local[COL_STATE_OUT_LO].dup();
+    let state_out_hi: LB::Expr = local[COL_STATE_OUT_HI].dup();
+    let chunk_bytes: &[LB::Expr; 8] =
+        local[CHUNK_BYTES_RANGE].try_into().expect("sponge lookup chunk_bytes");
+    let state_prev_bytes: &[LB::Expr; 8] = local[STATE_PREV_BYTES_RANGE]
+        .try_into()
+        .expect("sponge lookup state_prev_bytes");
+    let state_new_bytes: &[LB::Expr; 8] =
+        local[STATE_NEW_BYTES_RANGE].try_into().expect("sponge lookup state_new_bytes");
+    let [chunk_lo, chunk_hi]: [LB::Expr; 2] = halves_le(chunk_bytes, 256);
+    let chunk_lo = chunk_lo - local[COL_PAD_LO].dup();
+    let chunk_hi = chunk_hi - local[COL_PAD_HI].dup();
+    let [state_prev_lo, state_prev_hi]: [LB::Expr; 2] = halves_le(state_prev_bytes, 256);
+    let [state_new_lo, state_new_hi]: [LB::Expr; 2] = halves_le(state_new_bytes, 256);
 
-    let pad_block: LB::Expr = local[COL_IS_PAD_BLOCK].into();
+    let pad_block: LB::Expr = local[COL_IS_PAD_BLOCK].dup();
 
     // Derived multiplicity signals.
     let is_intra: LB::Expr = LB::Expr::ONE - is_first_block.clone();
@@ -637,12 +644,8 @@ where
     let mult_lane16_provide: LB::Expr =
         LB::Expr::ZERO - LB::Expr::from(Felt::from(2u8)) * act.clone() * pad_block.clone();
 
-    let new_state_deg = Deg { v: 2, u: 1 };
-    let selected_interaction_deg = Deg { v: 3, u: 1 };
-    let squeeze_interaction_deg = Deg { v: 2, u: 1 };
-    let chunk_interaction_deg = Deg { v: 4, u: 1 };
-    // Direct product batching preserves each original fraction. Group and column hints encode the
-    // per-entry multiplicity and denominator degrees listed below.
+    // Direct product batching preserves each original fraction. Degrees below describe the combined
+    // fractions.
     let triple_deg = Deg { v: 5, u: 3 };
     let mixed_deg = Deg { v: 5, u: 2 };
 
@@ -658,8 +661,7 @@ where
                 addr: addr_state_lane_new.clone(),
                 lo: state_new_lo.clone(),
                 hi: state_new_hi.clone(),
-            },
-            new_state_deg
+            }
         ),
         (
             "prev-perm",
@@ -668,8 +670,7 @@ where
                 addr: addr_state_lane_prev.clone(),
                 lo: state_prev_lo.clone(),
                 hi: state_prev_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "squeeze",
@@ -678,8 +679,7 @@ where
                 addr: addr_squeeze,
                 lo: state_out_lo,
                 hi: state_out_hi,
-            },
-            squeeze_interaction_deg
+            }
         ),
     );
     // Memory64 round constants and lane-16 0x80 consume/provide.
@@ -694,8 +694,7 @@ where
                 addr: addr_rc.clone(),
                 lo: rc_lo.clone(),
                 hi: rc_hi.clone()
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "lane16-consume",
@@ -704,8 +703,7 @@ where
                 addr: addr_lane16.clone(),
                 lo: state_prev_lo.clone(),
                 hi: state_prev_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "lane16-provide",
@@ -714,8 +712,7 @@ where
                 addr: addr_lane16.clone(),
                 lo: state_new_lo.clone(),
                 hi: state_new_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
     );
 
@@ -728,29 +725,22 @@ where
                 column.group(
                     "byte-pair-lut",
                     |group| {
-                        group.batch(
-                            "bytes",
-                            LB::Expr::ONE,
-                            |batch| {
-                                for (i, &byte) in chunk_bytes.iter().enumerate().skip(begin).take(4)
-                                {
-                                    let operand = LB::Expr::from(byte)
-                                        + p_pad_0x80.clone()
-                                            * LB::Expr::from(Felt::from(PAD_CONST_BYTES[i]));
-                                    batch.insert(
-                                        "xor-state",
-                                        xor_mult.clone(),
-                                        BytePairLutMsg::from_xor(
-                                            state_prev_bytes[i].into(),
-                                            operand,
-                                            state_new_bytes[i].into(),
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                }
-                            },
-                            degree,
-                        );
+                        group.batch("bytes", LB::Expr::ONE, |batch| {
+                            for (i, byte) in chunk_bytes.iter().enumerate().skip(begin).take(4) {
+                                let operand = byte.dup()
+                                    + p_pad_0x80.clone()
+                                        * LB::Expr::from(Felt::from(PAD_CONST_BYTES[i]));
+                                batch.insert(
+                                    "xor-state",
+                                    xor_mult.clone(),
+                                    BytePairLutMsg::from_xor(
+                                        state_prev_bytes[i].dup(),
+                                        operand,
+                                        state_new_bytes[i].dup(),
+                                    ),
+                                );
+                            }
+                        });
                     },
                     degree,
                 );
@@ -774,8 +764,7 @@ where
                 sponge_seq_id: sponge_seq_id.clone(),
                 chunk_ptr: chunk_ptr.clone(),
                 len_bytes: bytes_left.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "chunk-consume",
@@ -786,8 +775,7 @@ where
                 addr: addr_chunk.clone(),
                 lo: chunk_lo.clone(),
                 hi: chunk_hi.clone()
-            },
-            chunk_interaction_deg
+            }
         ),
     );
 }

@@ -29,13 +29,10 @@ use miden_core::{
     field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{
-        AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder,
-        WindowAccess,
-    },
+    air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
-        LookupMessage, build_logup_aux_trace,
+        Deg, LookupAir, LookupBuilder, LookupColumn, LookupFrame, LookupGroup, LookupMessage,
+        build_logup_aux_trace, eval_lookup_builder,
     },
 };
 
@@ -43,7 +40,6 @@ use crate::{
     precompiles::{
         logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
         relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-        utils::{current_main, next_main},
     },
     shared::eidos::{
         EidosCompressionSelectors, footer_cv_word, footer_message_word, get_periodic_column_values,
@@ -155,9 +151,7 @@ impl AirKernel<Felt, QuadFelt> for EidosCompressionAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -186,20 +180,18 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
         {
-            let main = builder.main();
             let local: &EidosCompressionCols<_> =
-                main.current_slice()[..NUM_EIDOS_COMPRESSION_COLS].borrow();
+                frame.main.current[..NUM_EIDOS_COMPRESSION_COLS].borrow();
             let next: &EidosCompressionCols<_> =
-                main.next_slice()[..NUM_EIDOS_COMPRESSION_COLS].borrow();
-            let periodic_values: Vec<LB::Expr> =
-                builder.periodic_values().iter().map(|value| (*value).into()).collect();
-            let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
+                frame.main.next[..NUM_EIDOS_COMPRESSION_COLS].borrow();
+            let selectors = EidosCompressionSelectors::new(frame.periodic, 0);
             emit_lookup_columns(builder, local, next, &selectors);
         }
         <EidosCompressionInterfaceAir as LookupAir<LB>>::eval(
             &EidosCompressionInterfaceAir,
+            frame,
             builder,
         );
     }
@@ -254,9 +246,7 @@ impl AirKernel<Felt, QuadFelt> for EidosCompressionInterfaceAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -363,24 +353,22 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let next: [LB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
-        let periodic_values: Vec<LB::Expr> =
-            builder.periodic_values().iter().map(|value| (*value).into()).collect();
-        let selectors = EidosCompressionSelectors::new(&periodic_values, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
+        let next = frame.main.next;
+        let selectors = EidosCompressionSelectors::new(frame.periodic, 0);
         let footer3 = selectors.is_footer_row(FOOTER_ROWS - 1);
 
-        let compression_id: LB::Expr = local[F_COMPRESSION_CYCLE_ID_COL].into();
-        let in_mult: LB::Expr = local[COL_IN_MULTIPLICITY].into();
-        let initial_mult: LB::Expr = local[COL_INITIAL_MULTIPLICITY].into();
-        let out_mult: LB::Expr = local[COL_OUT_MULTIPLICITY].into();
-        let is_continuation: LB::Expr = local[COL_IS_CONTINUATION].into();
-        let has_successor: LB::Expr = local[COL_HAS_SUCCESSOR].into();
-        let chain_head_id: LB::Expr = local[COL_CHAIN_HEAD_ID].into();
-        let block = footer_block(|col| LB::Expr::from(local[col]));
-        let digest = array::from_fn(|idx| local[footer_digest_col(idx)].into());
-        let raw_cv = raw_cv_words(|col| LB::Expr::from(local[col]));
+        let compression_id: LB::Expr = local[F_COMPRESSION_CYCLE_ID_COL].dup();
+        let in_mult: LB::Expr = local[COL_IN_MULTIPLICITY].dup();
+        let initial_mult: LB::Expr = local[COL_INITIAL_MULTIPLICITY].dup();
+        let out_mult: LB::Expr = local[COL_OUT_MULTIPLICITY].dup();
+        let is_continuation: LB::Expr = local[COL_IS_CONTINUATION].dup();
+        let has_successor: LB::Expr = local[COL_HAS_SUCCESSOR].dup();
+        let chain_head_id: LB::Expr = local[COL_CHAIN_HEAD_ID].dup();
+        let block = footer_block(|col| local[col].dup());
+        let digest = array::from_fn(|idx| local[footer_digest_col(idx)].dup());
+        let raw_cv = raw_cv_words(|col| local[col].dup());
         let initial_cv =
             array::from_fn(|idx| pack_pair(raw_cv[2 * idx].clone(), raw_cv[2 * idx + 1].clone()));
 
@@ -400,7 +388,6 @@ where
                                 compression_id: compression_id.clone(),
                                 block,
                             },
-                            single_deg,
                         );
                     },
                     single_deg,
@@ -423,7 +410,6 @@ where
                                 compression_id: compression_id.clone(),
                                 initial_cv: initial_cv.clone(),
                             },
-                            boundary_deg,
                         );
                         group.insert(
                             "chain-output",
@@ -434,7 +420,6 @@ where
                                 compression_id: compression_id.clone(),
                                 digest: digest.clone(),
                             },
-                            boundary_deg,
                         );
                     },
                     boundary_deg,
@@ -456,22 +441,17 @@ where
                             -is_continuation,
                             || ContinuationCvMsg {
                                 compression_cycle_id: compression_id.clone(),
-                                chain_head_id: next[COL_CHAIN_HEAD_ID].into(),
+                                chain_head_id: next[COL_CHAIN_HEAD_ID].dup(),
                                 cv: initial_cv,
                             },
-                            link_deg,
                         );
-                        group.insert(
-                            "provide-digest",
-                            footer3,
-                            has_successor,
-                            || ContinuationCvMsg {
+                        group.insert("provide-digest", footer3, has_successor, || {
+                            ContinuationCvMsg {
                                 compression_cycle_id: compression_id + LB::Expr::ONE,
                                 chain_head_id,
                                 cv: digest,
-                            },
-                            link_deg,
-                        );
+                            }
+                        });
                     },
                     link_deg,
                 )
@@ -524,7 +504,7 @@ mod tests {
             AirBuilder, AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ExtensionBuilder,
             PermutationAirBuilder, RowWindow,
         },
-        lookup::{Challenges, ConstraintLookupBuilder, LookupAir, LookupMessage},
+        lookup::{Challenges, LookupMessage, eval_lookup_builder},
     };
 
     use super::{
@@ -694,9 +674,7 @@ mod tests {
         let mut builder = builder(1, PVM_AUX_COLS);
         builder.aux.values[..PVM_AUX_COLS].fill(QuadFelt::ONE);
         let air = EidosCompressionInterfaceAir;
-        let mut lookup_builder = ConstraintLookupBuilder::new(&mut builder, &air);
-        LookupAir::eval(&air, &mut lookup_builder);
-        lookup_builder.finish();
+        eval_lookup_builder(&mut builder, &air);
         assert_eq!(
             builder.extension_evaluations,
             [QuadFelt::ZERO, QuadFelt::ZERO, QuadFelt::ONE, QuadFelt::ONE]

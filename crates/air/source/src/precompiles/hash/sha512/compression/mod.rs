@@ -20,8 +20,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage, build_logup_aux_trace,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        LookupMessage, build_logup_aux_trace, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -34,7 +34,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::{BytePairLutMsg, Range16Msg},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, halves_le, pack_le},
+    utils::{halves_le, pack_le},
 };
 
 pub const NUM_MAIN_COLS: usize = 53;
@@ -176,9 +176,7 @@ impl AirKernel<Felt, QuadFelt> for Sha512CompressionAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        eval_lookups(&mut lb, 0, 0);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -397,7 +395,7 @@ pub(super) fn eval_main_with_io<AB: air::AssertionSink<F = Felt>>(
         local[COL_ROT_BEGIN..COL_ROT_BEGIN + 8].try_into().expect("SHA-512 limbs band");
     let [a_lo, a_hi] = halves_le::<AB::Expr, _>(a, 256);
     let [b_lo, b_hi] = halves_le::<AB::Expr, _>(b, 256);
-    let [r_lo, r_hi] = value_halves::<AB::Expr, _>(r);
+    let [r_lo, r_hi] = value_halves(r);
     let carry_lo: AB::Expr = local[COL_CARRY_LO].dup();
     let carry_hi: AB::Expr = local[COL_CARRY_HI].dup();
     // ADD reuses the two ROL-parameter cells as Boolean carries. Its operand halves are bound
@@ -446,20 +444,16 @@ pub(super) fn eval_main_with_io<AB: air::AssertionSink<F = Felt>>(
 
 /// Join each shifted half's low 32 bits with the bits spilling from the opposite half.
 /// Subtract `k` to remove the decomposition bias, then swap halves for rotations of 32 or more.
-fn rotated_halves<E: Algebra<Felt>, V: Copy + Into<E>>(limbs: &[V; 8], k: E, swap: E) -> [E; 2] {
-    let x: [E; 8] = array::from_fn(|i| limbs[i].into());
+fn rotated_halves<E: Algebra<Felt>>(limbs: &[E; 8], k: E, swap: E) -> [E; 2] {
+    let x: [E; 8] = array::from_fn(|i| limbs[i].dup());
     let two16 = E::from(Felt::from(1u32 << 16));
-    let lo =
-        x[0].clone() + x[6].clone() + two16.clone() * (x[1].clone() + x[7].clone()) - k.clone();
-    let hi = x[2].clone() + x[4].clone() + two16 * (x[3].clone() + x[5].clone()) - k;
-    [
-        lo.clone() + swap.clone() * (hi.clone() - lo.clone()),
-        hi.clone() + swap * (lo - hi),
-    ]
+    let lo = x[0].dup() + x[6].dup() + two16.dup() * (x[1].dup() + x[7].dup()) - k.dup();
+    let hi = x[2].dup() + x[4].dup() + two16 * (x[3].dup() + x[5].dup()) - k;
+    [lo.dup() + swap.dup() * (hi.dup() - lo.dup()), hi.dup() + swap * (lo - hi)]
 }
 
 /// Pack four u16 limbs as two u32 halves. Other result cells are unused on value rows.
-fn value_halves<E: Algebra<Felt>, V: Dup + Into<E>>(r: &[V; 8]) -> [E; 2] {
+fn value_halves<E: Algebra<Felt>>(r: &[E; 8]) -> [E; 2] {
     [pack_le(&r[..2], 1 << 16), pack_le(&r[2..4], 1 << 16)]
 }
 
@@ -486,60 +480,42 @@ pub(super) const fn lookup_column_degree(index: usize) -> Deg {
 }
 
 /// Add compression fractions to a group whose other alternatives use disjoint IO rows.
-pub(super) fn eval_lookup_group<G, V>(
+pub(super) fn eval_lookup_group<G>(
     group: &mut G,
     index: usize,
-    local: &[V; NUM_MAIN_COLS],
+    local: &[G::Expr; NUM_MAIN_COLS],
     periodic: &[G::Expr; NUM_PERIODIC_COLS],
     act: G::Expr,
 ) where
     G: LookupGroup,
     G::Expr: Algebra<Felt>,
-    V: Copy + Into<G::Expr>,
 {
-    let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].into() };
-    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind], degree| {
-        group.batch(
-            "compression",
-            flag,
-            |batch| {
-                for &kind in kinds {
-                    eval_lookup_batch(batch, kind, local, periodic);
-                }
-            },
-            degree,
-        );
+    let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].dup() };
+    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind]| {
+        group.batch("compression", flag, |batch| {
+            for &kind in kinds {
+                eval_lookup_batch(batch, kind, local, periodic);
+            }
+        });
     };
     match index {
-        0 => emit(group, act, &[LookupKind::Destination], lookup_column_degree(index)),
-        1 => emit(
-            group,
-            act,
-            &[LookupKind::Sources, LookupKind::Input],
-            lookup_column_degree(index),
-        ),
-        2 => emit(
-            group,
-            act,
-            &[LookupKind::MetadataProvider, LookupKind::MetadataConsumer],
-            lookup_column_degree(index),
-        ),
+        0 => emit(group, act, &[LookupKind::Destination]),
+        1 => emit(group, act, &[LookupKind::Sources, LookupKind::Input]),
+        2 => emit(group, act, &[LookupKind::MetadataProvider, LookupKind::MetadataConsumer]),
         3..=6 => {
             let pair = index - 3;
-            let degree = lookup_column_degree(index);
             let logic = opcode(program::T_IS_XOR)
                 + opcode(program::T_IS_AND)
                 + opcode(program::T_IS_ANDNOT);
-            emit(group, act.clone() * logic, &[LookupKind::LogicPair(pair)], degree);
+            emit(group, act.dup() * logic, &[LookupKind::LogicPair(pair)]);
             if pair < 2 {
                 emit(
                     group,
-                    act.clone() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
+                    act.dup() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
                     &[LookupKind::ValuePair(pair)],
-                    degree,
                 );
             }
-            emit(group, act * opcode(program::T_IS_ROL), &[LookupKind::RangePair(pair)], degree);
+            emit(group, act * opcode(program::T_IS_ROL), &[LookupKind::RangePair(pair)]);
         },
         _ => unreachable!(),
     }
@@ -548,25 +524,18 @@ pub(super) fn eval_lookup_group<G, V>(
 /// Emit one compression lookup batch into an already-opened lookup batch.
 /// Negative multiplicities provide words/table entries; positive multiplicities consume them.
 /// The enclosing group supplies the activity and, for logic/range checks, opcode selectors.
-pub(super) fn eval_lookup_batch<B, V>(
+pub(super) fn eval_lookup_batch<B>(
     batch: &mut B,
     kind: LookupKind,
-    local: &[V; NUM_MAIN_COLS],
+    local: &[B::Expr; NUM_MAIN_COLS],
     periodic: &[B::Expr; NUM_PERIODIC_COLS],
 ) where
     B: LookupBatch,
     B::Expr: Algebra<Felt>,
-    V: Copy + Into<B::Expr>,
 {
-    let v = |index: usize| -> B::Expr { local[index].into() };
-    let p = |index: usize| -> B::Expr { periodic[index].clone() };
+    let v = |index: usize| -> B::Expr { local[index].dup() };
+    let p = |index: usize| -> B::Expr { periodic[index].dup() };
     let act = B::Expr::ONE;
-    let entry_degree = match kind {
-        LookupKind::Destination => Deg { v: 3, u: 3 },
-        LookupKind::Sources | LookupKind::Input => Deg { v: 1, u: 1 },
-        LookupKind::MetadataProvider | LookupKind::MetadataConsumer => Deg { v: 2, u: 1 },
-        _ => Deg { v: 0, u: 1 },
-    };
 
     match kind {
         LookupKind::Destination => {
@@ -585,7 +554,7 @@ pub(super) fn eval_lookup_batch<B, V>(
                     } else {
                         p(template + program::T_DST_CONST)
                     };
-                    selector.clone()
+                    selector.dup()
                         * (constant
                             + p(template + program::T_DST_W) * v(COL_META_W_MULT)
                             + p(template + program::T_DST_A) * v(COL_META_A_MULT)
@@ -597,34 +566,37 @@ pub(super) fn eval_lookup_batch<B, V>(
             let slot = phases
                 .iter()
                 .zip(program::PHASE_BASES)
-                .map(|(phase, base)| phase.clone() * Felt::from(base))
+                .map(|(phase, base)| phase.dup() * Felt::from(base))
                 .sum::<B::Expr>()
                 + v(COL_CYCLE) * Felt::from(32u8)
                 + p(program::COL_LANE);
-            let r: [V; 8] = array::from_fn(|i| local[COL_R_BEGIN + i]);
-            let limbs: [V; 8] = array::from_fn(|i| local[COL_ROT_BEGIN + i]);
-            let [r_lo, r_hi] = value_halves(&r);
-            let [x_lo, x_hi] = halves_le(&r, 256);
-            let a: [V; 8] = array::from_fn(|i| local[COL_A_BEGIN + i]);
-            let b: [V; 8] = array::from_fn(|i| local[COL_B_BEGIN + i]);
-            let [a_lo, a_hi] = halves_le(&a, 256);
-            let [b_lo, b_hi] = halves_le(&b, 256);
-            let [c_lo, c_hi] = rotated_halves(&limbs, v(COL_ROL_K), v(COL_SWAP));
+            let r: &[B::Expr; 8] =
+                local[COL_R_BEGIN..COL_R_BEGIN + 8].try_into().expect("SHA-512 lookup r band");
+            let limbs: &[B::Expr; 8] = local[COL_ROT_BEGIN..COL_ROT_BEGIN + 8]
+                .try_into()
+                .expect("SHA-512 lookup limbs band");
+            let [r_lo, r_hi] = value_halves(r);
+            let [x_lo, x_hi] = halves_le::<B::Expr, _>(r, 256);
+            let a: &[B::Expr; 8] =
+                local[COL_A_BEGIN..COL_A_BEGIN + 8].try_into().expect("SHA-512 lookup a band");
+            let b: &[B::Expr; 8] =
+                local[COL_B_BEGIN..COL_B_BEGIN + 8].try_into().expect("SHA-512 lookup b band");
+            let [a_lo, a_hi] = halves_le::<B::Expr, _>(a, 256);
+            let [b_lo, b_hi] = halves_le::<B::Expr, _>(b, 256);
+            let [c_lo, c_hi] = rotated_halves(limbs, v(COL_ROL_K), v(COL_SWAP));
             let is_rol = v(COL_PROG_BEGIN + program::T_IS_ROL);
             let is_and = v(COL_PROG_BEGIN + program::T_IS_AND);
             let is_andnot = v(COL_PROG_BEGIN + program::T_IS_ANDNOT);
-            let logic = v(COL_PROG_BEGIN + program::T_IS_XOR) + is_and.clone() + is_andnot.clone();
+            let logic = v(COL_PROG_BEGIN + program::T_IS_XOR) + is_and.dup() + is_andnot.dup();
             let half = B::Expr::from(Felt::new_unchecked(0x7fff_ffff_8000_0001));
             // X is the bytewise XOR. AND=(A+B-X)/2 and ANDNOT=(X-A+B)/2 as integers.
             // Keep the ROL term separate: nesting it around the logic correction raises degree.
             let output = |r: B::Expr, x: B::Expr, a: B::Expr, b: B::Expr, rotated: B::Expr| {
-                r.clone()
-                    + logic.clone() * (x.clone() - r.clone())
-                    + is_and.clone()
-                        * (a.clone() + b.clone() - x.clone() * Felt::from_u8(3))
-                        * half.clone()
-                    + is_andnot.clone() * (b - a - x) * half.clone()
-                    + is_rol.clone() * (rotated - r)
+                r.dup()
+                    + logic.dup() * (x.dup() - r.dup())
+                    + is_and.dup() * (a.dup() + b.dup() - x.dup() * Felt::from_u8(3)) * half.dup()
+                    + is_andnot.dup() * (b - a - x) * half.dup()
+                    + is_rol.dup() * (rotated - r)
             };
             let out_lo = output(r_lo, x_lo, a_lo, b_lo, c_lo);
             let out_hi = output(r_hi, x_hi, a_hi, b_hi, c_hi);
@@ -637,55 +609,54 @@ pub(super) fn eval_lookup_batch<B, V>(
                     lo: out_lo,
                     hi: out_hi,
                 },
-                entry_degree,
             );
         },
         LookupKind::Sources => {
             // Every operand read must match a provided (block, address, lo, hi) tuple. ROL
             // reads only A; binary instructions read both A and B; INPUT/CONST/NOP read neither.
             let bid = v(COL_BLOCK_ID);
-            let a: [V; 8] = array::from_fn(|i| local[COL_A_BEGIN + i]);
-            let b: [V; 8] = array::from_fn(|i| local[COL_B_BEGIN + i]);
-            let [a_lo, a_hi] = halves_le(&a, 256);
-            let [b_lo, b_hi] = halves_le(&b, 256);
+            let a: &[B::Expr; 8] =
+                local[COL_A_BEGIN..COL_A_BEGIN + 8].try_into().expect("SHA-512 lookup a band");
+            let b: &[B::Expr; 8] =
+                local[COL_B_BEGIN..COL_B_BEGIN + 8].try_into().expect("SHA-512 lookup b band");
+            let [a_lo, a_hi] = halves_le::<B::Expr, _>(a, 256);
+            let [b_lo, b_hi] = halves_le::<B::Expr, _>(b, 256);
             let is_xor = v(COL_PROG_BEGIN + program::T_IS_XOR);
             let is_and = v(COL_PROG_BEGIN + program::T_IS_AND);
             let is_andnot = v(COL_PROG_BEGIN + program::T_IS_ANDNOT);
             let is_add = v(COL_PROG_BEGIN + program::T_IS_ADD);
             let is_rol = v(COL_PROG_BEGIN + program::T_IS_ROL);
-            let reads_a =
-                is_xor.clone() + is_and.clone() + is_andnot.clone() + is_add.clone() + is_rol;
+            let reads_a = is_xor.dup() + is_and.dup() + is_andnot.dup() + is_add.dup() + is_rol;
             let reads_b = is_xor + is_and + is_andnot + is_add;
             let addrs = [v(COL_SRC_A), v(COL_SRC_B)];
             batch.insert(
                 "src_a",
-                act.clone() * reads_a,
+                act.dup() * reads_a,
                 Sha512WordMsg {
-                    block_id: bid.clone(),
-                    addr: addrs[0].clone(),
+                    block_id: bid.dup(),
+                    addr: addrs[0].dup(),
                     lo: a_lo,
                     hi: a_hi,
                 },
-                entry_degree,
             );
             batch.insert(
                 "src_b",
                 act * reads_b,
                 Sha512WordMsg {
                     block_id: bid,
-                    addr: addrs[1].clone(),
+                    addr: addrs[1].dup(),
                     lo: b_lo,
                     hi: b_hi,
                 },
-                entry_degree,
             );
         },
         LookupKind::Input => {
             // INPUT copies a word supplied by IO. The external address range is disjoint from
             // instruction slots, so an internal result cannot stand in for a message/state word.
             let bid = v(COL_BLOCK_ID);
-            let r: [V; 8] = array::from_fn(|i| local[COL_R_BEGIN + i]);
-            let [r_lo, r_hi] = value_halves(&r);
+            let r: &[B::Expr; 8] =
+                local[COL_R_BEGIN..COL_R_BEGIN + 8].try_into().expect("SHA-512 lookup r band");
+            let [r_lo, r_hi] = value_halves(r);
             let is_input = v(COL_PROG_BEGIN + program::T_IS_INPUT);
             let ext_addr = B::Expr::from(Felt::from(INPUT_ADDR_BASE)) + v(COL_SRC_A);
             batch.insert(
@@ -697,7 +668,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                     lo: r_lo,
                     hi: r_hi,
                 },
-                entry_degree,
             );
         },
         LookupKind::LogicPair(index) => {
@@ -712,7 +682,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                         v(COL_B_BEGIN + i),
                         v(COL_R_BEGIN + i),
                     ),
-                    entry_degree,
                 );
             }
         },
@@ -723,7 +692,7 @@ pub(super) fn eval_lookup_batch<B, V>(
                 COL_ROT_BEGIN
             };
             for i in [2 * index, 2 * index + 1] {
-                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) }, entry_degree);
+                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) });
             }
         },
         LookupKind::MetadataProvider => {
@@ -734,7 +703,7 @@ pub(super) fn eval_lookup_batch<B, V>(
             let phases: [B::Expr; program::NUM_PHASES] = array::from_fn(|i| v(COL_PHASE_BEGIN + i));
             let provider = -B::Expr::from(Felt::from(2u8))
                 * act
-                * phases[program::PHASE_BOOTSTRAP].clone()
+                * phases[program::PHASE_BOOTSTRAP].dup()
                 * p(program::COL_META_VALID);
             batch.insert(
                 "provider",
@@ -749,7 +718,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                     k_lo: p(program::COL_META_K_LO),
                     k_hi: p(program::COL_META_K_HI),
                 },
-                entry_degree,
             );
         },
         LookupKind::MetadataConsumer => {
@@ -758,8 +726,8 @@ pub(super) fn eval_lookup_batch<B, V>(
             let bid = v(COL_BLOCK_ID);
             let phases: [B::Expr; program::NUM_PHASES] = array::from_fn(|i| v(COL_PHASE_BEGIN + i));
             let consumer = act
-                * (phases[program::PHASE_WORDS].clone() * p(program::COL_WORD_FIRST)
-                    + phases[program::PHASE_HASH].clone() * p(program::COL_HASH_FIRST));
+                * (phases[program::PHASE_WORDS].dup() * p(program::COL_WORD_FIRST)
+                    + phases[program::PHASE_HASH].dup() * p(program::COL_HASH_FIRST));
             batch.insert(
                 "consumer",
                 consumer,
@@ -773,20 +741,26 @@ pub(super) fn eval_lookup_batch<B, V>(
                     k_lo: v(COL_META_K_LO),
                     k_hi: v(COL_META_K_HI),
                 },
-                entry_degree,
             );
         },
     }
 }
 
 pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
     main_col_offset: usize,
     periodic_col_offset: usize,
 ) {
-    let local = current_main(builder.main(), main_col_offset);
-    let periodic = array::from_fn(|i| builder.periodic_values()[periodic_col_offset + i].into());
-    let act: LB::Expr = local[COL_ACT].into();
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-512 compression lookup row band");
+    let periodic: &[LB::Expr; NUM_PERIODIC_COLS] = frame.periodic
+        [periodic_col_offset..periodic_col_offset + NUM_PERIODIC_COLS]
+        .try_into()
+        .expect("SHA-512 compression lookup periodic band");
+    let act = local[COL_ACT].dup();
     for index in 0..NUM_AUX_COLS {
         let degree = lookup_column_degree(index);
         builder.next_column(
@@ -794,7 +768,7 @@ pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
                 column.group(
                     "sha512",
                     |group| {
-                        eval_lookup_group(group, index, &local, &periodic, act.clone());
+                        eval_lookup_group(group, index, local, periodic, act.dup());
                     },
                     degree,
                 );
@@ -814,7 +788,7 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512CompressionAir {
     fn num_bus_ids(&self) -> usize {
         NUM_BUS_IDS
     }
-    fn eval(&self, builder: &mut LB) {
-        eval_lookups(builder, 0, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        eval_lookups(frame, builder, 0, 0);
     }
 }

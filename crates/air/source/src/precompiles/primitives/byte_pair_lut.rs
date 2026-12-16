@@ -38,16 +38,16 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage, build_logup_aux_trace,
+        Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame,
+        LookupGroup, LookupMessage, build_logup_aux_trace, eval_lookup_builder,
     },
 };
+use p3_field::Dup;
 
 use self::eidos::{Relation as EidosRelation, Rotation as EidosRotation};
 use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::current_main,
 };
 
 // OPERATION
@@ -299,9 +299,7 @@ impl AirKernel<Felt, QuadFelt> for BytePairLutAir {
     fn prepare<B, E>(&self, _: miden_stark::air::UniformInputs<'_, B, E>) {}
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -339,21 +337,20 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let preprocessed: [LB::Var; NUM_PREPROCESSED_COLS] =
-            current_main(builder.preprocessed().clone(), 0);
-        let main: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let preprocessed = frame.preprocessed.current;
+        let main = frame.main.current;
 
-        let a_value: LB::Expr = preprocessed[PRE_A].into();
-        let b_value: LB::Expr = preprocessed[PRE_B].into();
-        let x: LB::Expr = preprocessed[PRE_XOR].into();
-        let wrap12: LB::Expr = preprocessed[PRE_WRAP12].into();
-        let wrap7: LB::Expr = preprocessed[PRE_WRAP7].into();
+        let a_value: LB::Expr = preprocessed[PRE_A].dup();
+        let b_value: LB::Expr = preprocessed[PRE_B].dup();
+        let x: LB::Expr = preprocessed[PRE_XOR].dup();
+        let wrap12: LB::Expr = preprocessed[PRE_WRAP12].dup();
+        let wrap7: LB::Expr = preprocessed[PRE_WRAP7].dup();
         let w = a_value.clone() + LB::Expr::from_u16(256) * b_value.clone();
 
         let neg_relation: [LB::Expr; eidos::NUM_RELATIONS] =
-            core::array::from_fn(|relation| LB::Expr::ZERO - LB::Expr::from(main[relation]));
-        let neg_range16 = LB::Expr::ZERO - LB::Expr::from(main[COL_MULT_RANGE16]);
+            core::array::from_fn(|relation| LB::Expr::ZERO - main[relation].dup());
+        let neg_range16 = LB::Expr::ZERO - main[COL_MULT_RANGE16].dup();
 
         let relation_values = eidos::provider_values(x.clone(), wrap12, wrap7);
 
@@ -367,8 +364,7 @@ where
             (
                 "canonical-xor",
                 neg_relation[EidosRelation::CanonicalXor.index()].clone(),
-                BytePairLutMsg::from_xor(a_value.clone(), b_value.clone(), x.clone()),
-                interaction_deg
+                BytePairLutMsg::from_xor(a_value.clone(), b_value.clone(), x.clone())
             ),
         );
         frac_col!(
@@ -383,8 +379,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot12Pos1.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
             (
                 "rot7-pos0",
@@ -394,8 +389,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot7Pos0.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
         );
         frac_col!(
@@ -410,8 +404,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot7Pos2.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
             (
                 "rot12-pos3",
@@ -421,8 +414,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot12Pos3.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
         );
         frac_col!(
@@ -437,10 +429,9 @@ where
                     a_value,
                     b_value,
                     relation_values[EidosRelation::Rot7Pos3.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
-            ("range16", neg_range16, Range16Msg { w }, interaction_deg),
+            ("range16", neg_range16, Range16Msg { w }),
         );
     }
 }

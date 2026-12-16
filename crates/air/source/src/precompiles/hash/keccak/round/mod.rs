@@ -26,8 +26,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, build_logup_aux_trace,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        build_logup_aux_trace, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -38,7 +38,7 @@ use crate::precompiles::{
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     primitives::byte_pair_lut::{BytePairLutMsg, andnot_result_from_xor},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    utils::{current_main, halves_le, pack_le},
+    utils::{halves_le, pack_le},
 };
 
 // MAIN COLUMN LAYOUT
@@ -241,9 +241,7 @@ impl AirKernel<Felt, QuadFelt> for KeccakRoundAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        <Self as LookupAir<_>>::eval(self, &mut lb);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -259,33 +257,33 @@ impl AirWitness<Felt> for KeccakRoundAir {
 /// The value this row writes to `ip` on the Memory64 bus. Active operation rows authenticate
 /// `x_bytes` as canonical XOR bytes through BytePairLut.
 /// ANDNOT rows reconstruct `(x - a + b) / 2`; rotation rows use XOR directly.
-fn memory_provide_c<E: Algebra<Felt>, V: Copy + Into<E>>(
-    a_bytes: &[V; 8],
-    b_bytes: &[V; 8],
-    x_bytes: &[V; 8],
-    mask_xors: &[V; 2],
+fn memory_provide_c<E: Algebra<Felt>>(
+    a_bytes: &[E; 8],
+    b_bytes: &[E; 8],
+    x_bytes: &[E; 8],
+    mask_xors: &[E; 2],
     periodic: &[E; NUM_PERIODIC_COLS],
     is_andnot: E,
 ) -> [E; 2] {
-    let a = halves_le(a_bytes, 256);
-    let b = halves_le(b_bytes, 256);
-    let x = halves_le(x_bytes, 256);
+    let a: [E; 2] = halves_le(a_bytes, 256);
+    let b: [E; 2] = halves_le(b_bytes, 256);
+    let x: [E; 2] = halves_le(x_bytes, 256);
     array::from_fn(|half| {
-        let andnot = andnot_result_from_xor(a[half].clone(), b[half].clone(), x[half].clone());
-        let logic = x[half].clone() + is_andnot.clone() * (andnot - x[half].clone());
+        let andnot = andnot_result_from_xor(a[half].dup(), b[half].dup(), x[half].dup());
+        let logic = x[half].dup() + is_andnot.dup() * (andnot - x[half].dup());
         // Fixed coefficients include the rotation selector and half swap. Each product in
         // the destination expression has one periodic coefficient and one witness value.
         logic
             + (0..4)
                 .map(|i| {
-                    periodic[program::COL_OUTPUT_SAME + i].clone() * x_bytes[4 * half + i].into()
-                        + periodic[program::COL_OUTPUT_OTHER + i].clone()
-                            * x_bytes[4 * (1 - half) + i].into()
+                    periodic[program::COL_OUTPUT_SAME + i].dup() * x_bytes[4 * half + i].dup()
+                        + periodic[program::COL_OUTPUT_OTHER + i].dup()
+                            * x_bytes[4 * (1 - half) + i].dup()
                 })
                 .sum::<E>()
-            + periodic[program::COL_OUTPUT_MASK_SAME].clone() * mask_xors[half].into()
-            + periodic[program::COL_OUTPUT_MASK_OTHER].clone() * mask_xors[1 - half].into()
-            + periodic[program::COL_OUTPUT_BIAS].clone()
+            + periodic[program::COL_OUTPUT_MASK_SAME].dup() * mask_xors[half].dup()
+            + periodic[program::COL_OUTPUT_MASK_OTHER].dup() * mask_xors[1 - half].dup()
+            + periodic[program::COL_OUTPUT_BIAS].dup()
     })
 }
 
@@ -322,10 +320,10 @@ where
         NUM_BUS_IDS
     }
 
-    fn eval(&self, builder: &mut LB) {
-        let local: [LB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
-        let periodic: [LB::Expr; NUM_PERIODIC_COLS] =
-            array::from_fn(|i| builder.periodic_values()[i].into());
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        let local = frame.main.current;
+        let periodic: &[LB::Expr; NUM_PERIODIC_COLS] =
+            frame.periodic.try_into().expect("Keccak round periodic columns");
         // All lanes read the same periodic operation selectors, back-pointers, and multiplicities.
         let is_xor: LB::Expr = periodic[PCOL_IS_XOR].clone();
         let is_andnot: LB::Expr = periodic[PCOL_IS_ANDNOT].clone();
@@ -334,8 +332,6 @@ where
         let back_a: LB::Expr = periodic[PCOL_BACK_A].clone();
         let back_b: LB::Expr = periodic[PCOL_BACK_B].clone();
         let dst_mult: LB::Expr = periodic[PCOL_DST_MULT].clone();
-        let linear_interaction_deg = Deg { v: 2, u: 1 };
-        let dst_deg = Deg { v: 2, u: 2 };
         let memory_deg = Deg { v: 5, u: 4 };
         let quad_deg = Deg { v: 5, u: 4 };
 
@@ -343,14 +339,25 @@ where
         // same Memory64 and BytePairLut buses.
         for lane in 0..NUM_LANES {
             let base = lane_base(lane);
-            let ip: LB::Expr = local[base + COL_IP].into();
-            let act: LB::Expr = local[base + COL_ACT].into();
+            let ip = local[base + COL_IP].dup();
+            let act = local[base + COL_ACT].dup();
 
-            let a_bytes: [LB::Var; 8] = array::from_fn(|i| local[base + A_BYTES_RANGE.start + i]);
-            let b_bytes: [LB::Var; 8] = array::from_fn(|i| local[base + B_BYTES_RANGE.start + i]);
-            let x_bytes: [LB::Var; 8] = array::from_fn(|i| local[base + R_BYTES_RANGE.start + i]);
-            let mask_xors: [LB::Var; 2] =
-                array::from_fn(|i| local[base + ROT_MASK_XOR_RANGE.start + i]);
+            let a_bytes: &[LB::Expr; 8] = local
+                [base + A_BYTES_RANGE.start..base + A_BYTES_RANGE.end]
+                .try_into()
+                .expect("Keccak round A byte band");
+            let b_bytes: &[LB::Expr; 8] = local
+                [base + B_BYTES_RANGE.start..base + B_BYTES_RANGE.end]
+                .try_into()
+                .expect("Keccak round B byte band");
+            let x_bytes: &[LB::Expr; 8] = local
+                [base + R_BYTES_RANGE.start..base + R_BYTES_RANGE.end]
+                .try_into()
+                .expect("Keccak round XOR byte band");
+            let mask_xors: &[LB::Expr; 2] = local
+                [base + ROT_MASK_XOR_RANGE.start..base + ROT_MASK_XOR_RANGE.end]
+                .try_into()
+                .expect("Keccak round mask XOR band");
 
             // Multiplicity expressions, all gated by this lane's `act` so
             // dead-round / padding rows contribute nothing to the bus.
@@ -371,28 +378,17 @@ where
 
             // The destination denominator has degree two; each source denominator is affine.
             // Packing all three gives denominator degree four and closing-constraint degree five.
-            let [c_lo, c_hi] = memory_provide_c(
-                &a_bytes,
-                &b_bytes,
-                &x_bytes,
-                &mask_xors,
-                &periodic,
-                is_andnot.clone(),
-            );
+            let [c_lo, c_hi] =
+                memory_provide_c(a_bytes, b_bytes, x_bytes, mask_xors, periodic, is_andnot.clone());
             // A destination can have several readers, so its provide uses the negative read count.
             let neg_dst_mult: LB::Expr = LB::Expr::ZERO - dst_mult_act;
-            let [a_lo, a_hi] = halves_le(&a_bytes, 256);
-            let [b_lo, b_hi] = halves_le(&b_bytes, 256);
+            let [a_lo, a_hi] = halves_le(a_bytes, 256);
+            let [b_lo, b_hi] = halves_le(b_bytes, 256);
             frac_col!(
                 builder,
                 "memory64",
                 memory_deg,
-                (
-                    "dst",
-                    neg_dst_mult,
-                    Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi },
-                    dst_deg
-                ),
+                ("dst", neg_dst_mult, Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi }),
                 (
                     "src_a",
                     is_active.clone(),
@@ -400,8 +396,7 @@ where
                         addr: ip.clone() - back_a.clone(),
                         lo: a_lo,
                         hi: a_hi
-                    },
-                    linear_interaction_deg
+                    }
                 ),
                 (
                     "src_b",
@@ -410,8 +405,7 @@ where
                         addr: ip - back_b.clone(),
                         lo: b_lo,
                         hi: b_hi
-                    },
-                    linear_interaction_deg
+                    }
                 ),
             );
             // Band columns 1 and 2: eight BytePairLut byte requires, four per column.
@@ -430,41 +424,37 @@ where
                         "byte-req",
                         is_active.clone(),
                         BytePairLutMsg::from_xor(
-                            a_bytes[i0].into(),
-                            b_bytes[i0].into(),
-                            x_bytes[i0].into(),
-                        ),
-                        linear_interaction_deg
+                            a_bytes[i0].dup(),
+                            b_bytes[i0].dup(),
+                            x_bytes[i0].dup(),
+                        )
                     ),
                     (
                         "byte-req",
                         is_active.clone(),
                         BytePairLutMsg::from_xor(
-                            a_bytes[i1].into(),
-                            b_bytes[i1].into(),
-                            x_bytes[i1].into(),
-                        ),
-                        linear_interaction_deg
+                            a_bytes[i1].dup(),
+                            b_bytes[i1].dup(),
+                            x_bytes[i1].dup(),
+                        )
                     ),
                     (
                         "byte-req",
                         is_active.clone(),
                         BytePairLutMsg::from_xor(
-                            a_bytes[i2].into(),
-                            b_bytes[i2].into(),
-                            x_bytes[i2].into(),
-                        ),
-                        linear_interaction_deg
+                            a_bytes[i2].dup(),
+                            b_bytes[i2].dup(),
+                            x_bytes[i2].dup(),
+                        )
                     ),
                     (
                         "byte-req",
                         is_active.clone(),
                         BytePairLutMsg::from_xor(
-                            a_bytes[i3].into(),
-                            b_bytes[i3].into(),
-                            x_bytes[i3].into(),
-                        ),
-                        linear_interaction_deg
+                            a_bytes[i3].dup(),
+                            b_bytes[i3].dup(),
+                            x_bytes[i3].dup(),
+                        )
                     ),
                 );
             }
@@ -476,31 +466,25 @@ where
                     column.group(
                         "byte-pair-lut",
                         |group| {
-                            group.batch(
-                                "rotation-masks",
-                                LB::Expr::ONE,
-                                |batch| {
-                                    for half in 0..2 {
-                                        let byte = (0..4)
-                                            .map(|i| {
-                                                periodic[program::COL_ROT_BYTE_BEGIN + i].clone()
-                                                    * LB::Expr::from(x_bytes[4 * half + i])
-                                            })
-                                            .sum::<LB::Expr>();
-                                        batch.insert(
-                                            "masked-byte",
-                                            rol_act.clone(),
-                                            BytePairLutMsg::from_xor(
-                                                byte,
-                                                periodic[program::COL_ROT_MASK].clone(),
-                                                mask_xors[half].into(),
-                                            ),
-                                            Deg { v: 2, u: 2 },
-                                        );
-                                    }
-                                },
-                                degree,
-                            );
+                            group.batch("rotation-masks", LB::Expr::ONE, |batch| {
+                                for half in 0..2 {
+                                    let byte = (0..4)
+                                        .map(|i| {
+                                            periodic[program::COL_ROT_BYTE_BEGIN + i].clone()
+                                                * x_bytes[4 * half + i].dup()
+                                        })
+                                        .sum::<LB::Expr>();
+                                    batch.insert(
+                                        "masked-byte",
+                                        rol_act.clone(),
+                                        BytePairLutMsg::from_xor(
+                                            byte,
+                                            periodic[program::COL_ROT_MASK].clone(),
+                                            mask_xors[half].dup(),
+                                        ),
+                                    );
+                                }
+                            });
                         },
                         degree,
                     );

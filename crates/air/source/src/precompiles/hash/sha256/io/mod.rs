@@ -16,8 +16,8 @@ use miden_precompiles::Sha256Precompile;
 use miden_stark::{
     air::{AirKernel, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, build_logup_aux_trace,
+        Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFrame, LookupGroup,
+        build_logup_aux_trace, eval_lookup_builder,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -33,7 +33,7 @@ use crate::precompiles::{
         eidos::{EidosBlockMsg, EidosInitMsg, EidosOutMsg},
         initial_cv_from_frame,
     },
-    utils::{current_main, halves_le, next_main, pack_le},
+    utils::{halves_le, pack_le},
 };
 
 pub const NUM_MAIN_COLS: usize = 28;
@@ -120,9 +120,7 @@ impl AirKernel<Felt, QuadFelt> for Sha256IoAir {
 
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         crate::equations::evaluate(self, builder);
-        let mut lb = ConstraintLookupBuilder::new(builder, self);
-        eval_lookups(&mut lb, 0, 0);
-        lb.finish();
+        eval_lookup_builder(builder, self);
     }
 }
 
@@ -332,23 +330,24 @@ pub(super) fn eval_main_rows<AB: air::AssertionSink<F = Felt>>(
 fn chunks_initial_cv<E: Algebra<Felt>>(num_felts: E) -> [E; 4] {
     initial_cv_from_frame([E::from(DEFERRED_CHUNKS_DOMAIN), num_felts, E::ZERO, E::ZERO])
 }
-fn halves_be<E: Algebra<Felt>, V: Clone + Into<E>>(bytes: &[V; 8]) -> [E; 2] {
-    let pack = |s: &[V]| s.iter().fold(E::ZERO, |a, b| a * Felt::from_u32(256) + b.clone().into());
+fn halves_be<E: Algebra<Felt>>(bytes: &[E; 8]) -> [E; 2] {
+    let pack = |s: &[E]| s.iter().fold(E::ZERO, |a, b| a * Felt::from_u32(256) + b.dup());
     [pack(&bytes[4..]), pack(&bytes[..4])]
 }
-fn digest_block<E: Algebra<Felt>, V: Copy + Into<E>>(
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
-) -> [E; 8] {
-    let current: [V; 8] = array::from_fn(|i| local[COL_DIGEST_BEGIN + i]);
-    let following: [V; 8] = array::from_fn(|i| next[COL_DIGEST_BEGIN + i]);
-    let [a, b] = halves_le(&current, 256);
-    let [c, d] = halves_le(&following, 256);
+fn digest_block<E: Algebra<Felt>>(local: &[E; NUM_MAIN_COLS], next: &[E; NUM_MAIN_COLS]) -> [E; 8] {
+    let current: &[E; 8] = local[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
+        .try_into()
+        .expect("SHA-256 current digest band");
+    let following: &[E; 8] = next[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
+        .try_into()
+        .expect("SHA-256 next digest band");
+    let [a, b] = halves_le(current, 256);
+    let [c, d] = halves_le(following, 256);
     [
-        local[COL_CHUNK_HEAD_DIGEST].into(),
-        local[COL_CHUNK_HEAD_DIGEST + 1].into(),
-        local[COL_PREVIOUS_DIGEST].into(),
-        local[COL_PREVIOUS_DIGEST + 1].into(),
+        local[COL_CHUNK_HEAD_DIGEST].dup(),
+        local[COL_CHUNK_HEAD_DIGEST + 1].dup(),
+        local[COL_PREVIOUS_DIGEST].dup(),
+        local[COL_PREVIOUS_DIGEST + 1].dup(),
         a,
         b,
         c,
@@ -447,74 +446,65 @@ pub(super) fn lookup_column_degree(index: usize, continuation: bool) -> Deg {
 
 /// Add IO batches under disjoint fixed row masks. Continuation endpoints replace adjacent-row
 /// state transport when the IO rows share a trace with compression.
-pub(super) fn eval_lookup_group<G, V>(
+pub(super) fn eval_lookup_group<G>(
     group: &mut G,
     index: usize,
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+    local: &[G::Expr; NUM_MAIN_COLS],
+    next: &[G::Expr; NUM_MAIN_COLS],
     p: &[G::Expr; NUM_PERIODIC_COLS],
     act: G::Expr,
     continuation: bool,
 ) where
     G: LookupGroup,
     G::Expr: Algebra<Felt>,
-    V: Copy + Into<G::Expr>,
 {
     use program::*;
     let masks = [
-        p[P_FIRST].clone(),
-        p[P_RAW_EMIT].clone(),
-        p[P_LENGTH].clone(),
-        p[P_RAW].clone() - p[P_FIRST].clone() - p[P_RAW_EMIT].clone() - p[P_LENGTH].clone(),
-        p[P_STATE].clone(),
-        p[P_DIGEST_EMIT].clone(),
-        p[P_DIGEST].clone() - p[P_DIGEST_EMIT].clone(),
-        p[P_BIND].clone(),
-        p[P_LAST].clone(),
+        p[P_FIRST].dup(),
+        p[P_RAW_EMIT].dup(),
+        p[P_LENGTH].dup(),
+        p[P_RAW].dup() - p[P_FIRST].dup() - p[P_RAW_EMIT].dup() - p[P_LENGTH].dup(),
+        p[P_STATE].dup(),
+        p[P_DIGEST_EMIT].dup(),
+        p[P_DIGEST].dup() - p[P_DIGEST_EMIT].dup(),
+        p[P_BIND].dup(),
+        p[P_LAST].dup(),
     ];
     for (phase, mask) in masks.into_iter().enumerate() {
-        let Some(degree) = phase_degree(phase, index, continuation) else {
+        let mut batches = selected_batches(phase, index, continuation).peekable();
+        if batches.peek().is_none() {
             continue;
-        };
-        group.batch(
-            "io-phase",
-            act.clone() * mask,
-            |batch| {
-                for kind in selected_batches(phase, index, continuation) {
-                    eval_batch(batch, kind, local, next, p);
-                }
-            },
-            degree,
-        );
+        }
+        group.batch("io-phase", act.dup() * mask, |batch| {
+            for kind in batches {
+                eval_batch(batch, kind, local, next, p);
+            }
+        });
     }
 }
-fn eval_batch<B, V>(
+fn eval_batch<B>(
     batch: &mut B,
     kind: Batch,
-    local: &[V; NUM_MAIN_COLS],
-    next: &[V; NUM_MAIN_COLS],
+    local: &[B::Expr; NUM_MAIN_COLS],
+    next: &[B::Expr; NUM_MAIN_COLS],
     p: &[B::Expr; NUM_PERIODIC_COLS],
 ) where
     B: LookupBatch,
     B::Expr: Algebra<Felt>,
-    V: Copy + Into<B::Expr>,
 {
-    let e = |i: usize| -> B::Expr { local[i].into() };
+    let e = |i: usize| -> B::Expr { local[i].dup() };
     let final_block = e(COL_FINAL_BLOCK);
     let word = |bid, addr, value| Sha256WordMsg { block_id: bid, addr, value };
     let one = B::Expr::ONE;
-    let d0 = Deg { v: 0, u: 1 };
-    let d1 = Deg { v: 1, u: 1 };
     match kind {
         Batch::Word => batch.insert(
             "input",
             -one,
             word(
                 e(COL_BLOCK_ID),
-                B::Expr::from_u32(INPUT_ADDR_BASE) + p[program::P_IDX].clone(),
+                B::Expr::from_u32(INPUT_ADDR_BASE) + p[program::P_IDX].dup(),
                 e(COL_WORD),
             ),
-            d0,
         ),
         Batch::StateHi | Batch::StateLo => {
             let (off, col) = if matches!(kind, Batch::StateHi) {
@@ -522,16 +512,11 @@ fn eval_batch<B, V>(
             } else {
                 (1, COL_STATE_LO)
             };
-            let addr = p[program::P_STATE_IDX].clone() * Felt::from_u8(2) + B::Expr::from_u32(off);
+            let addr = p[program::P_STATE_IDX].dup() * Felt::from_u8(2) + B::Expr::from_u32(off);
             batch.insert(
                 "incoming",
-                -one.clone(),
-                word(
-                    e(COL_BLOCK_ID),
-                    B::Expr::from_u32(INPUT_ADDR_BASE + 16) + addr.clone(),
-                    e(col),
-                ),
-                d0,
+                -one.dup(),
+                word(e(COL_BLOCK_ID), B::Expr::from_u32(INPUT_ADDR_BASE + 16) + addr.dup(), e(col)),
             );
             batch.insert(
                 "previous",
@@ -541,20 +526,18 @@ fn eval_batch<B, V>(
                     B::Expr::from_u32(OUTPUT_SLOTS[0]) + addr,
                     e(col),
                 ),
-                d1,
             );
         },
         Batch::Init => {
             batch.insert(
                 "raw-init",
-                final_block.clone(),
+                final_block.dup(),
                 EidosInitMsg {
                     compression_id: e(COL_INPUT_HEAD),
                     initial_cv: chunks_initial_cv(
                         (e(COL_INPUT_EIDOS) - e(COL_INPUT_HEAD) + one) * Felt::from_u8(8),
                     ),
                 },
-                d1,
             );
             batch.insert(
                 "digest-init",
@@ -563,19 +546,17 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_DIGEST_EIDOS),
                     initial_cv: chunks_initial_cv(B::Expr::from_u8(8)),
                 },
-                d1,
             );
         },
         Batch::Out => {
             batch.insert(
                 "raw-out",
-                final_block.clone(),
+                final_block.dup(),
                 EidosOutMsg {
                     chain_head_id: e(COL_INPUT_HEAD),
                     compression_id: e(COL_INPUT_EIDOS),
                     digest: array::from_fn(|i| e(COL_H_INPUT + i)),
                 },
-                d1,
             );
             batch.insert(
                 "digest-out",
@@ -585,7 +566,6 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_DIGEST_EIDOS),
                     digest: array::from_fn(|i| e(COL_H_DIGEST + i)),
                 },
-                d1,
             );
         },
         Batch::NodeIn => {
@@ -599,12 +579,11 @@ fn eval_batch<B, V>(
             ];
             batch.insert(
                 "node-init",
-                final_block.clone(),
+                final_block.dup(),
                 EidosInitMsg {
                     compression_id: e(COL_NODE_EIDOS),
                     initial_cv: initial_cv_from_frame(frame),
                 },
-                d1,
             );
             batch.insert(
                 "node-block",
@@ -613,39 +592,31 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_NODE_EIDOS),
                     block: array::from_fn(|i| e(COL_H_INPUT + i)),
                 },
-                d1,
             );
         },
         Batch::NodeOut => {
             let digest = H_SHA256_COLS.map(e);
             batch.insert(
                 "node-out",
-                final_block.clone(),
+                final_block.dup(),
                 EidosOutMsg {
                     chain_head_id: e(COL_NODE_EIDOS),
                     compression_id: e(COL_NODE_EIDOS),
                     digest: digest.clone(),
                 },
-                d1,
             );
-            batch.insert(
-                "truth",
-                -final_block * e(COL_OUT_MULT),
-                BindingMsg::truth(digest),
-                Deg { v: 2, u: 1 },
-            );
+            batch.insert("truth", -final_block * e(COL_OUT_MULT), BindingMsg::truth(digest));
         },
         Batch::RawBytes(offset) => {
             for i in offset..offset + 2 {
                 batch.insert(
                     "byte",
-                    one.clone(),
+                    one.dup(),
                     BytePairLutMsg::from_xor(
                         B::Expr::ZERO,
                         e(COL_RAW_BEGIN + i),
                         e(COL_RAW_BEGIN + i),
                     ),
-                    d0,
                 );
             }
         },
@@ -654,19 +625,18 @@ fn eval_batch<B, V>(
             for (i, &column) in COL_DIGEST_XOR.iter().enumerate().skip(offset).take(2) {
                 batch.insert(
                     "digest-byte-pair",
-                    final_block.clone(),
+                    final_block.dup(),
                     BytePairLutMsg::from_xor(
                         e(COL_DIGEST_BEGIN + 2 * i),
                         e(COL_DIGEST_BEGIN + 2 * i + 1),
                         e(column),
                     ),
-                    d1,
                 );
             }
         },
         Batch::Left => {
-            batch.insert("left-low", one.clone(), Range16Msg { w: e(COL_LEFT_LO16) }, d0);
-            batch.insert("left-high", one, Range16Msg { w: e(COL_LEFT_HI16) }, d0);
+            batch.insert("left-low", one.dup(), Range16Msg { w: e(COL_LEFT_LO16) });
+            batch.insert("left-high", one, Range16Msg { w: e(COL_LEFT_HI16) });
         },
         Batch::RawBlock => batch.insert(
             "raw-block",
@@ -681,24 +651,18 @@ fn eval_batch<B, V>(
                     }
                 }),
             },
-            d1,
         ),
         Batch::DigestWords => {
-            let bytes: [V; 8] = array::from_fn(|i| local[COL_DIGEST_BEGIN + i]);
-            let [lo, hi] = halves_be(&bytes);
+            let bytes: &[B::Expr; 8] = local[COL_DIGEST_BEGIN..COL_DIGEST_BEGIN + 8]
+                .try_into()
+                .expect("SHA-256 digest word band");
+            let [lo, hi] = halves_be(bytes);
             let addr = B::Expr::from_u32(OUTPUT_SLOTS[0])
-                + p[program::P_DIGEST_IDX].clone() * Felt::from_u8(2);
-            batch.insert(
-                "digest-hi",
-                final_block.clone(),
-                word(e(COL_BLOCK_ID), addr.clone(), hi),
-                d1,
-            );
-            batch.insert("digest-lo", final_block, word(e(COL_BLOCK_ID), addr + one, lo), d1);
+                + p[program::P_DIGEST_IDX].dup() * Felt::from_u8(2);
+            batch.insert("digest-hi", final_block.dup(), word(e(COL_BLOCK_ID), addr.dup(), hi));
+            batch.insert("digest-lo", final_block, word(e(COL_BLOCK_ID), addr + one, lo));
         },
-        Batch::Length => {
-            batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD) }, d1)
-        },
+        Batch::Length => batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD) }),
         Batch::DigestBlock => batch.insert(
             "digest-block",
             final_block,
@@ -706,7 +670,6 @@ fn eval_batch<B, V>(
                 compression_id: e(COL_DIGEST_EIDOS),
                 block: digest_block(local, next),
             },
-            d1,
         ),
         Batch::Resume | Batch::Continue => {
             // Resume compares the preceding block's tail ID, before this block's first active
@@ -732,28 +695,37 @@ fn eval_batch<B, V>(
                     before: e(COL_BEFORE),
                     input_head: e(COL_INPUT_HEAD),
                 },
-                d1,
             );
         },
     }
 }
 
 pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
+    frame: &LookupFrame<'_, LB::Expr>,
     builder: &mut LB,
     main_col_offset: usize,
     periodic_col_offset: usize,
 ) {
-    let local = current_main(builder.main(), main_col_offset);
-    let next = next_main(builder.main(), main_col_offset);
-    let p = array::from_fn(|i| builder.periodic_values()[periodic_col_offset + i].into());
-    let act: LB::Expr = local[COL_ACT].into();
+    let local: &[LB::Expr; NUM_MAIN_COLS] = frame.main.current
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-256 IO lookup current row band");
+    let next: &[LB::Expr; NUM_MAIN_COLS] = frame.main.next
+        [main_col_offset..main_col_offset + NUM_MAIN_COLS]
+        .try_into()
+        .expect("SHA-256 IO lookup next row band");
+    let p: &[LB::Expr; NUM_PERIODIC_COLS] = frame.periodic
+        [periodic_col_offset..periodic_col_offset + NUM_PERIODIC_COLS]
+        .try_into()
+        .expect("SHA-256 IO lookup periodic band");
+    let act = local[COL_ACT].dup();
     for index in 0..NUM_AUX_COLS {
         let degree = lookup_column_degree(index, false);
         builder.next_column(
             |column| {
                 column.group(
                     "io",
-                    |group| eval_lookup_group(group, index, &local, &next, &p, act.clone(), false),
+                    |group| eval_lookup_group(group, index, local, next, p, act.dup(), false),
                     degree,
                 )
             },
@@ -771,7 +743,7 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha256IoAir {
     fn num_bus_ids(&self) -> usize {
         NUM_BUS_IDS
     }
-    fn eval(&self, builder: &mut LB) {
-        eval_lookups(builder, 0, 0);
+    fn eval(&self, frame: &LookupFrame<'_, LB::Expr>, builder: &mut LB) {
+        eval_lookups(frame, builder, 0, 0);
     }
 }
