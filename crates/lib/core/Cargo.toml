@@ -64,7 +64,7 @@ rand.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-miden-vm-stark = { workspace = true, features = ["prover", "std", "testing"] }
+miden-vm-stark = { workspace = true, features = ["prover", "std"] }
 criterion.workspace = true
 curve25519-dalek.workspace = true
 p3-challenger.workspace = true
@@ -83,7 +83,6 @@ miden-serde-utils.workspace = true
 miden-utils-testing.workspace = true
 miden-verifier = { workspace = true, features = ["std"] }
 num = { workspace = true }
-p3-security.workspace = true
 rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
 rand_chacha = { workspace = true }
 rstest = { workspace = true }

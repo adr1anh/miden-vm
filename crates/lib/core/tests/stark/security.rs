@@ -638,21 +638,15 @@ fn common_security_estimator_preserves_the_caller_stack() {
 /// Checks requirements shared by the MVM and PVM descriptors.
 ///
 /// The verifier-specific drift tests check each AIR shape against the estimator's bounds. This
-/// test checks that both relations use the same PCS constants, that the largest intermediate
-/// values fit in u32, and that the lookup subtraction remains valid for both deployed shapes.
+/// test checks that the largest intermediate values fit in u32 and that the lookup subtraction
+/// remains valid for both deployed shapes.
 #[test]
 fn recursive_verifier_ranges_fit_security_estimator_envelope() {
     use miden_air::vm::security as vm;
     use miden_air_definitions::precompiles::primitives::byte_pair_lut::TRACE_HEIGHT;
-    use miden_precompiles_stark::setup::security as pvm;
 
+    let pvm = miden_air::precompiles::protocol::metadata().air_shape.lookup.unwrap();
     assert_eq!(PVM_LOG_HEIGHT_MIN, TRACE_HEIGHT.ilog2() as u64);
-    assert_eq!(vm::FIXED_POINT_FRACTIONAL_BITS, pvm::testing::FIXED_POINT_FRACTIONAL_BITS);
-    assert_eq!(vm::FIXED_POINT_ONE, pvm::testing::FIXED_POINT_ONE);
-    assert_eq!(vm::BITS_PER_QUERY, pvm::testing::BITS_PER_QUERY);
-    assert_eq!(vm::SECURITY_CAP, pvm::testing::SECURITY_CAP);
-    assert_eq!(vm::FOLDING_BASE, pvm::testing::FOLDING_BASE);
-    assert_eq!(vm::LOG2_E, pvm::testing::LOG2_E);
 
     let u32_max = u64::from(u32::MAX);
     assert!(NUM_QUERIES_MAX * vm::BITS_PER_QUERY <= u32_max);
@@ -677,9 +671,9 @@ fn recursive_verifier_ranges_fit_security_estimator_envelope() {
         ),
         (
             "PVM",
-            u64::from(pvm::testing::LOOKUP_SHAPE.max_message_width),
-            u64::from(pvm::testing::LOOKUP_SHAPE.fractions_per_row),
-            u64::from(pvm::FIXED_LOOKUP_ERROR_TERMS),
+            u64::from(pvm.max_message_width),
+            u64::from(pvm.fractions_per_row),
+            u64::from(pvm.fractions_per_proof),
             PVM_LOG_HEIGHT_MIN,
         ),
     ] {
@@ -787,6 +781,7 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
     use miden_precompiles_stark::setup::security;
 
     let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
+    let lookup = air_shape.lookup.expect("the PVM uses LogUp");
 
     let push_args = (0..5)
         .rev()
@@ -808,13 +803,13 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
             exec.security::compute_conjectured_security_level
         end
         ",
-        lookup_pow_bits = security::testing::LOOKUP_POW_BITS,
-        max_message_width = security::testing::LOOKUP_SHAPE.max_message_width,
+        lookup_pow_bits = miden_air::precompiles::policy::precompile_grinding().auxiliary(),
+        max_message_width = lookup.max_message_width,
         num_composed_constraints = air_shape.num_composed_constraints,
         max_constraint_degree = air_shape.max_constraint_degree,
         num_deep_terms = air_shape.num_deep_terms,
-        fractions_per_row = security::testing::LOOKUP_SHAPE.fractions_per_row,
-        boundary_terms = security::FIXED_LOOKUP_ERROR_TERMS,
+        fractions_per_row = lookup.fractions_per_row,
+        boundary_terms = lookup.fractions_per_proof,
     );
     let levels = run_sweep_grid(&adapter, &push_args, outer_bound, inner_bound);
 

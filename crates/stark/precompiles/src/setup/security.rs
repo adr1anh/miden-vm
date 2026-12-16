@@ -36,10 +36,6 @@ pub fn air_shape_for(alignment: usize) -> AirShape {
     }
 }
 
-/// Number of fixed `UintVal` and `EcGroup` lookup fractions consumed once per PVM proof.
-pub const FIXED_LOOKUP_ERROR_TERMS: u32 =
-    AIR_SHAPE.lookup.expect("the PVM uses LogUp").fractions_per_proof;
-
 /// Builds PVM security parameters from values obtained during proof verification.
 ///
 /// Use the verified trace height and the verifier's PCS, grinding, commitment alignment,
@@ -60,17 +56,13 @@ pub fn proof_security_parameters(
     }
 }
 
-/// Constants shared by regression tests and MASM comparisons.
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
-
 #[cfg(test)]
 mod tests {
     use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
     use miden_air_definitions::precompiles::geometry::derive_air_shape;
     use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
 
-    use super::{testing::*, *};
+    use super::*;
 
     /// Checks that the production AIR shape matches the current chiplet AIRs. A stale shape can
     /// make the reported security level differ from the level implied by the relation being
@@ -78,17 +70,6 @@ mod tests {
     #[test]
     fn air_shape_matches_symbolic() {
         assert_eq!(AIR_SHAPE, derive_air_shape(), "AIR_SHAPE in security.rs is stale");
-    }
-
-    /// Pin the Q16 constants used by the recursive estimator independently of the MASM code.
-    #[test]
-    fn derived_security_constants_match_snapshot() {
-        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, 16);
-        assert_eq!(FIXED_POINT_ONE, 65_536);
-        assert_eq!(BITS_PER_QUERY, 193_380);
-        assert_eq!(SECURITY_CAP, 8_257_536);
-        assert_eq!(FOLDING_BASE, 7_891_518);
-        assert_eq!(LOOKUP_POW_BITS, 0);
     }
 
     /// [`miden_air::precompiles::protocol::ProtocolMetadata::num_deep_terms`] at

@@ -1,10 +1,19 @@
-use miden_vm::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
+use miden_vm::{
+    Decoding, FixedBits, ListDecodingReport, ProofSecurityParameters, ProvenSecurityReport, Round,
+    RoundBounds, SecurityReport,
+};
 
 #[test]
 fn security_types_are_available_through_the_vm_crate() {
-    let _: Option<ProofSecurityParameters> = None;
-    let _: Option<ProvenSecurityReport> = None;
-    let _: Option<SecurityReport> = None;
+    fn check(params: &ProofSecurityParameters) {
+        let conjectured: SecurityReport = params.conjectured_security_report();
+        let _: (Round, FixedBits) = conjectured.binding_term();
+        let proven: ProvenSecurityReport = params.proven_security_report();
+        let _: RoundBounds<f64> = proven.unique;
+        let _: Option<ListDecodingReport> = proven.list;
+        let _: (Decoding, Round, f64) = proven.binding();
+    }
+    let _: fn(&ProofSecurityParameters) = check;
 }
 
 #[test]

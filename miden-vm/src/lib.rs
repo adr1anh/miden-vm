@@ -47,8 +47,9 @@ pub use miden_processor::{
 };
 pub use miden_prover::{PrecompileProvingError, Prover, ProverError, VmProvingError};
 pub use miden_verifier::{
-    PrecompileVerificationError, ProofSecurityParameters, ProvenSecurityReport, SecurityReport,
-    StarkVerificationError, VerificationError, VerificationOutcome, Verifier,
+    Decoding, FixedBits, ListDecodingReport, PrecompileVerificationError, ProofSecurityParameters,
+    ProvenSecurityReport, Round, RoundBounds, SecurityReport, StarkVerificationError,
+    VerificationError, VerificationOutcome, Verifier,
 };
 pub use miden_vm_stark::memory as trace_memory;
 
