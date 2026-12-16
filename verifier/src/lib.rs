@@ -29,7 +29,10 @@ use miden_core::{
 };
 #[cfg(test)]
 use miden_stark::air::Statement;
-pub use miden_stark::security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
+pub use miden_stark::security::{
+    Decoding, FixedBits, ListDecodingReport, ProofSecurityParameters, ProvenSecurityReport, Round,
+    RoundBounds, SecurityReport,
+};
 #[cfg(test)]
 use miden_vm_stark::setup::config::eidos_config;
 

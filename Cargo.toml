@@ -156,6 +156,7 @@ hkdf            = { version = "0.13", default-features = false }
 insta           = { version = "1.43", default-features = false, features = ["colors"] }
 itertools       = { version = "0.15", default-features = false, features = ["use_alloc"] }
 k256            = { version = "0.14", default-features = false }
+libm            = { version = "0.2", default-features = false }
 log             = { version = "0.4", default-features = false }
 num             = { version = "0.4", default-features = false }
 num-complex     = { version = "0.4", default-features = false, features = ["libm"] }
@@ -206,7 +207,6 @@ p3-matrix        = { version = "0.8.0", default-features = false }
 p3-maybe-rayon   = { version = "0.8.0", default-features = false }
 p3-merkle-tree   = { version = "0.8.0", default-features = false }
 p3-mersenne-31   = { version = "0.8.0", default-features = false }
-p3-security      = { version = "0.8.0", default-features = false }
 p3-symmetric     = { version = "0.8.0", default-features = false }
 p3-util          = { version = "0.8.0", default-features = false }
 

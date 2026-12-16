@@ -584,24 +584,27 @@ mod tests {
     /// that does not determine the result.
     #[test]
     fn pvm_security_masm_matches_air() {
-        use crate::setup::security as pvm_security;
+        use miden_air::precompiles::policy::precompile_grinding;
+        use miden_stark::security::{
+            COLLISION_RESISTANCE, EIDOS_CHALLENGE_SAMPLE_BITS, FIXED_POINT_FRACTIONAL_BITS,
+            FIXED_POINT_ONE, LOG2_E, bits_per_query, folding_coefficient,
+        };
 
-        let fractional_bits = pvm_security::testing::FIXED_POINT_FRACTIONAL_BITS;
-        let fixed_point_one = pvm_security::testing::FIXED_POINT_ONE;
-        let sample_bits = miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
+        let pcs = precompile_pcs_params();
+        let sample_bits = EIDOS_CHALLENGE_SAMPLE_BITS >> FIXED_POINT_FRACTIONAL_BITS;
+        let deep_base = sample_bits - u64::from(pcs.log_blowup());
+        let fold_cost =
+            folding_coefficient(pcs.log_folding_arity()).as_q16().div_ceil(FIXED_POINT_ONE);
         for (name, expected) in [
-            ("FP_SHIFT", u64::from(fractional_bits)),
-            ("FP_ONE", fixed_point_one),
-            ("BITS_PER_QUERY_FP", pvm_security::testing::BITS_PER_QUERY),
-            ("CHALLENGE_SAMPLE_BITS", sample_bits >> fractional_bits),
-            ("SECURITY_CAP_BITS", pvm_security::testing::SECURITY_CAP >> fractional_bits),
-            (
-                "DEEP_FIELD_BASE_BITS",
-                (sample_bits >> fractional_bits) - u64::from(precompile_pcs_params().log_blowup()),
-            ),
-            ("FRI_FOLDING_BASE_BITS", pvm_security::testing::FOLDING_BASE >> fractional_bits),
-            ("LOG2_E_FP", pvm_security::testing::LOG2_E),
-            ("MAX_CONSTRAINT_DEGREE", (1u64 << precompile_pcs_params().log_blowup()) + 1),
+            ("FP_SHIFT", u64::from(FIXED_POINT_FRACTIONAL_BITS)),
+            ("FP_ONE", FIXED_POINT_ONE),
+            ("BITS_PER_QUERY_FP", bits_per_query(pcs.log_blowup()).as_q16()),
+            ("CHALLENGE_SAMPLE_BITS", sample_bits),
+            ("SECURITY_CAP_BITS", u64::from(COLLISION_RESISTANCE)),
+            ("DEEP_FIELD_BASE_BITS", deep_base),
+            ("FRI_FOLDING_BASE_BITS", deep_base - fold_cost),
+            ("LOG2_E_FP", LOG2_E),
+            ("MAX_CONSTRAINT_DEGREE", (1u64 << pcs.log_blowup()) + 1),
         ] {
             assert_eq!(
                 masm_const(SECURITY_ESTIMATOR_PATH, name),
@@ -628,7 +631,7 @@ mod tests {
             "the PVM constraint degree exceeds the estimator envelope"
         );
         assert!(
-            u64::from(air_shape.num_deep_terms.expect("the PVM uses DEEP composition"))
+            u64::from(air_shape.num_deep_terms)
                 <= masm_const(SECURITY_ESTIMATOR_PATH, "MAX_DEEP_TERMS"),
             "the PVM DEEP term count exceeds the estimator envelope"
         );
@@ -641,7 +644,7 @@ mod tests {
             "the PVM lookup coefficient exceeds the estimator envelope"
         );
         assert!(
-            u64::from(pvm_security::FIXED_LOOKUP_ERROR_TERMS)
+            u64::from(lookup.fractions_per_proof)
                 <= masm_const(SECURITY_ESTIMATOR_PATH, "MAX_BOUNDARY_TERMS"),
             "the PVM boundary-term count exceeds the estimator envelope"
         );
@@ -664,49 +667,28 @@ mod tests {
         );
 
         for (name, path, expected) in [
-            (
-                "LOOKUP_POW_BITS",
-                PVM_WRAPPER_PATH,
-                u64::from(pvm_security::testing::LOOKUP_POW_BITS),
-            ),
-            (
-                "MAX_MESSAGE_WIDTH",
-                PVM_PARAMETERS_PATH,
-                u64::from(pvm_security::testing::LOOKUP_SHAPE.max_message_width),
-            ),
+            ("LOOKUP_POW_BITS", PVM_WRAPPER_PATH, precompile_grinding().auxiliary() as u64),
+            ("MAX_MESSAGE_WIDTH", PVM_PARAMETERS_PATH, u64::from(lookup.max_message_width)),
             (
                 "NUM_COMPOSED_CONSTRAINTS",
                 PVM_PARAMETERS_PATH,
-                u64::from(
-                    miden_air::precompiles::protocol::PROTOCOL.air_shape.num_composed_constraints,
-                ),
+                u64::from(air_shape.num_composed_constraints),
             ),
             (
                 "MAX_CONSTRAINT_DEGREE",
                 PVM_PARAMETERS_PATH,
-                u64::from(
-                    miden_air::precompiles::protocol::PROTOCOL.air_shape.max_constraint_degree,
-                ),
+                u64::from(air_shape.max_constraint_degree),
             ),
-            (
-                "NUM_DEEP_TERMS",
-                PVM_PARAMETERS_PATH,
-                u64::from(
-                    miden_air::precompiles::protocol::PROTOCOL
-                        .air_shape
-                        .num_deep_terms
-                        .expect("the PVM uses DEEP composition"),
-                ),
-            ),
+            ("NUM_DEEP_TERMS", PVM_PARAMETERS_PATH, u64::from(air_shape.num_deep_terms)),
             (
                 "LOOKUP_FRACTIONS_PER_ROW",
                 PVM_PARAMETERS_PATH,
-                u64::from(pvm_security::testing::LOOKUP_SHAPE.fractions_per_row),
+                u64::from(lookup.fractions_per_row),
             ),
             (
                 "FIXED_LOOKUP_ERROR_TERMS",
                 PVM_PARAMETERS_PATH,
-                u64::from(pvm_security::FIXED_LOOKUP_ERROR_TERMS),
+                u64::from(lookup.fractions_per_proof),
             ),
         ] {
             assert_eq!(

@@ -410,9 +410,8 @@ fn run_pvm_verifier_with_advice(
 
 #[track_caller]
 fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
-    use miden_precompiles_stark::setup::security;
-
     let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
+    let lookup = air_shape.lookup.expect("the PVM uses LogUp");
 
     let verifier_stack = run_pvm_verifier_with_advice(inputs.advice(), inputs.claim_commitment())
         .expect("PVM MASM verifier rejected a valid proof");
@@ -424,13 +423,13 @@ fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
         .max()
         .expect("the PVM relation has chiplet AIRs");
     let expected = [
-        u64::from(security::testing::LOOKUP_POW_BITS),
+        miden_air::precompiles::policy::precompile_grinding().auxiliary() as u64,
         u64::from(air_shape.num_composed_constraints),
         u64::from(air_shape.max_constraint_degree),
-        u64::from(air_shape.num_deep_terms.unwrap()),
-        u64::from(security::testing::LOOKUP_SHAPE.max_message_width),
-        u64::from(security::FIXED_LOOKUP_ERROR_TERMS),
-        u64::from(security::testing::LOOKUP_SHAPE.fractions_per_row),
+        u64::from(air_shape.num_deep_terms),
+        u64::from(lookup.max_message_width),
+        u64::from(lookup.fractions_per_proof),
+        u64::from(lookup.fractions_per_row),
         log_max_height,
         stream[0].as_canonical_u64(),
         stream[1].as_canonical_u64(),

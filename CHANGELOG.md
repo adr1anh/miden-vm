@@ -9,8 +9,10 @@
 
 #### Changes
 
+- [BREAKING] `ProofSecurityParameters` now carries `pcs`, `grinding`, `hash_fn`, `log_max_height` and `air` directly. Use `Round` and `RoundBounds` to inspect active challenges. The proven report exposes `unique` and `list` with the selected list multiplicity. Read one-time lookup counts from `LookupShape::fractions_per_proof`. Removed the `miden-vm-stark/testing` feature and the PVM security testing module.
+- The native and recursive estimators now count all lookup fractions before rounding and use a guarded fixed-point logarithm. Both estimator roots changed. The recursive verifiers still return the same 12-element descriptor.
 - [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. The MVM and PVM verifier roots changed ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
-- [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree`, moved from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
+- [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - [BREAKING] `VerifierInstance::new` takes an optional `SetupIdentity`. Pass `setup.identity().clone()` for a built setup or load a trusted pin with `SetupIdentity::from_pin`. The verifier checks ordered AIR fingerprints, PCS blowup and LMCS alignment.
 - [BREAKING] ACE builders take `LayoutKind` directly. Quotient widths come from `AirAnalysis::max_quotient_chunks`. Read raw degree multiples through `descriptor().analysis().raw_degrees()`.
 - [BREAKING] Implement `AirWitness<F>` and let `build_aux_trace` infer the extension field from the challenges. Pass `AuxTraceInputs` with the borrowed fixed table and read the resulting `AuxTrace` columns and exports.

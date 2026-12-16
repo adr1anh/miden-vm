@@ -401,15 +401,9 @@ fn render_pvm_parameters(
         ("MAX_MESSAGE_WIDTH", u64::from(lookup_shape.max_message_width)),
         ("NUM_COMPOSED_CONSTRAINTS", u64::from(air_shape.num_composed_constraints)),
         ("MAX_CONSTRAINT_DEGREE", u64::from(air_shape.max_constraint_degree)),
-        (
-            "NUM_DEEP_TERMS",
-            u64::from(air_shape.num_deep_terms.expect("the PVM uses DEEP composition")),
-        ),
+        ("NUM_DEEP_TERMS", u64::from(air_shape.num_deep_terms)),
         ("LOOKUP_FRACTIONS_PER_ROW", u64::from(lookup_shape.fractions_per_row)),
-        (
-            "FIXED_LOOKUP_ERROR_TERMS",
-            u64::from(crate::setup::security::FIXED_LOOKUP_ERROR_TERMS),
-        ),
+        ("FIXED_LOOKUP_ERROR_TERMS", u64::from(lookup_shape.fractions_per_proof)),
     ] {
         writeln!(output, "pub const {name} = {value}").unwrap();
     }

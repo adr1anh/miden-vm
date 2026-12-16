@@ -12,26 +12,18 @@
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::COMMITMENT_ALIGNMENT;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, InstanceShape, LookupShape, ProofSecurityParameters, ProtocolParams,
-        ProvenSecurityReport, SecurityReport, SecurityTerm,
+        AirShape, LookupShape, ProofSecurityParameters, ProvenSecurityReport, Round, SecurityReport,
     },
 };
-
-/// Number of out-of-domain points opened per committed column.
-///
-/// The chiplet AIRs use `local` and `next` rotations only.
-const NUM_OOD_POINTS: u32 = 2;
 
 /// Shape of the chiplet multi-AIR statement used by the security estimator.
 ///
 /// This stored value must equal the shape returned by
 /// `miden_air_definitions::precompiles::geometry::derive_air_shape`.
-#[cfg(any(test, feature = "testing"))]
 const AIR_SHAPE: AirShape = miden_air::precompiles::protocol::PROTOCOL.air_shape;
 
 /// Build-compiled security shape of the precompile relation at the given commitment
@@ -39,21 +31,10 @@ const AIR_SHAPE: AirShape = miden_air::precompiles::protocol::PROTOCOL.air_shape
 pub fn air_shape_for(alignment: usize) -> AirShape {
     let metadata = miden_air::precompiles::protocol::metadata();
     AirShape {
-        num_deep_terms: Some(metadata.num_deep_terms(alignment)),
-        ..metadata.air_shape
+        num_deep_terms: metadata.num_deep_terms(alignment),
+        ..AIR_SHAPE
     }
 }
-
-/// Number of one-time lookup fractions added at the PVM boundary by the fixed `UintVal` and
-/// `EcGroup` messages.
-///
-/// The build counts the fixed-message catalogue; the native estimator and the recursive verifier's
-/// security descriptor both use this value.
-pub(crate) const FIXED_BOUNDARY_LOOKUP_TERMS: u32 =
-    miden_air::precompiles::protocol::PROTOCOL.fixed_boundary_lookup_terms;
-
-/// Number of lookup fractions contributed by the fixed boundary messages.
-pub const FIXED_LOOKUP_ERROR_TERMS: u32 = FIXED_BOUNDARY_LOOKUP_TERMS;
 
 /// Builds PVM security parameters from values obtained during proof verification.
 ///
@@ -62,36 +43,26 @@ pub const FIXED_LOOKUP_ERROR_TERMS: u32 = FIXED_BOUNDARY_LOOKUP_TERMS;
 pub fn proof_security_parameters(
     pcs_params: &PcsParams,
     grinding: &GrindingSchedule,
-    log_max_height: u32,
+    log_max_height: u8,
     alignment: usize,
     hash_fn: HashFunction,
 ) -> ProofSecurityParameters {
     ProofSecurityParameters {
-        protocol_params: protocol_params(pcs_params, grinding),
-        instance_shape: InstanceShape {
-            log_max_height,
-            field_bits: CHALLENGE_FIELD_BITS,
-            collision_resistance: hash_fn.collision_resistance(),
-        },
+        pcs: *pcs_params,
+        grinding: *grinding,
         hash_fn,
-        air_shape: air_shape_for(alignment),
-        num_ood_points: NUM_OOD_POINTS,
-        num_lookup_boundary_terms: FIXED_LOOKUP_ERROR_TERMS,
+        log_max_height,
+        air: air_shape_for(alignment),
     }
 }
-
-/// Independent reference estimators and constants for regression tests.
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
 
 #[cfg(test)]
 mod tests {
     use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
     use miden_air_definitions::precompiles::geometry::derive_air_shape;
-    use miden_stark::grinding::FoldingGrinding;
-    use p3_security::budget::report::{LOOKUP_LABEL, QUERY_LABEL};
+    use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
 
-    use super::{testing::*, *};
+    use super::*;
 
     /// Checks that the production AIR shape matches the current chiplet AIRs. A stale shape can
     /// make the reported security level differ from the level implied by the relation being
@@ -99,37 +70,6 @@ mod tests {
     #[test]
     fn air_shape_matches_symbolic() {
         assert_eq!(AIR_SHAPE, derive_air_shape(), "AIR_SHAPE in security.rs is stale");
-    }
-
-    /// Every derived Rust security constant, checked against a fixed numeric snapshot.
-    ///
-    /// The recursive estimator consumes the raw PVM shape rather than mirroring these Q16 values.
-    #[test]
-    fn derived_security_constants_match_snapshot() {
-        const FP_SHIFT: u32 = 16;
-        const FP_ONE: u64 = 65_536;
-        const BITS_PER_QUERY_FP: u64 = 193_381;
-        const SECURITY_CAP_FP: u64 = 8_257_536;
-        const LOOKUP_BASE_FP: u64 = 7_466_508;
-        const COMPOSITION_TERM_FP: u64 = 7_623_992;
-        const OOD_BASE_FP: u64 = 8_073_553;
-        const DEEP_BASE_FP: u64 = 7_630_117;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
-        const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
-
-        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
-        assert_eq!(FIXED_POINT_ONE, FP_ONE, "FP_ONE is stale");
-        assert_eq!(BITS_PER_QUERY, BITS_PER_QUERY_FP, "BITS_PER_QUERY_FP is stale");
-        assert_eq!(SECURITY_CAP, SECURITY_CAP_FP, "SECURITY_CAP_FP is stale");
-        assert_eq!(LOOKUP_BASE, LOOKUP_BASE_FP, "LOOKUP_BASE_FP is stale");
-        assert_eq!(COMPOSITION_TERM, COMPOSITION_TERM_FP, "COMPOSITION_TERM_FP is stale");
-        assert_eq!(OOD_BASE, OOD_BASE_FP, "OOD_BASE_FP is stale");
-        assert_eq!(DEEP_BASE, DEEP_BASE_FP, "DEEP_BASE_FP is stale");
-        assert_eq!(FOLDING_BASE, FOLDING_BASE_FP, "FOLDING_BASE_FP is stale");
-        assert_eq!(
-            LOOKUP_POW_BITS, LOOKUP_POW_BITS_SNAPSHOT,
-            "the deployed preset disables lookup grinding"
-        );
     }
 
     /// [`miden_air::precompiles::protocol::ProtocolMetadata::num_deep_terms`] at
@@ -144,10 +84,7 @@ mod tests {
             "the build-compiled full-relation shape must equal the pinned AIR_SHAPE"
         );
         let metadata = miden_air::precompiles::protocol::metadata();
-        assert_eq!(
-            metadata.num_deep_terms(COMMITMENT_ALIGNMENT),
-            AIR_SHAPE.num_deep_terms.unwrap()
-        );
+        assert_eq!(metadata.num_deep_terms(COMMITMENT_ALIGNMENT), AIR_SHAPE.num_deep_terms);
         assert_eq!(
             metadata.num_deep_terms(1),
             733,
@@ -160,60 +97,37 @@ mod tests {
         );
     }
 
-    /// Parameters built for a PVM proof must reproduce the independent PVM security report.
-    #[test]
-    fn proof_security_parameters_match_pvm_security_report() {
-        let pcs_params = precompile_pcs_params();
-        let expected_protocol_params = protocol_params(&pcs_params, &precompile_grinding());
-        let security_parameters = proof_security_parameters(
-            &pcs_params,
+    fn deployed_parameters(log_max_height: u8) -> ProofSecurityParameters {
+        proof_security_parameters(
+            &precompile_pcs_params(),
             &precompile_grinding(),
-            19,
+            log_max_height,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
-        );
+        )
+    }
 
-        assert_eq!(
-            security_parameters.conjectured_security_report(),
-            security_report(&expected_protocol_params, 19)
-        );
-        assert_eq!(
-            security_parameters.protocol_params.log_final_degree,
-            u32::from(pcs_params.log_final_degree())
-        );
-        assert_eq!(security_parameters.num_ood_points, NUM_OOD_POINTS);
+    #[test]
+    fn proof_security_parameters_include_fixed_messages_once() {
+        let parameters = deployed_parameters(19);
+        assert_eq!(parameters.pcs, precompile_pcs_params());
+        assert_eq!(parameters.grinding, precompile_grinding());
+        assert_eq!(parameters.air, AIR_SHAPE);
+        assert_eq!(parameters.air.lookup.unwrap().fractions_per_proof, 19);
     }
 
     /// PVM estimates must account for the chiplet stack's larger column batch, even when the
     /// deployed query count gives it the same final level as the MVM.
     #[test]
     fn proven_security_uses_the_precompile_air_shape() {
-        let pcs_params = precompile_pcs_params();
-        let pvm = proof_security_parameters(
-            &pcs_params,
-            &precompile_grinding(),
-            19,
-            COMMITMENT_ALIGNMENT,
-            HashFunction::Eidos,
-        );
+        let pvm = deployed_parameters(19);
         let mvm = ProofSecurityParameters {
-            air_shape: miden_air::vm::security::AIR_SHAPE,
-            num_lookup_boundary_terms: miden_air::vm::security::CORE_BOUNDARY_LOOKUP_TERMS,
+            air: miden_air::vm::security::AIR_SHAPE,
             ..pvm
         };
-        let pvm_report: ProvenSecurityReport = pvm.proven_security_report();
-        let mvm_report = mvm.proven_security_report();
-        let batch_bits = |report: &ProvenSecurityReport| {
-            report
-                .udr
-                .terms()
-                .iter()
-                .find(|term| term.label == "batch-combination")
-                .unwrap()
-                .bits
-                .bits()
-        };
-        assert!(batch_bits(&pvm_report) < batch_bits(&mvm_report));
+        let pvm_bits = pvm.proven_security_report().unique.deep_composition.unwrap();
+        let mvm_bits = mvm.proven_security_report().unique.deep_composition.unwrap();
+        assert!(pvm_bits < mvm_bits);
         assert_eq!(pvm.proven_security_level(), 57);
     }
 
@@ -222,22 +136,20 @@ mod tests {
     /// VM does, so its lookup round overtakes the query phase at a much shorter trace.
     #[test]
     fn deployed_preset_grades_by_trace_height() {
-        let params = protocol_params(&precompile_pcs_params(), &precompile_grinding());
-
         for (log_height, expected_level, expected_binding) in [
-            (16, 96, QUERY_LABEL),
-            (18, 95, LOOKUP_LABEL),
-            (20, 93, LOOKUP_LABEL),
-            (24, 89, LOOKUP_LABEL),
+            (16, 96, Round::FriQuery),
+            (18, 95, Round::Lookup),
+            (20, 93, Round::Lookup),
+            (24, 89, Round::Lookup),
         ] {
-            let report = security_report(&params, log_height);
+            let report = deployed_parameters(log_height).conjectured_security_report();
             assert_eq!(
                 report.security_level(),
                 expected_level,
                 "unexpected level at log height {log_height}"
             );
             assert_eq!(
-                report.binding_term().label,
+                report.binding_term().0,
                 expected_binding,
                 "unexpected binding round at log height {log_height}"
             );
@@ -250,61 +162,75 @@ mod tests {
     /// the minimum. These vectors therefore check all seven terms separately.
     #[test]
     fn security_report_matches_reference_vectors() {
+        // Reference logs use high-precision arithmetic. For each subtracted logarithm,
+        // add two Q16 units to the floor and cap at the next whole bit.
         // (queries, query PoW, DEEP PoW, folding PoW, log height)
-        //   -> [lookup, composition, ood, deep, folding, query, collision], level
-        const VECTORS: &[((u32, u32, u32, u8, u32), [u64; 7], u32)] = &[
+        //   -> [lookup, composition, ood, deep, folding (if active), query, collision], level
+        const VECTORS: &[((usize, u8, u8, u8, u8), &[u64], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
-                [7_073_161, 7_623_992, 7_693_931, 7_826_725, 8_257_536, 6_335_399, 8_257_536],
+                &[7_073_161, 7_623_991, 7_693_930, 7_826_724, 6_335_372, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 16),
-                [6_417_931, 7_623_992, 7_039_549, 7_171_365, 7_105_087, 6_335_399, 8_257_536],
+                &[6_417_931, 7_623_991, 7_039_548, 7_171_364, 7_105_086, 6_335_372, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 19),
-                [6_221_323, 7_623_992, 6_842_942, 6_974_757, 6_908_479, 6_335_399, 8_257_536],
+                &[6_221_323, 7_623_991, 6_842_941, 6_974_756, 6_908_478, 6_335_372, 8_257_536],
                 94,
             ),
             (
                 (27, 17, 12, 4, 20),
-                [6_155_787, 7_623_992, 6_777_406, 6_909_221, 6_842_943, 6_335_399, 8_257_536],
+                &[6_155_787, 7_623_991, 6_777_405, 6_909_220, 6_842_942, 6_335_372, 8_257_536],
                 93,
             ),
             (
                 (27, 17, 12, 4, 24),
-                [5_893_643, 7_623_992, 6_515_262, 6_647_077, 6_580_799, 6_335_399, 8_257_536],
+                &[5_893_643, 7_623_991, 6_515_261, 6_647_076, 6_580_798, 6_335_372, 8_257_536],
                 89,
             ),
             (
                 (7, 0, 0, 0, 16),
-                [6_417_931, 7_623_992, 7_039_549, 6_384_933, 6_842_943, 1_353_667, 8_257_536],
+                &[6_417_931, 7_623_991, 7_039_548, 6_384_932, 6_842_942, 1_353_660, 8_257_536],
                 20,
             ),
         ];
 
-        let base = protocol_params(&precompile_pcs_params(), &precompile_grinding());
+        let base = precompile_pcs_params();
         for &(
             (num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, log_height),
             rounds,
             level,
         ) in VECTORS
         {
-            let params = ProtocolParams {
+            let pcs = PcsParams::new(
+                base.log_blowup(),
+                base.log_folding_arity(),
+                base.log_final_degree(),
                 num_queries,
-                query_pow_bits,
+            )
+            .unwrap();
+            let grinding = PcsGrinding::new(
                 deep_pow_bits,
-                folding_grinding: FoldingGrinding::uniform(folding_pow_bits),
-                ..base
-            };
-            let report = security_report(&params, log_height);
+                FoldingGrinding::uniform(folding_pow_bits),
+                query_pow_bits,
+            )
+            .unwrap();
+            let params = proof_security_parameters(
+                &pcs,
+                &GrindingSchedule::from_pcs(grinding),
+                log_height,
+                COMMITMENT_ALIGNMENT,
+                HashFunction::Eidos,
+            );
+            let report = params.conjectured_security_report();
 
-            assert_eq!(
-                (*report.terms()).map(|term| term.bits),
-                rounds,
-                "round-bit mismatch at {params:?}, log height {log_height}"
+            assert!(
+                report.terms().map(|(_, bits)| bits.as_q16()).eq(rounds.iter().copied()),
+                "expected {rounds:?}, got {report:?} at {params:?}"
             );
             assert_eq!(
                 report.security_level(),
@@ -317,10 +243,9 @@ mod tests {
     /// Taller traces can never be more secure under the same parameters.
     #[test]
     fn security_is_monotone_in_trace_height() {
-        let params = protocol_params(&precompile_pcs_params(), &precompile_grinding());
         let mut previous = u32::MAX;
-        for log_height in 6..=30u32 {
-            let level = security_report(&params, log_height).security_level();
+        for log_height in 6..=30 {
+            let level = deployed_parameters(log_height).conjectured_security_level();
             assert!(level <= previous, "level rose at log height {log_height}");
             previous = level;
         }

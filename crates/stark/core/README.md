@@ -326,6 +326,40 @@ cargo test -p miden-stark --features testing
 
 ## Security
 
+The MVM and PVM verifiers return [`ProofSecurityParameters`](src/security.rs) after
+checking the proof. Use those parameters for acceptance decisions. The PCS, grinding
+schedule, hash and maximum height come from verification. The compiler supplies the
+raw widths and fixed lookup counts. The verifier applies the commitment alignment.
+The VM adds one fraction per authenticated kernel procedure.
+
+`conjectured_security_level()` and `proven_security_level()` return whole bits rounded
+down. To inspect the limiting round of a verified VM proof, take its parameters from
+the verifier's `VerificationOutcome` and request the reports.
+
+```rust,ignore
+let params = outcome.vm_security_parameters();
+let conjectured = params.conjectured_security_report();
+let (round, bits) = conjectured.binding_term();
+let proven = params.proven_security_report();
+let (decoding, proven_round, proven_bits) = proven.binding();
+```
+
+The [conjectured estimator](src/security/conjectured.rs) uses Q16 fixed-point bounds.
+The [proven estimator](src/security/proven.rs) compares unique decoding with the best
+complete list-decoding bound. Each candidate uses the same multiplicity across all
+rounds. Both analyses charge lookup errors for the full number of denominator factors,
+including one-time fractions, and grade each active FRI fold on its own input domain.
+The [recursive estimator](../../lib/core/asm/stark/security.masm) specializes the
+calculation to the descriptor returned by the recursive verifiers.
+
+The arithmetic is adapted from
+[Plonky3 `security` at 0d803737](https://github.com/Plonky3/Plonky3/tree/0d803737b681774186cd283b1fd2d8e493655c82/security/src).
+`fixed.rs` supplies the guarded logarithms and random-words rate. The round formulas
+come from `budget`, `air`, `deep`, `assumption`, `fri` and `stark`. The
+[proximity calculation](src/security/proximity.rs) specializes the Johnson bound and
+multiplicity search to two openings and full folds. The adapted sources retain the
+[MIT](src/security/LICENSE-MIT) and [Apache 2.0](src/security/LICENSE-APACHE) licenses.
+
 Audits should start with `SECURITY.md` at the workspace root for transcript
 ordering, lifting correctness, constraint identity, and critical paths.
 

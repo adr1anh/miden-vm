@@ -2,9 +2,12 @@
 
 use miden_air::vm::{config, security::COMMITMENT_ALIGNMENT};
 use miden_core::proof::HashFunction;
+use miden_stark::security::{LookupShape, ProofSecurityParameters};
 use miden_vm_stark::security;
 
-fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
+use super::security::recursive_params;
+
+fn vm_parameters(height: u8) -> ProofSecurityParameters {
     security::proof_security_parameters(
         &config::pcs_params(),
         &config::grinding(),
@@ -15,27 +18,27 @@ fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     )
 }
 
-fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
-    let protocol = &parameters.protocol_params;
-    let air = &parameters.air_shape;
+fn descriptor(parameters: &ProofSecurityParameters) -> [u64; 12] {
+    let grinding = parameters.grinding.pcs();
+    let air = &parameters.air;
     let lookup = air.lookup.unwrap();
     [
-        protocol.lookup_pow_bits.into(),
+        parameters.grinding.auxiliary() as u64,
         air.num_composed_constraints.into(),
         air.max_constraint_degree.into(),
-        air.num_deep_terms.unwrap().into(),
+        air.num_deep_terms.into(),
         lookup.max_message_width.into(),
-        parameters.num_lookup_boundary_terms.into(),
+        lookup.fractions_per_proof.into(),
         lookup.fractions_per_row.into(),
-        parameters.instance_shape.log_max_height.into(),
-        protocol.num_queries.into(),
-        protocol.query_pow_bits.into(),
-        protocol.deep_pow_bits.into(),
-        (protocol.folding_grinding.uniform_bits().unwrap() as u32).into(),
+        parameters.log_max_height.into(),
+        parameters.pcs.num_queries() as u64,
+        grinding.query() as u64,
+        grinding.deep() as u64,
+        grinding.folding().uniform_bits().unwrap() as u64,
     ]
 }
 
-fn run_estimator(parameters: &security::ProofSecurityParameters) -> u64 {
+fn run_estimator(parameters: &ProofSecurityParameters) -> u64 {
     let source = "
         use miden::core::stark::security
         begin
@@ -57,7 +60,7 @@ fn deployed_preset_selects_the_complete_list_decoding_bound() {
     assert_eq!(run_estimator(&parameters), 57);
 }
 
-fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
+fn pvm_parameters(height: u8) -> ProofSecurityParameters {
     miden_precompiles_stark::setup::security::proof_security_parameters(
         &miden_air::precompiles::policy::precompile_pcs_params(),
         &miden_air::precompiles::policy::precompile_grinding(),
@@ -68,30 +71,31 @@ fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
 }
 
 /// Batch calls into one execution so the matrix checks arithmetic and search boundaries without
-/// recompiling a separate VM program at every cell. Every descriptor comes from a native builder.
-fn run_estimators(parameters: &[security::ProofSecurityParameters]) -> Vec<u64> {
+/// recompiling a separate VM program at every cell.
+fn run_estimators(inputs: impl Iterator<Item = [u64; 12]>) -> Vec<u64> {
+    let descriptors: Vec<_> = inputs.collect();
     // Limit each program to stay within the assembler's block size. Collect every cycle count
     // before checking the budget so a regression reports the worst case, not the first one.
-    let results: Vec<_> = parameters.chunks(256).flat_map(run_estimator_batch).collect();
+    let results: Vec<_> = descriptors.chunks(256).flat_map(run_estimator_batch).collect();
     let (index, &(_, peak)) = results
         .iter()
         .enumerate()
         .max_by_key(|(_, (_, cycles))| cycles)
         .expect("the matrix must contain cases");
-    println!("proven estimator peak: {peak} cycles for {:?}", parameters[index]);
-    assert!(peak < 2_250, "estimation took {peak} cycles: {:?}", parameters[index]);
+    println!("proven estimator peak: {peak} cycles for {:?}", descriptors[index]);
+    assert!(peak < 2_250, "estimation took {peak} cycles: {:?}", descriptors[index]);
     results.into_iter().map(|(level, _)| level).collect()
 }
 
-fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<(u64, u64)> {
+fn run_estimator_batch(descriptors: &[[u64; 12]]) -> Vec<(u64, u64)> {
     use std::fmt::Write;
 
     use miden_core::Felt;
     use miden_processor::ContextId;
 
     let mut source = String::from("use miden::core::stark::security\nbegin\n");
-    for (index, parameters) in parameters.iter().enumerate() {
-        for value in descriptor(parameters).into_iter().rev() {
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        for value in descriptor.iter().rev() {
             writeln!(source, "push.{value}").unwrap();
         }
         let address = 3 * index;
@@ -104,7 +108,7 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
     let (output, _) = build_test!(source.as_str(), &[])
         .execute_for_output()
         .expect("proven estimator matrix execution failed");
-    (0..parameters.len())
+    (0..descriptors.len())
         .map(|index| {
             let read = |address| {
                 output
@@ -120,34 +124,32 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
         .collect()
 }
 
-/// Independent reference: exact coefficients rounded to Q16, enumerating every permissible m.
-/// It shares none of the MASM's logarithm approximation, query bound, or search.
-fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
+/// Enumerate every permissible m using direct logarithms rounded to Q16. The reference computes
+/// its own conjectured cap and counts all lookup fractions before taking their logarithm.
+fn exhaustive_level(parameters: &ProofSecurityParameters) -> u64 {
     const ONE: i64 = 1 << 16;
     let upper_log = |value: f64| (value.log2() * ONE as f64).ceil() as i64;
-    let protocol = &parameters.protocol_params;
-    let air = &parameters.air_shape;
-    let h = parameters.instance_shape.log_max_height;
+    let grinding = parameters.grinding.pcs();
+    let air = &parameters.air;
+    let h = parameters.log_max_height;
     let height = (1u64 << h) as f64;
-    let n = air.num_deep_terms.unwrap();
-    let cap = i64::from(parameters.conjectured_security_level()) * ONE;
-    let batch_pow = i64::from(protocol.deep_pow_bits) * ONE;
-    let fold_pow = protocol.folding_grinding.uniform_bits().unwrap() as i64 * ONE;
-    let query_pow = i64::from(protocol.query_pow_bits) * ONE;
-    let queries = i64::from(protocol.num_queries);
+    let n = air.num_deep_terms;
+    let batch_pow = grinding.deep() as i64 * ONE;
+    let fold_pow = grinding.folding().uniform_bits().unwrap() as i64 * ONE;
+    let query_pow = grinding.query() as i64 * ONE;
+    let queries = parameters.pcs.num_queries() as i64;
     // The descriptor has no quotient-chunk count; the recursive estimator allows all eight.
     let degree = f64::from(air.max_constraint_degree.max(1));
     let factor = (degree * (height + 1.0) + height - 1.0).max(9.0 * height + 1.0);
     let base =
         125 * ONE - upper_log(f64::from(air.num_composed_constraints)).max(upper_log(factor));
-    // List decoding charges the lookup round's Q16 bound its list size, as it does `base`.
-    let lookup = parameters
-        .conjectured_security_report()
-        .terms()
-        .iter()
-        .find(|term| term.label == p3_security::budget::report::LOOKUP_LABEL)
-        .map(|term| term.bits as i64)
-        .unwrap();
+    let shape = air.lookup.unwrap();
+    let factors = (u64::from(shape.fractions_per_row) << h) + u64::from(shape.fractions_per_proof);
+    let size = (u64::from(shape.max_message_width) + 2) * factors;
+    let lookup = 126 * ONE - upper_log(size as f64);
+    let deep = i64::from(123 - h) * ONE - upper_log(f64::from(n)) + batch_pow;
+    let query = queries * 193_380 + query_pow;
+    let cap = lookup.min(deep).min(query) / ONE * ONE;
     let mut best = queries
         * ((f64::from(h) + 4.0) * ONE as f64 - (9.0 * height + 2.0).log2() * ONE as f64).floor()
             as i64
@@ -185,6 +187,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
 #[test]
 fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
     let mut cases = Vec::new();
+    let mut zero_queries = Vec::new();
     for base in [
         vm_parameters(6),
         vm_parameters(7),
@@ -199,21 +202,25 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
         pvm_parameters(20),
         pvm_parameters(29),
     ] {
-        for queries in 0..=150 {
-            for (query_pow, deep_pow, folding_pow) in
-                [(0, 0, 0), (31, 0, 0), (0, 31, 0), (0, 0, 31), (31, 31, 31), (17, 12, 4)]
-            {
-                let mut parameters = base;
-                parameters.protocol_params.num_queries = queries;
-                parameters.protocol_params.query_pow_bits = query_pow;
-                parameters.protocol_params.deep_pow_bits = deep_pow;
-                parameters.protocol_params.folding_grinding =
-                    miden_stark::grinding::FoldingGrinding::uniform(folding_pow as u8);
-                cases.push(parameters);
+        for (query_pow, deep_pow, folding_pow) in
+            [(0, 0, 0), (31, 0, 0), (0, 31, 0), (0, 0, 31), (31, 31, 31), (17, 12, 4)]
+        {
+            for queries in 1..=150 {
+                let (pcs, grinding) = recursive_params(queries, query_pow, deep_pow, folding_pow);
+                cases.push(ProofSecurityParameters { pcs, grinding, ..base });
             }
+
+            // Zero queries are outside PcsParams. The MASM estimator still accepts them,
+            // and on these shapes the query grinding alone binds in both regimes.
+            let mut input = descriptor(&base);
+            input[8..].copy_from_slice(&[0, query_pow.into(), deep_pow.into(), folding_pow.into()]);
+            zero_queries.push(input);
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    for (input, actual) in zero_queries.iter().zip(run_estimators(zero_queries.iter().copied())) {
+        assert_eq!(actual, input[9], "zero-query descriptor {input:?}");
+    }
+    for (parameters, actual) in cases.iter().zip(run_estimators(cases.iter().map(descriptor))) {
         let native = u64::from(parameters.proven_security_level());
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= native, "overstated native {native}: actual {actual}, {parameters:?}");
@@ -237,48 +244,48 @@ fn envelope_without_batching_remains_conservative() {
     for h in [6, 7, 8, 29] {
         for degree in [0, 1, 7, 8, 9] {
             let mut parameters = vm_parameters(h);
-            parameters.air_shape.num_composed_constraints = 1;
-            parameters.air_shape.max_constraint_degree = degree;
-            parameters.air_shape.num_quotient_chunks =
+            parameters.air.num_composed_constraints = 1;
+            parameters.air.max_constraint_degree = degree;
+            parameters.air.num_quotient_chunks =
                 degree.saturating_sub(1).max(1).next_power_of_two();
-            parameters.air_shape.num_deep_terms = Some(1);
-            parameters.air_shape.lookup = Some(security::LookupShape {
+            parameters.air.num_deep_terms = 1;
+            parameters.air.lookup = Some(LookupShape {
                 fractions_per_row: 1,
+                fractions_per_proof: 0,
                 max_message_width: 255,
             });
-            parameters.num_lookup_boundary_terms = 0;
-            parameters.protocol_params.num_queries = 67;
-            parameters.protocol_params.query_pow_bits = 12;
-            parameters.protocol_params.deep_pow_bits = 0;
-            parameters.protocol_params.folding_grinding =
-                miden_stark::grinding::FoldingGrinding::uniform(0);
+            (parameters.pcs, parameters.grinding) = recursive_params(67, 12, 0, 0);
             cases.push(parameters);
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    for (parameters, actual) in cases.iter().zip(run_estimators(cases.iter().map(descriptor))) {
         assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
     }
 }
 
-/// The largest accepted lookup coefficient and boundary correction leave the least room for
-/// the list-scaled lookup round. Its subtractions must stay in range and remain conservative.
+/// Exercise the lookup chord on both sides of its rescaling threshold and at the largest
+/// normalized coefficient. At 80 queries with no batching and maximum folding grinding the
+/// list-scaled lookup term can bind, even where the deployed preset is query-limited.
 #[test]
 fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
-    let cases: Vec<_> = [6, 7, 11, 29]
-        .into_iter()
-        .map(|h| {
+    let mut cases = Vec::new();
+    for h in [6, 7, 11, 29] {
+        for (width, boundary) in [(65533, 0), (65534, 0), (65534, 1), (65534, 4096)] {
             let mut parameters = vm_parameters(h);
-            parameters.air_shape.lookup = Some(security::LookupShape {
+            parameters.air.lookup = Some(LookupShape {
                 fractions_per_row: 1,
-                max_message_width: 65534,
+                fractions_per_proof: boundary,
+                max_message_width: width,
             });
-            parameters.num_lookup_boundary_terms = 4096;
-            parameters
-        })
-        .collect();
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+            cases.push(parameters);
+            parameters.air.num_deep_terms = 1;
+            (parameters.pcs, parameters.grinding) = recursive_params(80, 0, 0, 31);
+            cases.push(parameters);
+        }
+    }
+    for (parameters, actual) in cases.iter().zip(run_estimators(cases.iter().map(descriptor))) {
         assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");

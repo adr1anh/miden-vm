@@ -9,10 +9,7 @@ use miden_ace::{
 use miden_core::field::QuadFelt;
 use miden_stark::security::AirShape;
 
-use crate::{
-    precompiles::{ace::PvmRecursiveAceCircuit, geometry::lookup_shape, relation::AIRS},
-    shared::geometry::NUM_OOD_POINTS,
-};
+use crate::precompiles::{ace::PvmRecursiveAceCircuit, geometry::lookup_shape, relation::AIRS};
 
 /// One symbolic capture of each AIR, shared by the compiler backends.
 pub struct CapturedPvmRelation {
@@ -53,12 +50,5 @@ pub fn build_pvm_recursive_verifier_ace_circuit() -> Result<PvmRecursiveAceCircu
 pub fn air_shape(relation: &CompiledRelation<'_>) -> AirShape {
     let geometry = relation.geometry();
     assert_eq!(geometry.airs.len(), crate::precompiles::NUM_CHIPLETS);
-    AirShape {
-        num_composed_constraints: (geometry.num_constraints + geometry.airs.len() - 1) as u32,
-        max_constraint_degree: geometry.max_constraint_degree as u32,
-        num_quotient_chunks: geometry.num_quotient_chunks as u32,
-        max_combo: NUM_OOD_POINTS,
-        num_deep_terms: Some(geometry.committed_width() as u32 + NUM_OOD_POINTS),
-        lookup: Some(lookup_shape()),
-    }
+    super::air_shape(geometry, lookup_shape())
 }

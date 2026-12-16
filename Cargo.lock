@@ -2730,7 +2730,6 @@ dependencies = [
  "miden-utils-sync",
  "p3-challenger",
  "p3-field",
- "p3-security",
 ]
 
 [[package]]
@@ -2892,7 +2891,6 @@ dependencies = [
  "num",
  "p256",
  "p3-challenger",
- "p3-security",
  "rand 0.10.2",
  "rand_chacha 0.10.0",
  "rstest",
@@ -3252,7 +3250,6 @@ dependencies = [
  "miden-serde-utils",
  "miden-stark",
  "miden-utils-sync",
- "p3-security",
  "proptest",
  "rand 0.10.2",
  "rayon",
@@ -3408,6 +3405,7 @@ name = "miden-stark"
 version = "1.0.0-rc.3"
 dependencies = [
  "criterion",
+ "libm",
  "miden-core",
  "miden-crypto",
  "miden-utils-sync",
@@ -3421,7 +3419,6 @@ dependencies = [
  "p3-matrix",
  "p3-maybe-rayon",
  "p3-merkle-tree",
- "p3-security",
  "p3-symmetric",
  "p3-util",
  "proptest",
@@ -3591,7 +3588,6 @@ dependencies = [
  "miden-core",
  "miden-serde-utils",
  "miden-stark",
- "p3-security",
  "serde",
  "serde-wincode",
  "thiserror 2.0.19",
@@ -3940,19 +3936,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "p3-air"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be7a317aa82ba3d758229db6dd1e2baa75f9aa6f1179d98b3b1e0c2c6b930d59"
-dependencies = [
- "p3-field",
- "p3-matrix",
- "serde",
- "thiserror 2.0.19",
- "tracing",
-]
-
-[[package]]
 name = "p3-blake3"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4169,20 +4152,6 @@ dependencies = [
  "p3-symmetric",
  "p3-util",
  "rand 0.10.2",
- "thiserror 2.0.19",
-]
-
-[[package]]
-name = "p3-security"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c20542aa9e2a1249996d4cb0a461a236a58d2cf61fae712cec63c04b3765c03"
-dependencies = [
- "libm",
- "p3-air",
- "p3-commit",
- "p3-field",
- "serde",
  "thiserror 2.0.19",
 ]
 

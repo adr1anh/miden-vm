@@ -1,206 +1,123 @@
 //! Native checks for the mathematics used by the common recursive security estimator.
 
 use miden_air::vm::{config, security as metadata};
-use miden_core::program::KernelDescriptor;
-use miden_stark::grinding::FoldingGrinding;
-use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
-use p3_security::{
-    budget::{
-        AirShape, LookupShape, SecurityReport,
-        report::{
-            COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL,
-            LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
-        },
-    },
-    fixed,
-};
+use miden_core::proof::HashFunction;
+use miden_stark::security::{AirShape, LookupShape, ProofSecurityParameters};
+use miden_vm_stark::security;
 
-fn security_parameters(
-    protocol_params: ProtocolParams,
-    log_max_height: u32,
-    air_shape: AirShape,
-    num_lookup_boundary_terms: u32,
-) -> ProofSecurityParameters {
-    let mut parameters = security::proof_security_parameters(
-        &config::pcs_params(),
-        &config::grinding(),
-        log_max_height,
-        0,
-        metadata::COMMITMENT_ALIGNMENT,
-        miden_core::proof::HashFunction::Eidos,
-    );
-    parameters.protocol_params = protocol_params;
-    parameters.instance_shape.log_max_height = log_max_height;
-    parameters.air_shape = air_shape;
-    parameters.num_lookup_boundary_terms = num_lookup_boundary_terms;
-    parameters
-}
+use super::security::recursive_params;
 
-/// Checks the lookup slack bound at every coefficient and every remainder where either the exact
-/// or bounded fractional-bit decision can change.
+/// Compare both MASM lookup formulas with the native Q16 result at the rounding transitions.
+/// The exact error numerator fits in u64, even when the MASM calculation needs to rescale it.
 #[test]
-fn lookup_slack_bound_is_conservative_at_every_transition() {
-    use miden_precompiles_stark::setup::security as pvm;
+fn lookup_rounding_at_coefficient_and_height_boundaries() {
+    let (pcs, grinding) = recursive_params(150, 31, 31, 0);
+    let check = |h: u8, width: u32, rows: u32, boundary: u32| {
+        let parameters = ProofSecurityParameters {
+            pcs,
+            grinding,
+            hash_fn: HashFunction::Eidos,
+            log_max_height: h,
+            air: AirShape {
+                lookup: Some(LookupShape {
+                    fractions_per_row: rows,
+                    fractions_per_proof: boundary,
+                    max_message_width: width - 2,
+                }),
+                ..metadata::AIR_SHAPE
+            },
+        };
+        let native = parameters.conjectured_security_report().lookup.unwrap();
+        let height = 1u64 << h;
+        let size = u64::from(width) * (u64::from(rows) * height + u64::from(boundary));
+        let expected = 126 - size.next_power_of_two().ilog2();
+        let r = width * rows + (width * boundary).div_ceil(1 << h);
+        let conjectured = 126 - u32::from(h) - r.next_power_of_two().ilog2();
+        assert_eq!(conjectured, expected, "size={size}");
+        assert_eq!(native.whole_bits(), expected, "size={size}");
 
-    const COEFFICIENT_MAX: u64 = 65_536;
-
-    let bound = |a: u64| {
-        let q = u64::from(64 - (a - 1).leading_zeros());
-        let p = 1u64 << q;
-        let g = p - a;
-        let t1 = metadata::LOG2_E * g / p;
-        (q, g, t1 + t1 * g / (2 * p))
+        // The proven estimator needs the fractional part before charging the list size.
+        // Its upper chord and two guard units must cover the native logarithm.
+        let (x, shift) = if r > 65_536 { (r.div_ceil(128), 7) } else { (r, 0) };
+        let k = x.ilog2();
+        let upper = u64::from(k - 1 + u32::from(h) + shift) * metadata::FIXED_POINT_ONE
+            + u64::from(x << (16 - k))
+            + 5641
+            + 2;
+        let proven = 126 * metadata::FIXED_POINT_ONE - upper;
+        assert!(proven <= native.as_q16(), "size={size}, R={r}");
+        assert!(native.as_q16() - proven < metadata::FIXED_POINT_ONE / 10, "size={size}, R={r}");
     };
 
-    for a in 2..=COEFFICIENT_MAX {
-        let (q, g, bounded_slack) = bound(a);
-        let exact_slack = q * metadata::FIXED_POINT_ONE - fixed::ceil_log2(a);
-
-        assert!(
-            bounded_slack <= exact_slack,
-            "slack bound exceeds the exact slack at {a}: {bounded_slack} > {exact_slack}"
-        );
-        assert_eq!(exact_slack == 0, g == 0, "zero slack must coincide with a power of two at {a}");
-
-        let remainders = [
-            0,
-            65_535,
-            bounded_slack.saturating_sub(2),
-            bounded_slack.saturating_sub(1),
-            bounded_slack,
-            bounded_slack + 1,
-            bounded_slack + 2,
-            exact_slack.saturating_sub(2),
-            exact_slack.saturating_sub(1),
-            exact_slack,
-            exact_slack + 1,
-            exact_slack + 2,
-        ];
-        for r_f in remainders.into_iter().filter(|r_f| *r_f <= 65_535) {
-            let exact_bit = i64::from(exact_slack < r_f);
-            let bounded_bit = i64::from(bounded_slack < r_f);
-            assert!(
-                bounded_bit >= exact_bit && bounded_bit - exact_bit <= 1,
-                "fractional-bit decision out of band at A = {a}, remainder {r_f}: bounded \
-                 {bounded_bit} vs exact {exact_bit}"
-            );
+    for coefficient in 257..=65_536 {
+        check(6, coefficient, 1, 0);
+        check(6, coefficient, 1, 4096);
+    }
+    for h in 6..=29 {
+        for power in 9..=16 {
+            let rows = (1 << (power - 2)) - 1;
+            // W = 4 gives an exact power of two when B = H. At larger heights B cannot
+            // reach H, so use the next row count to straddle the power with B = 0 and 1.
+            if h <= 12 {
+                let height = 1u32 << h;
+                for boundary in [height - 1, height, height + 1] {
+                    if boundary > 4096 {
+                        continue;
+                    }
+                    check(h, 4, rows, boundary);
+                }
+            }
+            check(h, 4, rows + 1, 0);
+            check(h, 4, rows + 1, 1);
         }
+        check(h, 65_536, 1, 4096);
     }
-
-    let mvm_shape = metadata::LOOKUP_SHAPE;
-    let mvm_coefficient =
-        (u64::from(mvm_shape.max_message_width) + 2) * u64::from(mvm_shape.fractions_per_row);
-    let (_, _, mvm_bound) = bound(mvm_coefficient);
-    for log_height in 6..=29 {
-        for num_kernel_procedures in 0..=KernelDescriptor::MAX_NUM_PROCEDURES as u64 {
-            let boundary_terms =
-                u64::from(metadata::FIXED_LOOKUP_ERROR_TERMS) + num_kernel_procedures;
-            let correction = (boundary_terms * metadata::LOG2_E)
-                .div_ceil(u64::from(mvm_shape.fractions_per_row))
-                .div_ceil(1 << log_height);
-            let remainder = correction % metadata::FIXED_POINT_ONE;
-            assert!(
-                mvm_bound >= remainder,
-                "MVM lookup decision is inconclusive at height {log_height} with \
-                 {num_kernel_procedures} kernel procedures"
-            );
-        }
-    }
-
-    let pvm_shape = pvm::testing::LOOKUP_SHAPE;
-    let pvm_coefficient =
-        (u64::from(pvm_shape.max_message_width) + 2) * u64::from(pvm_shape.fractions_per_row);
-    let (_, _, pvm_bound) = bound(pvm_coefficient);
-    for log_height in 16..=29 {
-        let correction = (u64::from(pvm::FIXED_LOOKUP_ERROR_TERMS) * metadata::LOG2_E)
-            .div_ceil(u64::from(pvm_shape.fractions_per_row))
-            .div_ceil(1 << log_height);
-        assert_eq!(correction, 1, "PVM correction moved at height {log_height}");
-        assert!(pvm_bound >= correction);
-    }
-
-    // The largest lookup coefficient and boundary correction can occur together when the
-    // fractions-per-row count is one. Check every accepted height to show that the estimator's
-    // `base >= 1` assertion follows from the preceding envelope bounds.
-    let field_whole_bits =
-        miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS >> fixed::FRACTIONAL_BITS;
-    let mut minimum_base = u64::MAX;
-    for log_height in 6..=29 {
-        let correction = (4_096 * metadata::LOG2_E).div_ceil(1 << log_height);
-        let base = field_whole_bits - 16 - log_height - (correction >> fixed::FRACTIONAL_BITS);
-        minimum_base = minimum_base.min(base);
-        assert!(base >= 1, "lookup base falls below one at height {log_height}");
-    }
-    assert_eq!(minimum_base, 12);
 }
 
 /// Checks that the four terms omitted by the MASM estimator remain above the lookup term.
 ///
-/// The minimum lookup coefficient and zero boundary correction make the lookup term as large as
+/// The minimum lookup coefficient and zero boundary fractions make the lookup term as large as
 /// the accepted bounds permit. The maximum constraint count and degree make the omitted terms as
 /// small as the bounds permit. Moving any of these values away from this corner increases the
 /// margin. Every accepted height is checked because the
 /// out-of-domain, lookup, and FRI folding terms all depend on height.
 #[test]
 fn omitted_rounds_are_dominated_at_envelope_extremes() {
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
     let air_shape = AirShape {
         num_composed_constraints: 8192,
         max_constraint_degree: 9,
         num_quotient_chunks: 8,
-        max_combo: metadata::AIR_SHAPE.max_combo,
-        num_deep_terms: Some(8192),
+        num_deep_terms: 8192,
         lookup: Some(LookupShape {
             fractions_per_row: 1,
+            fractions_per_proof: 0,
             max_message_width: 255,
         }),
     };
 
     for log_max_height in 6..=29 {
         for (num_queries, query_pow_bits) in [(7, 0), (150, 31)] {
-            let protocol_params = ProtocolParams {
-                num_queries,
-                query_pow_bits,
-                deep_pow_bits: 0,
-                folding_grinding: FoldingGrinding::uniform(0),
-                ..base
-            };
-            let report = security_parameters(protocol_params, log_max_height, air_shape, 0)
-                .conjectured_security_report();
-            let lookup = report
-                .terms()
-                .iter()
-                .find(|term| term.label == LOOKUP_LABEL)
-                .expect("the lookup round must be present")
-                .bits;
-
-            for label in [COMPOSITION_LABEL, OUT_OF_DOMAIN_LABEL, FOLDING_LABEL, COLLISION_LABEL] {
-                let term = report
-                    .terms()
-                    .iter()
-                    .find(|term| term.label == label)
-                    .expect("every native round must be present");
-                assert!(
-                    term.bits > lookup,
-                    "{label} is not dominated by lookup at height {log_max_height}"
-                );
+            let (pcs, grinding) = recursive_params(num_queries, query_pow_bits, 0, 0);
+            let report = ProofSecurityParameters {
+                pcs,
+                grinding,
+                hash_fn: HashFunction::Eidos,
+                log_max_height,
+                air: air_shape,
             }
-
-            let computed_minimum = report
-                .terms()
-                .iter()
-                .filter(|term| {
-                    term.label == LOOKUP_LABEL
-                        || term.label == QUERY_LABEL
-                        || term.label == DEEP_COMPOSITION_LABEL
-                })
-                .map(|term| term.bits)
-                .min()
-                .expect("all computed rounds must be present")
-                >> metadata::FIXED_POINT_FRACTIONAL_BITS;
+            .conjectured_security_report();
+            let lookup = report.lookup.unwrap();
+            assert!(report.composition > lookup);
+            assert!(report.out_of_domain > lookup);
+            assert!(report.collision > lookup);
+            assert_eq!(report.fri_folding.is_some(), log_max_height > 7);
+            if let Some(folding) = report.fri_folding {
+                assert!(folding > lookup);
+            }
+            let minimum = lookup.min(report.fri_query).min(report.deep_composition.unwrap());
             assert_eq!(
-                u64::from(report.security_level()),
-                computed_minimum,
+                report.security_level(),
+                minimum.whole_bits(),
                 "a dominated round binds at height {log_max_height}, queries {num_queries}, \
                  query grinding {query_pow_bits}"
             );
@@ -211,18 +128,26 @@ fn omitted_rounds_are_dominated_at_envelope_extremes() {
 /// The MASM DEEP calculation needs only an integer logarithm.
 #[test]
 fn deep_whole_bit_formula_matches_native_fixed_point_rounding() {
-    let sample_bits = miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
-    let one = metadata::FIXED_POINT_ONE;
-    for n in 1..=8192u64 {
-        let q = u64::from(64 - (n - 1).leading_zeros());
-        for height in [6, 29] {
-            for pow_bits in [0, 31] {
-                let native = (sample_bits - fixed::ceil_log2(n) - (height + 3) * one
-                    + pow_bits * one)
-                    .min(metadata::SECURITY_CAP)
-                    / one;
-                let masm = (123 - q - height + pow_bits).min(126);
-                assert_eq!(masm, native, "n={n}, height={height}, pow_bits={pow_bits}");
+    for height in [6, 29] {
+        for pow_bits in [0, 31] {
+            let (pcs, grinding) = recursive_params(150, 31, pow_bits, 0);
+            let mut parameters = ProofSecurityParameters {
+                pcs,
+                grinding,
+                hash_fn: HashFunction::Eidos,
+                log_max_height: height,
+                air: metadata::AIR_SHAPE,
+            };
+            for n in 1u32..=8192 {
+                parameters.air.num_deep_terms = n;
+                let native = parameters.conjectured_security_report().deep_composition.unwrap();
+                let q = n.next_power_of_two().ilog2();
+                let masm = (123 - q - u32::from(height) + u32::from(pow_bits)).min(126);
+                assert_eq!(
+                    masm,
+                    native.whole_bits(),
+                    "n={n}, height={height}, pow_bits={pow_bits}"
+                );
             }
         }
     }
@@ -232,53 +157,40 @@ fn deep_whole_bit_formula_matches_native_fixed_point_rounding() {
 /// round, up to the common security cap.
 #[test]
 fn deep_and_fri_grinding_only_raise_their_rounds() {
-    let term_bits = |report: &SecurityReport, label| {
-        report.terms().iter().find(|term| term.label == label).unwrap().bits
+    let report = |deep, folding| {
+        let (pcs, grinding) = recursive_params(
+            config::pcs_params().num_queries(),
+            config::grinding().pcs().query() as u8,
+            deep,
+            folding,
+        );
+        security::proof_security_parameters(
+            &pcs,
+            &grinding,
+            29,
+            255,
+            metadata::COMMITMENT_ALIGNMENT,
+            HashFunction::Eidos,
+        )
+        .conjectured_security_report()
     };
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
-    let zero = security::testing::security_report(
-        &ProtocolParams {
-            deep_pow_bits: 0,
-            folding_grinding: FoldingGrinding::uniform(0),
-            ..base
-        },
-        29,
-        miden_core::proof::HashFunction::Eidos,
-        255,
-    );
-    let zero_deep = term_bits(&zero, DEEP_COMPOSITION_LABEL);
-    let zero_folding = term_bits(&zero, FOLDING_LABEL);
+    let zero = report(0, 0);
+    let zero_deep = zero.deep_composition.unwrap().as_q16();
+    let zero_folding = zero.fri_folding.unwrap().as_q16();
 
     for pow_bits in 0..=31 {
-        let deep = security::testing::security_report(
-            &ProtocolParams {
-                deep_pow_bits: pow_bits,
-                folding_grinding: FoldingGrinding::uniform(0),
-                ..base
-            },
-            29,
-            miden_core::proof::HashFunction::Eidos,
-            255,
-        );
+        let credit = u64::from(pow_bits) * metadata::FIXED_POINT_ONE;
+        let deep = report(pow_bits, 0);
         assert_eq!(
-            term_bits(&deep, DEEP_COMPOSITION_LABEL),
-            (zero_deep + fixed::from_bits(pow_bits)).min(metadata::SECURITY_CAP),
+            deep.deep_composition.unwrap().as_q16(),
+            (zero_deep + credit).min(metadata::SECURITY_CAP),
             "DEEP grinding was not credited at {pow_bits} bits"
         );
 
-        let folding = security::testing::security_report(
-            &ProtocolParams {
-                deep_pow_bits: 0,
-                folding_grinding: FoldingGrinding::uniform(pow_bits as u8),
-                ..base
-            },
-            29,
-            miden_core::proof::HashFunction::Eidos,
-            255,
-        );
+        let folding = report(0, pow_bits);
         assert_eq!(
-            term_bits(&folding, FOLDING_LABEL),
-            (zero_folding + fixed::from_bits(pow_bits)).min(metadata::SECURITY_CAP),
+            folding.fri_folding.unwrap().as_q16(),
+            (zero_folding + credit).min(metadata::SECURITY_CAP),
             "FRI folding grinding was not credited at {pow_bits} bits"
         );
     }
