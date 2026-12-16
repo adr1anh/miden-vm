@@ -9,8 +9,7 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::air::{
-    AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ConstraintDegrees, MultiAir, ReductionError,
-    UniformInputs,
+    AirKernel, AirWitness, AuxTrace, AuxTraceInputs, MultiAir, ReductionError, UniformInputs,
 };
 
 mod descriptors {

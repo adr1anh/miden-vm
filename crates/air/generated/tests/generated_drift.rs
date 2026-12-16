@@ -101,6 +101,9 @@ fn generated_widths_and_degrees_match_handwritten() {
     use miden_stark::air::{AirKernel, ConstraintDegrees};
     for air in AIRS {
         assert_eq!(air.trace_widths(), air.0.trace_widths());
-        assert_eq!(air.constraint_degree(), ConstraintDegrees::from_air::<Felt, _>(&air.0));
+        assert_eq!(
+            air.descriptor().analysis().raw_degrees(),
+            ConstraintDegrees::from_air::<Felt, _>(&air.0)
+        );
     }
 }

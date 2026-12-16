@@ -109,19 +109,6 @@ pub trait AirKernel<F: Field>: Sync {
         sink: &mut S,
         prepared: &Self::Prepared<S::ExtExpr>,
     );
-
-    /// Symbolic constraint degree multiples, split into base-field and
-    /// extension-field maxima (see [`ConstraintDegrees`]).
-    ///
-    /// These raw multiples determine the quotient allocation. The execution plan checks
-    /// that the allocation covers the degree bound at the supplied trace height.
-    fn constraint_degree(&self) -> ConstraintDegrees
-    where
-        Self: Sized,
-        F: TwoAdicField,
-    {
-        self.descriptor().analysis().raw_degrees()
-    }
 }
 
 /// Borrowed inputs for a single AIR's auxiliary witness, in instance order.
@@ -175,6 +162,10 @@ pub trait AirWitness<F: Field>: Sync {
 /// `base` is the maximum degree multiple over the base-field constraints and
 /// `ext` over the extension-field constraints (each `0` if the AIR has none of
 /// that kind). Consumers that need a single value take [`max`](Self::max).
+///
+/// These raw multiples are useful for security analysis and diagnostics. Quotient
+/// sizing uses [`AirAnalysis::max_quotient_chunks`](super::AirAnalysis::max_quotient_chunks)
+/// because transition selectors can raise the degree without changing the raw multiple.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConstraintDegrees {
     /// Max degree multiple over base-field constraints (`0` if there are none).
@@ -197,13 +188,6 @@ impl ConstraintDegrees {
     /// [`ext`](Self::ext).
     pub fn max(&self) -> usize {
         self.base.max(self.ext)
-    }
-
-    /// Power-of-two allocation for the raw degree multiple, or `None` on overflow.
-    /// Dividing by the trace vanishing polynomial removes one multiple of the height.
-    /// Transition factors can still put the quotient beyond this allocation.
-    pub fn quotient_chunks(&self) -> Option<usize> {
-        self.max().saturating_sub(1).max(1).checked_next_power_of_two()
     }
 }
 
@@ -275,9 +259,9 @@ where
     where
         F: TwoAdicField,
     {
-        self.airs()
-            .iter()
-            .try_fold(0, |max, air| Some(max.max(air.constraint_degree().quotient_chunks()?)))
+        self.airs().iter().try_fold(0, |max, air| {
+            Some(max.max(air.descriptor().analysis().max_quotient_chunks()?))
+        })
     }
 
     /// Upper bound on the extra statement inputs accepted by

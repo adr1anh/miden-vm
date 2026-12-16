@@ -1,6 +1,6 @@
 use miden_ace::{
     InputKey,
-    compiler::{AceCircuit, AceConfig, LayoutKind},
+    compiler::{AceCircuit, LayoutKind},
 };
 use miden_core::{
     Felt, ONE, ZERO,
@@ -93,12 +93,10 @@ fn circuit_evaluation_prove_verify() {
 #[test]
 fn multi_air_eval_circuit_masm() {
     // Check that the encoded canonical circuit accepts inputs whose Rust evaluation is zero.
-    let config = AceConfig {
-        num_quotient_chunks: 8,
-        layout: LayoutKind::Masm,
-    };
-    let circuit =
-        miden_air_definitions::compiler::vm::build_canonical_multi_air_ace_circuit(config).unwrap();
+    let circuit = miden_air_definitions::compiler::vm::build_canonical_multi_air_ace_circuit(
+        LayoutKind::Masm,
+    )
+    .unwrap();
     let layout = circuit.layout().clone();
 
     let mut inputs = fill_inputs(&layout);

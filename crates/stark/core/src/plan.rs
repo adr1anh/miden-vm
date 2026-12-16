@@ -63,11 +63,7 @@ impl<F: TwoAdicField> ExecutionPlan<F> {
             let analysis = descriptor.analysis();
             let chunks = analysis
                 .quotient_degree_bound(log_height)
-                .and_then(|degree| {
-                    // A coefficient at degree d lies in chunk floor(d / height).
-                    let chunks = analysis.raw_degrees().quotient_chunks()?;
-                    ((degree >> log_height) < chunks).then_some(chunks)
-                })
+                .and_then(|_| analysis.max_quotient_chunks())
                 .ok_or(DomainError::QuotientCapacity {
                     air,
                     source: AnalysisError::UnsupportedHeight { log_height },
