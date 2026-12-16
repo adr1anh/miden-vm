@@ -22,6 +22,7 @@ use alloc::{
 use miden_air::precompiles::{
     ChipletAir, ChipletMultiAir, NUM_CHIPLETS,
     policy::{precompile_grinding, precompile_pcs_params},
+    protocol::SETUP,
 };
 use miden_core::{
     Felt, Word,
@@ -46,10 +47,7 @@ use miden_stark::{
 use serde_wincode::SerdeCompat;
 
 use self::ace::{proof_order_from_log_heights, shared_pvm_recursive_circuit};
-use crate::setup::{
-    commitments,
-    config::{EidosConfig, eidos_config},
-};
+use crate::setup::config::{EidosConfig, eidos_config};
 
 type Challenge = QuadFelt;
 type EidosLmcs = <EidosConfig as StarkConfig<Felt, Challenge>>::Lmcs;
@@ -185,8 +183,8 @@ fn build_verifier_advice(
         Vec::new(),
     )
     .map_err(|_| PvmRecursiveVerifierInputsError::InvalidProofShape("invalid PVM statement"))?;
-    let verifier_instance =
-        VerifierInstance::new(&config, &statement, Some(commitments::EIDOS.into()))?;
+    let setup = SETUP.eidos();
+    let verifier_instance = VerifierInstance::new(&config, &statement, Some(setup))?;
     let challenger = protocol_challenger(&config);
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof_data, challenger)?;
 

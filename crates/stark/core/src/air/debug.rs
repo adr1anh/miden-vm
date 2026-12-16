@@ -15,8 +15,8 @@ use crate::air::{AirKernel, MultiAir};
 /// This checks the structural invariants that prover/verifier hot paths trust:
 /// - [`MultiAir::airs`] is non-empty.
 /// - Each AIR has positive auxiliary width.
-/// - Each declared [`crate::air::AirSpec`] has valid dimensions and periodic columns. Only
-///   [`crate::Preprocessed::build`] materializes and checks the fixed matrices.
+/// - Each declared [`crate::air::AirSpec`] has valid dimensions and periodic columns. Both
+///   [`crate::Preprocessed::build`] and the local constraint checker validate fixed matrices.
 ///
 /// Panics on any violation. An empty [`MultiAir`] is a malformed trusted AIR
 /// definition, not a typed [`Statement::new`](crate::air::Statement::new) error.

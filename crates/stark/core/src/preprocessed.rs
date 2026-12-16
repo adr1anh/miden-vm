@@ -4,8 +4,8 @@
 //! declared by [`AirKernel::kernel_spec`], materialized by [`AirWitness::preprocessed_trace`] and
 //! committed at setup. The prover holds the raw matrices plus their LDE tree (the
 //! [`Preprocessed`] bundle, which can be borrowed across proofs); the
-//! verifier holds the commitment together with AIR definitions that declare each table's
-//! width and native height. Both the root and the AIR definitions are trusted setup inputs.
+//! verifier holds a trusted [`SetupIdentity`] associating the fixed commitment with
+//! ordered descriptors and the selected PCS blowup and LMCS alignment.
 //!
 //! [`Preprocessed::build`] caches the by-value [`AirWitness::preprocessed_trace`]
 //! evals and builds the aligned LDE tree using the supplied STARK config. The
@@ -14,7 +14,7 @@
 //! config; it runs at [`ProverInstance::new`](crate::ProverInstance::new)
 //! construction time, so the prover never re-checks the shape.
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, TwoAdicField};
@@ -30,6 +30,86 @@ use crate::{
     order::{ShapeError, TraceOrder},
     prover::commit::Committed,
 };
+
+/// Association of a trusted fixed-setup root with immutable AIR and PCS metadata.
+///
+/// This does not authenticate an arbitrary root, evaluator or fixed-matrix contents. The caller
+/// supplies a trusted root; ordered fingerprints, blowup and alignment prevent accidentally
+/// reusing it with different relation/configuration metadata. Execution allocation is deliberately
+/// excluded, so a kernel may raise its quotient capacity while reusing the same fixed setup.
+/// Only the commitment, never these fingerprints, is observed by the protocol transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupIdentity<C> {
+    commitment: C,
+    fingerprints: Cow<'static, [[u8; 32]]>,
+    log_blowup: u8,
+    alignment: usize,
+}
+
+impl<C> SetupIdentity<C> {
+    /// Load a fixed commitment and its independently pinned setup metadata.
+    ///
+    /// The caller must trust the entire pin. The verifier compares it with the current
+    /// statement and configuration before using the commitment. Fingerprints are in AIR
+    /// instance order, including AIRs that own no fixed columns.
+    pub const fn from_pin(
+        commitment: C,
+        fingerprints: &'static [[u8; 32]],
+        log_blowup: u8,
+        alignment: usize,
+    ) -> Self {
+        Self {
+            commitment,
+            fingerprints: Cow::Borrowed(fingerprints),
+            log_blowup,
+            alignment,
+        }
+    }
+
+    /// Associate an existing trusted root without constructing any fixed table.
+    ///
+    /// This records the supplied statement and configuration as the authority. To detect
+    /// drift from an earlier setup, load its metadata with [`Self::from_pin`] instead.
+    ///
+    /// Optional setup presence is checked by the instance constructor. This constructor does not
+    /// prove that `commitment` is the root of the declared matrices.
+    pub fn new<F, EF, MA, SC>(commitment: C, statement: &Statement<F, EF, MA>, config: &SC) -> Self
+    where
+        F: TwoAdicField,
+        EF: ExtensionField<F>,
+        MA: MultiAir<F, EF>,
+        SC: StarkConfig<F, EF>,
+        SC::Lmcs: Lmcs<Commitment = C>,
+    {
+        Self {
+            commitment,
+            fingerprints: statement
+                .airs()
+                .iter()
+                .map(|kernel| kernel.descriptor().fingerprint())
+                .collect(),
+            log_blowup: config.pcs().log_blowup(),
+            alignment: config.lmcs().alignment(),
+        }
+    }
+
+    pub fn commitment(&self) -> &C {
+        &self.commitment
+    }
+
+    /// Descriptor fingerprints in AIR instance order, including AIRs without fixed data.
+    pub fn fingerprints(&self) -> &[[u8; 32]] {
+        &self.fingerprints
+    }
+
+    pub fn log_blowup(&self) -> u8 {
+        self.log_blowup
+    }
+
+    pub fn alignment(&self) -> usize {
+        self.alignment
+    }
+}
 
 // ============================================================================
 // Preprocessed
@@ -59,6 +139,7 @@ where
     traces: Vec<Option<RowMajorMatrix<F>>>,
     /// Committed LDE tree, one committed LDE trace per preprocessed AIR.
     committed: Committed<F, RowMajorMatrix<F>, L>,
+    identity: SetupIdentity<L::Commitment>,
 }
 
 impl<F, L> Preprocessed<F, L>
@@ -126,16 +207,20 @@ where
             })
             .collect();
 
-        Some(Self {
-            traces,
-            committed: Committed::new(config.lmcs().build_aligned_tree(ldes)),
-        })
+        let committed: Committed<F, RowMajorMatrix<F>, L> =
+            Committed::new(config.lmcs().build_aligned_tree(ldes));
+        let identity = SetupIdentity::new(committed.root(), statement, config);
+        Some(Self { traces, committed, identity })
     }
 
-    /// Commitment (Merkle root) of the preprocessed LDE tree — handed to the
-    /// verifier via [`VerifierInstance::new`](crate::VerifierInstance::new).
+    /// Commitment observed by the proof transcript.
     pub fn commitment(&self) -> L::Commitment {
         self.committed.root()
+    }
+
+    /// Trusted setup metadata for [`crate::VerifierInstance::new`].
+    pub fn identity(&self) -> &SetupIdentity<L::Commitment> {
+        &self.identity
     }
 
     /// Raw setup traces in AIR instance order.
@@ -172,6 +257,48 @@ where
 // ============================================================================
 // Validation
 // ============================================================================
+
+/// Check an identity against kernel metadata and the selected fixed-setup configuration.
+/// This never constructs fixed matrices or auxiliary witnesses.
+pub(crate) fn validate_setup_identity<F, EF, K, SC>(
+    config: &SC,
+    kernels: &[K],
+    identity: &SetupIdentity<<SC::Lmcs as Lmcs>::Commitment>,
+) -> Result<(), PreprocessedValidationError>
+where
+    F: TwoAdicField,
+    K: AirKernel<F>,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    if identity.fingerprints.len() != kernels.len() {
+        return Err(PreprocessedValidationError::FingerprintCountMismatch {
+            expected: kernels.len(),
+            actual: identity.fingerprints.len(),
+        });
+    }
+    for (air, (kernel, &actual)) in kernels.iter().zip(identity.fingerprints()).enumerate() {
+        let expected = kernel.descriptor().fingerprint();
+        if actual != expected {
+            return Err(PreprocessedValidationError::FingerprintMismatch { air, expected, actual });
+        }
+    }
+    let expected_blowup = config.pcs().log_blowup();
+    if identity.log_blowup != expected_blowup {
+        return Err(PreprocessedValidationError::BlowupMismatch {
+            expected: expected_blowup,
+            actual: identity.log_blowup,
+        });
+    }
+    let expected_alignment = config.lmcs().alignment();
+    if identity.alignment != expected_alignment {
+        return Err(PreprocessedValidationError::AlignmentMismatch {
+            expected: expected_alignment,
+            actual: identity.alignment,
+        });
+    }
+    Ok(())
+}
 
 /// Validate a [`Preprocessed`] bundle against a prover statement and STARK config:
 /// per-AIR presence, raw matrix shape, committed LDE shape, and LMCS alignment.
@@ -301,13 +428,22 @@ where
         }
     }
 
-    Ok(())
+    validate_setup_identity::<F, EF, _, _>(config, airs, preprocessed.identity())
 }
 
-/// Errors from constructing a stark-layer instance: preprocessed presence
-/// parity and (prover side) the bundle's shape against the AIR declarations.
+/// Fixed setup presence, cached matrix shape and trusted relation or configuration mismatch.
 #[derive(Debug, Error)]
 pub enum PreprocessedValidationError {
+    #[error("fixed setup has {actual} descriptor fingerprints, expected {expected}")]
+    FingerprintCountMismatch { expected: usize, actual: usize },
+    #[error("AIR {air}: fixed setup descriptor fingerprint differs from the selected kernel")]
+    FingerprintMismatch {
+        air: usize,
+        expected: [u8; 32],
+        actual: [u8; 32],
+    },
+    #[error("fixed setup uses PCS log blowup {actual}, expected {expected}")]
+    BlowupMismatch { expected: u8, actual: u8 },
     #[error(transparent)]
     Shape(#[from] ShapeError),
     #[error(
@@ -359,4 +495,34 @@ pub enum PreprocessedValidationError {
         expected: usize,
         actual: usize,
     },
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use alloc::vec;
+
+    use p3_field::PrimeCharacteristicRing;
+
+    use super::*;
+    use crate::testing::{
+        airs::miden::DummyMidenAir,
+        configs::goldilocks_poseidon2::{Commitment, Felt, QuadFelt, TestMultiAir, test_config},
+    };
+
+    #[test]
+    fn setup_association_checks_alignment_even_for_an_unchanged_commitment() {
+        let config = test_config();
+        let statement =
+            Statement::new(TestMultiAir::new(vec![DummyMidenAir::new(9, 1)]), vec![], vec![])
+                .unwrap();
+        let root = Commitment::from([Felt::ZERO; 4]);
+        let mut identity = SetupIdentity::new(root, &statement, &config);
+        let expected = identity.alignment();
+        identity.alignment += 1;
+        assert!(matches!(
+            validate_setup_identity::<Felt, QuadFelt, _, _>(&config, statement.airs(), &identity),
+            Err(PreprocessedValidationError::AlignmentMismatch { expected: e, actual: a })
+                if e == expected && a == expected + 1,
+        ));
+    }
 }
