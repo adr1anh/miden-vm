@@ -13,6 +13,7 @@ mod builder;
 mod contracts;
 pub mod debug;
 mod encoding;
+mod spec;
 mod statement;
 mod util;
 
@@ -27,6 +28,7 @@ pub use p3_air::{
     Air, AirBuilder, AirBuilderWithContext, BaseAir, ExtensionBuilder, FilteredAirBuilder,
     PermutationAirBuilder, RowWindow, WindowAccess,
 };
+pub use spec::{AirSpec, PreprocessedSpec, SpecError};
 pub use statement::{InstanceError, ProverStatement, Statement};
 pub use util::{log2_ceil_u8, log2_strict_u8};
 
