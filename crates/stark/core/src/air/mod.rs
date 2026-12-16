@@ -10,22 +10,31 @@
 //! - [`ProverStatement`]: validated proving input — a `Statement` plus per-AIR main witness traces
 //! - [`debug`]: panic-based AIR structural checks for tests / setup
 
+mod analysis;
 mod builder;
+mod capture;
 mod contracts;
 pub mod debug;
+mod descriptor;
 mod encoding;
 mod frame;
+mod identity;
+#[path = "symbolic/mod.rs"]
+pub mod native;
 mod session;
 mod sink;
 mod spec;
 mod statement;
 mod util;
 
+pub use analysis::{AirAnalysis, AnalysisError, ConstraintLayout};
 pub use builder::{BuilderSink, LiftedAirBuilder, with_builder_frame};
+pub use capture::{Assertion, SymbolicSink};
 pub use contracts::{
     AirKernel, AirWitness, AuxTrace, AuxTraceInputs, ConstraintCounts, ConstraintDegrees,
     LiftedAir, MultiAir, ReductionError,
 };
+pub use descriptor::{AirDescriptor, Capture, DescriptorError, DescriptorParts, capture_from_spec};
 pub use encoding::StatementEncoding;
 pub use frame::{AirFrame, Frame, Inputs, Rows, Selectors, UniformInputs};
 // Re-export upstream p3-air types so downstream crates never need to depend on p3-air
