@@ -26,6 +26,7 @@ pub(crate) mod selectors;
 pub mod testing;
 #[doc(hidden)]
 pub mod trace;
+pub(crate) mod witness;
 
 pub use algebra::{
     cv_storage_coefficient, cv_storage_offset, cv_word_base, footer_cv_word, footer_message_word,

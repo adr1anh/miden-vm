@@ -30,10 +30,13 @@ use std::{borrow::Cow, time::Instant};
 use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
     GenericStarkConfig, ProverInstance,
-    air::{AirBuilder, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder, WindowAccess},
+    air::{
+        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, LiftedAir,
+        LiftedAirBuilder, WindowAccess,
+    },
     testing::{MultiAir, PcsParams, ProverStatement, Statement},
 };
-use p3_field::{Algebra, PrimeCharacteristicRing};
+use p3_field::{Algebra, ExtensionField, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use tracing_subscriber::EnvFilter;
 
@@ -99,17 +102,6 @@ impl LiftedAir<Felt, QuadFelt> for BenchAir {
         0
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        // Trivial aux: a single constant-challenge column.
-        (RowMajorMatrix::new(vec![challenges[0]; main.height()], 1), vec![])
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main();
         let (local, next) = (main.current_slice().to_vec(), main.next_slice().to_vec());
@@ -133,6 +125,19 @@ impl LiftedAir<Felt, QuadFelt> for BenchAir {
         let aux_expr: AB::ExprEF = aux_local[0].into();
         let challenge_expr: AB::ExprEF = challenge.into();
         builder.assert_eq_ext(aux_expr, challenge_expr);
+    }
+}
+
+impl AirWitness<Felt> for BenchAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        // Trivial aux: a single constant-challenge column.
+        AuxTrace {
+            columns: RowMajorMatrix::new(vec![inputs.challenges[0]; inputs.main.height()], 1),
+            exports: vec![],
+        }
     }
 }
 
@@ -182,15 +187,6 @@ impl<A: LiftedAir<Felt, QuadFelt>> LiftedAir<Felt, QuadFelt> for OverrideConstra
     fn num_aux_values(&self) -> usize {
         self.inner.num_aux_values()
     }
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        self.inner.build_aux_trace(main, air_inputs, aux_inputs, challenges)
-    }
     fn prepare<B: Algebra<Felt>, E: Algebra<B>>(
         &self,
         inputs: miden_stark::air::EvalInputs<'_, B, E>,
@@ -209,6 +205,15 @@ impl<A: LiftedAir<Felt, QuadFelt>> LiftedAir<Felt, QuadFelt> for OverrideConstra
         Self: Sized,
     {
         ConstraintDegrees { base: self.constraint_degree, ext: 0 }
+    }
+}
+
+impl<A: AirWitness<Felt>> AirWitness<Felt> for OverrideConstraintDegree<A> {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        self.inner.build_aux_trace(inputs)
     }
 }
 

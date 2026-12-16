@@ -66,11 +66,13 @@ use core::array;
 
 use miden_core::{
     Felt,
-    field::{Algebra, PrimeCharacteristicRing, QuadFelt},
-    utils::RowMajorMatrix,
+    field::{Algebra, ExtensionField, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
-    air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
+    air::{
+        AirBuilder, AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir,
+        LiftedAirBuilder,
+    },
     lookup::{
         Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
         LookupColumn, LookupGroup, LookupMessage,
@@ -277,16 +279,6 @@ impl LiftedAir<Felt, QuadFelt> for UintStoreAir {
         NUM_LOGUP_VALUES
     }
 
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        aux::build_aux(main, challenges)
-    }
-
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
         let next: [AB::Var; NUM_MAIN_COLS] = next_main(builder.main(), 0);
@@ -419,6 +411,15 @@ impl LiftedAir<Felt, QuadFelt> for UintStoreAir {
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
         lb.finish();
+    }
+}
+
+impl AirWitness<Felt> for UintStoreAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        aux::build_aux(inputs)
     }
 }
 
@@ -627,4 +628,55 @@ where
             provide_deg,
         );
     }
+}
+
+#[test]
+fn uint_store_witness_commutes_with_field_embedding() {
+    use miden_core::{field::QuadFelt, utils::RowMajorMatrix};
+
+    // One self-referencing store block with zero complement. The low half contributes
+    // 3 + 2β and the high half contributes β⁴. The bound row cancels both.
+    let mut main = RowMajorMatrix::new(vec![Felt::ZERO; PERIOD * NUM_MAIN_COLS], NUM_MAIN_COLS);
+    main.values[0] = Felt::from_u8(3);
+    main.values[2] = Felt::from_u8(2);
+    main.values[NUM_MAIN_COLS] = Felt::ONE;
+    main.values[NUM_MAIN_COLS + HUB_CELL_UINTVAL_MULT] = Felt::ONE;
+    let bound = &mut main.values[3 * NUM_MAIN_COLS..];
+    bound[0] = Felt::from_u8(3);
+    bound[1] = Felt::from_u8(2);
+    bound[8] = Felt::ONE;
+
+    let fixed = UintStoreAir.preprocessed_trace();
+    let challenges = [Felt::from_u8(17), Felt::from_u8(5)];
+    let base = UintStoreAir.build_aux_trace(AuxTraceInputs {
+        main: &main,
+        preprocessed: fixed.as_ref(),
+        public_values: &[],
+        statement: &[],
+        challenges: &challenges,
+    });
+    let extension = UintStoreAir.build_aux_trace(AuxTraceInputs {
+        main: &main,
+        preprocessed: fixed.as_ref(),
+        public_values: &[],
+        statement: &[],
+        challenges: &challenges.map(QuadFelt::from),
+    });
+
+    let register = base
+        .columns
+        .values
+        .as_chunks::<AUX_WIDTH>()
+        .0
+        .iter()
+        .map(|row| row[REGISTER_COL]);
+    assert!(register.eq([0u32, 13, 638, 638].map(Felt::from)));
+    assert!(
+        extension.columns.values.into_iter().eq(base
+            .columns
+            .values
+            .into_iter()
+            .map(QuadFelt::from))
+    );
+    assert!(extension.exports.into_iter().eq(base.exports.into_iter().map(QuadFelt::from)));
 }

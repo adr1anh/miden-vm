@@ -19,8 +19,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, MultiAir, PermutationAirBuilder,
-        ProverStatement, RowWindow, debug::assert_multi_air_valid,
+        AirBuilder, AirWitness, AuxTraceInputs, BaseAir, ExtensionBuilder, LiftedAir, MultiAir,
+        PermutationAirBuilder, ProverStatement, RowWindow, debug::assert_multi_air_valid,
     },
     order::TraceOrder,
 };
@@ -60,7 +60,7 @@ where
 /// Each AIR sees its own public-input slice from the [`ProverStatement`].
 ///
 /// Uses [`LiftedAir::prepare`], [`LiftedAir::eval`], and
-/// [`LiftedAir::build_aux_trace_with_preprocessed`], matching the prover's entry points. Each
+/// [`AirWitness::build_aux_trace`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
 ///
 /// Derives auxiliary-trace challenges from the supplied challenger using only
@@ -81,6 +81,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
     F: Field,
     EF: ExtensionField<F>,
     MA: MultiAir<F, EF>,
+    MA::Air: AirWitness<F>,
     Ch: CanObserve<F> + CanSample<F>,
 {
     let statement = prover_statement.statement();
@@ -108,6 +109,8 @@ pub fn check_constraints<F, EF, MA, Ch>(
     let preprocessed: Vec<_> = airs.iter().map(BaseAir::preprocessed_trace).collect();
     for (i, (air, main)) in airs.iter().zip(traces.iter()).enumerate() {
         let num_randomness = air.num_randomness();
+        let spec = air.spec();
+        spec.assert_fixed_shape(i, preprocessed[i].as_ref());
         // Auxiliary builders may assume selectors are boolean. Check base-field constraints
         // first so malformed witnesses fail an AIR constraint before reaching those assumptions.
         check_single_trace(
@@ -120,15 +123,16 @@ pub fn check_constraints<F, EF, MA, Ch>(
             &challenges,
             i,
         );
-        let (aux_trace, aux_values) = air.build_aux_trace_with_preprocessed(
+        let aux = air.build_aux_trace(AuxTraceInputs {
             main,
-            preprocessed[i].as_ref(),
-            &air_inputs[i],
-            aux_inputs,
-            &challenges[..num_randomness],
-        );
-        aux_traces.push(aux_trace);
-        aux_values_per_air.push(aux_values);
+            preprocessed: preprocessed[i].as_ref(),
+            public_values: &air_inputs[i],
+            statement: aux_inputs,
+            challenges: &challenges[..num_randomness],
+        });
+        spec.assert_aux_shape(i, main.height(), &aux);
+        aux_traces.push(aux.columns);
+        aux_values_per_air.push(aux.exports);
     }
 
     // Mirror the verifier's external-assertion check: the cross-AIR
@@ -148,17 +152,6 @@ pub fn check_constraints<F, EF, MA, Ch>(
         .zip(aux_traces.iter().zip(aux_values_per_air.iter()))
         .enumerate()
     {
-        // `check_builder_shape` validates row-window widths per row, but aux trace
-        // height is invisible to a single row window — check it here so a short aux
-        // trace fails cleanly rather than via an opaque row-slice panic.
-        assert_eq!(
-            aux_trace.height(),
-            main.height(),
-            "instance {i}: aux trace height mismatch: expected {}, got {}",
-            main.height(),
-            aux_trace.height()
-        );
-
         check_single_trace(
             air,
             main,
@@ -190,16 +183,6 @@ fn check_single_trace<F, EF, A>(
     A: LiftedAir<F, EF>,
 {
     let height = main.height();
-
-    // Setup height must match the main trace; row-window validation checks its width.
-    if let Some(preproc) = preprocessed {
-        assert_eq!(
-            preproc.height(),
-            height,
-            "instance {instance_index}: preprocessed trace height mismatch: expected {height}, got {}",
-            preproc.height()
-        );
-    }
 
     let periodic_matrix = air.periodic_columns_matrix();
     let dummy_aux_row = vec![EF::ZERO; air.aux_width()];

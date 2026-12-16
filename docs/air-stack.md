@@ -22,7 +22,8 @@ move off the old layout accessors.
 
 ## 2. Construct auxiliary witnesses (`air-v2/02-witness`)
 
-Move witness construction to `ProverAir::build_aux_trace`. Pass the borrowed
+Implement `AirWitness<F>` once per base field. The challenges determine the
+extension field for each call to `build_aux_trace`. Pass the borrowed
 fixed table and each AIR's challenge prefix in `AuxTraceInputs`. Return the
 columns and ordered exports together. Allocate the full auxiliary width once.
 Check the nineteen LogUp columns of the twenty-column PVM Eidos witness against

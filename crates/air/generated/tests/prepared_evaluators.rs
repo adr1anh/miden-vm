@@ -4,7 +4,7 @@ use miden_constraint_compiler::{
     backend::rust_eval::{AirEvaluator, emit_optimized_module},
     ir::{Graph, capture, capture_into, capture_into_with},
 };
-use miden_core::{Felt, field::QuadFelt, utils::RowMajorMatrix};
+use miden_core::{Felt, field::QuadFelt};
 use miden_stark::air::{
     BaseAir, LiftedAir, LiftedAirBuilder, PermutationAirBuilder, WindowAccess,
     symbolic::{SymbolicExpression, SymbolicExpressionExt},
@@ -35,15 +35,6 @@ impl LiftedAir<Felt, QuadFelt> for PreparationFixture {
     }
     fn num_aux_values(&self) -> usize {
         0
-    }
-    fn build_aux_trace(
-        &self,
-        _main: &RowMajorMatrix<Felt>,
-        _air_inputs: &[Felt],
-        _aux_inputs: &[Felt],
-        _challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        unreachable!("this fixture only evaluates constraints")
     }
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         let main = builder.main().current_slice()[0];

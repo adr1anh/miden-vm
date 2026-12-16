@@ -5,11 +5,12 @@ use alloc::{borrow::Cow, vec::Vec};
 use miden_air_definitions::precompiles as definitions;
 use miden_core::{
     Felt,
-    field::{Algebra, QuadFelt},
+    field::{Algebra, ExtensionField, QuadFelt},
     utils::RowMajorMatrix,
 };
 use miden_stark::air::{
-    BaseAir, ConstraintDegrees, EvalInputs, LiftedAir, LiftedAirBuilder, MultiAir, ReductionError,
+    AirWitness, AuxTrace, AuxTraceInputs, BaseAir, ConstraintDegrees, EvalInputs, LiftedAir,
+    LiftedAirBuilder, MultiAir, ReductionError,
 };
 
 include!(concat!(env!("OUT_DIR"), "/pvm_degrees.rs"));
@@ -97,31 +98,6 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
     fn num_aux_values(&self) -> usize {
         self.0.num_aux_values()
     }
-    fn build_aux_trace(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        self.0.build_aux_trace(main, air_inputs, aux_inputs, challenges)
-    }
-    fn build_aux_trace_with_preprocessed(
-        &self,
-        main: &RowMajorMatrix<Felt>,
-        preprocessed: Option<&RowMajorMatrix<Felt>>,
-        air_inputs: &[Felt],
-        aux_inputs: &[Felt],
-        challenges: &[QuadFelt],
-    ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-        self.0.build_aux_trace_with_preprocessed(
-            main,
-            preprocessed,
-            air_inputs,
-            aux_inputs,
-            challenges,
-        )
-    }
     fn prepare<B: Algebra<Felt>, E: Algebra<B>>(&self, inputs: EvalInputs<'_, B, E>) -> Vec<E> {
         let challenges = inputs.challenges;
         match self.0 {
@@ -191,6 +167,15 @@ impl LiftedAir<Felt, QuadFelt> for ChipletAir {
             definitions::ChipletAir::Sha512 => generated::eval_sha512(builder, terms),
             definitions::ChipletAir::Sha256 => generated::eval_sha256(builder, terms),
         }
+    }
+}
+
+impl AirWitness<Felt> for ChipletAir {
+    fn build_aux_trace<EF: ExtensionField<Felt>>(
+        &self,
+        inputs: AuxTraceInputs<'_, Felt, EF>,
+    ) -> AuxTrace<EF> {
+        self.0.build_aux_trace(inputs)
     }
 }
 
