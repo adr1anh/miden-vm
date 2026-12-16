@@ -1092,5 +1092,5 @@ fn proven_estimator_protocol_assumptions_match_both_verifiers() {
     }
     assert_eq!(miden_stark::security::NUM_OOD_POINTS, 2);
     assert_eq!(miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS >> 16, 126);
-    assert_eq!(p3_security::proximity::LDR_M_CAP, 1000);
+    assert_eq!(miden_stark::security::LDR_M_CAP, 1000);
 }

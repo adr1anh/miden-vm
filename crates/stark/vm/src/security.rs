@@ -65,9 +65,8 @@ mod tests {
     use miden_air_definitions::compiler::vm::derive_air_shape;
     use miden_stark::{
         grinding::{FoldingGrinding, PcsGrinding},
-        security::NUM_OOD_POINTS,
+        security::Decoding,
     };
-    use p3_security::{ErrorBits, budget::report::LOOKUP_LABEL};
 
     use super::*;
 
@@ -97,9 +96,9 @@ mod tests {
     fn proven_security_selects_the_stronger_complete_regime() {
         let mut parameters = deployed_parameters(20, 0);
         let report = parameters.proven_security_report();
-        let ldr = report.ldr.as_ref().unwrap();
-        assert!(ldr.security_bits() > report.udr.security_bits());
-        assert_eq!(report.security_bits(), ldr.security_bits());
+        let list = report.list.unwrap();
+        assert!(list.bounds.security_bits() > report.unique.security_bits());
+        assert_eq!(report.security_bits(), list.bounds.security_bits());
         assert_eq!(parameters.proven_security_level(), 57);
         assert!(parameters.proven_security_level() < parameters.conjectured_security_level());
 
@@ -108,14 +107,16 @@ mod tests {
         parameters.pcs = PcsParams::new(3, 2, 7, 150).unwrap();
         parameters.grinding = grinding(0, 0, 31);
         let report = parameters.proven_security_report();
-        assert!(report.udr.security_bits() > report.ldr.as_ref().unwrap().security_bits());
-        assert_eq!(report.security_bits(), report.udr.security_bits());
-        assert_eq!(report.udr.binding().label, "batch-combination");
+        assert!(report.unique.security_bits() > report.list.unwrap().bounds.security_bits());
+        assert_eq!(
+            report.binding(),
+            (Decoding::Unique, Round::DeepComposition, report.unique.security_bits())
+        );
         assert_eq!(parameters.proven_security_level(), report.security_bits() as u32);
     }
 
-    /// OOD rejection must fit within the whole-bit sampling support given to Plonky3, and the
-    /// commitment collision bound must still cap the complete report independently.
+    /// The sampling support accounts for OOD rejection. Commitment collision resistance
+    /// caps the complete report independently.
     #[test]
     fn proven_security_respects_the_challenger_and_collision_bound() {
         for (hash_fn, alignment, expected_bits) in [
@@ -133,11 +134,8 @@ mod tests {
             );
             parameters.air.num_composed_constraints = 1024;
             let report = parameters.proven_security_report();
-            let bits = |label| {
-                report.udr.terms().iter().find(|term| term.label == label).unwrap().bits.bits()
-            };
-            assert_eq!(bits("air-composition"), expected_bits);
-            assert_eq!(bits("commitment-collision"), f64::from(hash_fn.collision_resistance()));
+            assert_eq!(report.unique.composition, expected_bits);
+            assert_eq!(report.unique.collision, f64::from(hash_fn.collision_resistance()));
         }
     }
 
@@ -148,141 +146,74 @@ mod tests {
         let mut parameters = deployed_parameters(8, 0);
         parameters.pcs = PcsParams::new(3, 2, 7, 150).unwrap();
         parameters.grinding = grinding(12, 0, 31);
-        let ldt_bits = |report: &ProvenSecurityReport| {
-            report
-                .udr
-                .terms()
-                .iter()
-                .find(|term| term.label == "low-degree-test")
-                .unwrap()
-                .bits
-                .bits()
-        };
+        let folding = parameters.proven_security_report().unique.fri_folding.unwrap();
         let expected_folding = 125.0 - (3.0 * (2048.0 + 1.0_f64)).log2();
-        assert!((ldt_bits(&parameters.proven_security_report()) - expected_folding).abs() < 1e-10);
+        assert!((folding - expected_folding).abs() < 1e-10);
 
         parameters.pcs = PcsParams::new(3, 2, 8, 150).unwrap();
         let alpha = (1.0 + (256.0 + 2.0) / 2048.0_f64) / 2.0;
         let expected_query = 31.0 - 150.0 * alpha.log2();
-        assert!((ldt_bits(&parameters.proven_security_report()) - expected_query).abs() < 1e-10);
+        let unique = parameters.proven_security_report().unique;
+        assert!(unique.fri_folding.is_none());
+        assert!((unique.fri_query - expected_query).abs() < 1e-10);
     }
 
     /// Both regimes include the lookup term with the kernel's boundary fractions, and list
     /// decoding charges it the selected candidate's list size.
     #[test]
     fn proven_security_includes_lookup_boundary_terms_in_both_regimes() {
-        use p3_security::{Regime, proximity::list_size_ldr_m};
-
         // At this height the 258 additional fractions are visible at Q16 precision.
         let mut parameters = deployed_parameters(16, 255);
         parameters.pcs = PcsParams::new(3, 2, 7, 150).unwrap();
         parameters.grinding = grinding(31, 31, 31);
         let expected = parameters.conjectured_security_report().lookup.unwrap().as_f64();
         let report = parameters.proven_security_report();
-        let ldr = report.ldr.as_ref().unwrap();
-        let Regime::ListDecoding { m } = ldr.regime else {
-            panic!("the LDR report must name its proximity parameter");
-        };
-        let list_loss = (list_size_ldr_m(3, m)).log2();
-        for (regime, expected) in [(&report.udr, expected), (ldr, expected - list_loss)] {
-            let lookup = regime.terms().iter().find(|term| term.label == LOOKUP_LABEL).unwrap();
-            assert!((lookup.bits.bits() - expected).abs() < 1e-12);
-            assert_eq!(regime.binding().label, LOOKUP_LABEL);
+        let list = report.list.unwrap();
+        let list_loss = ((2 * list.m + 1) as f64).log2() + 0.5;
+        for (bounds, expected) in [(report.unique, expected), (list.bounds, expected - list_loss)] {
+            assert!((bounds.lookup.unwrap() - expected).abs() < 1e-12);
+            assert_eq!(bounds.binding_term().0, Round::Lookup);
         }
         parameters.air.lookup.as_mut().unwrap().fractions_per_proof = 0;
         let without_boundary = parameters.proven_security_report();
-        assert!(without_boundary.udr.security_bits() > report.udr.security_bits());
+        assert!(without_boundary.unique.security_bits() > report.unique.security_bits());
     }
 
-    /// Where the lookup round binds in list decoding, charging its list size moves the proximity
-    /// parameter and lowers the level that Plonky3's unscaled composition reports.
+    /// At m = 6 the query bound reaches 91.38 bits. At m = 7 the lookup bound falls to
+    /// 91.23 bits and decreases thereafter. Omitting its list loss would give 95 bits.
     #[test]
     fn proven_security_charges_the_list_size_to_the_lookup_round() {
         let mut parameters = deployed_parameters(20, 0);
         parameters.pcs = PcsParams::new(3, 2, 7, 66).unwrap();
         parameters.grinding = grinding(31, 31, 0);
-        let (unscaled, _) = plonky3_proven_report(&parameters);
         let report = parameters.proven_security_report();
-        assert_eq!(unscaled.security_bits() as u32, 95);
-        assert_eq!(unscaled.ldr.as_ref().unwrap().binding().label, LOOKUP_LABEL);
+        assert_eq!(report.unique.lookup.unwrap() as u32, 95);
+        let (decoding, round, bits) = report.binding();
+        assert_eq!(decoding, Decoding::List { m: 6 });
+        assert_eq!(round, Round::FriQuery);
+        assert!((bits - 91.37850365028423).abs() < 1e-10);
         assert_eq!(parameters.proven_security_level(), 91);
-        assert!(report.security_bits() < unscaled.security_bits());
     }
 
-    /// Where the lookup round cannot bind, the per-candidate composition must reproduce
-    /// Plonky3's own report: the same regimes, proximity parameter, and every other term.
+    /// The deployed preset is query-limited in both regimes. Evaluate the agreement
+    /// probabilities directly at the largest admissible multiplicity for each height.
     #[test]
-    fn proven_security_matches_plonky3_where_the_lookup_round_does_not_bind() {
-        for log_max_height in [6, 8, 20, 29] {
-            let parameters = deployed_parameters(log_max_height, 0);
-            let (expected, lookup_bits) = plonky3_proven_report(&parameters);
-            let report = parameters.proven_security_report();
-            assert_eq!(report.security_bits(), expected.security_bits());
-            let regimes = [(&report.udr, &expected.udr)]
-                .into_iter()
-                .chain(report.ldr.as_ref().zip(expected.ldr.as_ref()));
-            assert_eq!(report.ldr.is_some(), expected.ldr.is_some());
-            for (actual, expected) in regimes {
-                assert_eq!(actual.regime, expected.regime);
-                assert_ne!(actual.binding().label, LOOKUP_LABEL);
-                for (actual, expected) in actual.terms().iter().zip(expected.terms()) {
-                    assert_eq!(actual.label, expected.label);
-                    if actual.label == LOOKUP_LABEL {
-                        assert!(actual.bits.bits() <= lookup_bits);
-                    } else {
-                        assert_eq!(actual.bits, expected.bits);
-                    }
-                }
+    fn deployed_proven_bounds_match_query_probabilities() {
+        for (log_height, m) in [(6, 32), (8, 128), (20, 1000), (29, 1000)] {
+            let report = deployed_parameters(log_height, 0).proven_security_report();
+            let list = report.list.unwrap();
+            assert_eq!(list.m, m);
+            let height = (1u64 << log_height) as f64;
+            let unique_agreement = (1.0 + (height + 2.0) / (8.0 * height)) / 2.0;
+            let list_agreement = (1.0 + 0.5 / m as f64) / 8.0_f64.sqrt();
+            for (bounds, agreement) in
+                [(report.unique, unique_agreement), (list.bounds, list_agreement)]
+            {
+                let expected = 17.0 - 27.0 * agreement.log2();
+                assert_eq!(bounds.binding_term().0, Round::FriQuery);
+                assert!((bounds.security_bits() - expected).abs() < 1e-10);
             }
         }
-    }
-
-    /// Plonky3's composition with the lookup term applied unchanged in both regimes, and that
-    /// term's bits.
-    fn plonky3_proven_report(
-        parameters: &ProofSecurityParameters,
-    ) -> (p3_security::SecurityReport, f64) {
-        use p3_security::{GrindingSites, StarkAirParams, fri::FriRegime};
-
-        let pcs = parameters.pcs;
-        let grinding = parameters.grinding.pcs();
-        let log_height = usize::from(parameters.log_max_height);
-        let log_arity = usize::from(pcs.log_folding_arity());
-        let num_rounds = log_height
-            .saturating_sub(usize::from(pcs.log_final_degree()))
-            .div_ceil(log_arity);
-        let fri = FriRegime {
-            log_blowup: usize::from(pcs.log_blowup()),
-            num_queries: pcs.num_queries(),
-            log_final_poly_len: (log_height + usize::from(pcs.log_blowup()))
-                .saturating_sub(num_rounds * log_arity),
-            max_log_arity: if num_rounds == 0 { 0 } else { log_arity },
-            commit_pow_bits: grinding.folding().uniform_bits().expect("uniform FRI grinding"),
-            query_pow_bits: grinding.query(),
-        };
-        let air = StarkAirParams {
-            num_constraints: parameters.air.num_composed_constraints as usize,
-            max_constraint_degree: parameters.air.max_constraint_degree as usize,
-            num_quotient_chunks: parameters.air.num_quotient_chunks as usize,
-            max_combo: NUM_OOD_POINTS as usize,
-        };
-        let shape = p3_security::InstanceShape {
-            log_trace_length: log_height,
-            modulus_bits: 125,
-            collision_resistance: parameters.hash_fn.collision_resistance() as usize,
-            num_batched_functions: parameters.air.num_deep_terms as usize,
-        };
-        let lookup_bits = parameters.conjectured_security_report().lookup.unwrap().as_f64();
-        let lookup =
-            [p3_security::SecurityTerm::new(LOOKUP_LABEL, ErrorBits::from_log2(lookup_bits))];
-        let grinding = GrindingSites {
-            out_of_domain: parameters.grinding.ood(),
-            batch_combination: grinding.deep(),
-            ..GrindingSites::NONE
-        };
-        let report =
-            p3_security::stark::proven_security_report(&fri, &air, &shape, &lookup, &grinding);
-        (report, lookup_bits)
     }
 
     /// A trace too short to admit a list-decoding proximity parameter still has a UDR report.
@@ -290,8 +221,8 @@ mod tests {
     fn proven_security_falls_back_to_unique_decoding() {
         let parameters = deployed_parameters(1, 0);
         let report = parameters.proven_security_report();
-        assert!(report.ldr.is_none());
-        assert_eq!(report.security_bits(), report.udr.security_bits());
+        assert!(report.list.is_none());
+        assert_eq!(report.security_bits(), report.unique.security_bits());
         assert!(parameters.proven_security_level() > 0);
     }
 

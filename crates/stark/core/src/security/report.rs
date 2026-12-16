@@ -85,3 +85,60 @@ impl RoundBounds<FixedBits> {
         self.binding_term().1.whole_bits()
     }
 }
+
+impl RoundBounds<f64> {
+    pub(super) const ZERO: Self = Self::zero(0.0);
+
+    /// The first round attaining the minimum security bound.
+    pub fn binding_term(&self) -> (Round, f64) {
+        self.terms()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("composition is always present")
+    }
+
+    /// Security in bits for this decoding regime.
+    pub fn security_bits(&self) -> f64 {
+        self.binding_term().1
+    }
+}
+
+/// Decoding regime used to obtain a proven security bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum Decoding {
+    Unique,
+    List { m: usize },
+}
+
+/// Strongest list-decoding bound and the multiplicity used in every round.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ListDecodingReport {
+    pub m: usize,
+    pub bounds: RoundBounds<f64>,
+}
+
+/// Proven bounds under the commitment and Fiat-Shamir assumptions.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ProvenSecurityReport {
+    pub unique: RoundBounds<f64>,
+    /// Absent if the domain admits no list-decoding multiplicity.
+    pub list: Option<ListDecodingReport>,
+}
+
+impl ProvenSecurityReport {
+    /// The stronger regime, its binding round and the bound in bits. Unique decoding wins ties.
+    pub fn binding(&self) -> (Decoding, Round, f64) {
+        let (round, bits) = self.unique.binding_term();
+        if let Some(list) = self.list {
+            let (list_round, list_bits) = list.bounds.binding_term();
+            if list_bits > bits {
+                return (Decoding::List { m: list.m }, list_round, list_bits);
+            }
+        }
+        (Decoding::Unique, round, bits)
+    }
+
+    /// Security of the stronger complete decoding bound.
+    pub fn security_bits(&self) -> f64 {
+        self.binding().2
+    }
+}

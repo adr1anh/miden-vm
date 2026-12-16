@@ -3408,6 +3408,7 @@ name = "miden-stark"
 version = "1.0.0-rc.3"
 dependencies = [
  "criterion",
+ "libm",
  "miden-core",
  "miden-crypto",
  "miden-utils-sync",

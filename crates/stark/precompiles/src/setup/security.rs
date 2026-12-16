@@ -144,19 +144,9 @@ mod tests {
             air: miden_air::vm::security::AIR_SHAPE,
             ..pvm
         };
-        let pvm_report: ProvenSecurityReport = pvm.proven_security_report();
-        let mvm_report = mvm.proven_security_report();
-        let batch_bits = |report: &ProvenSecurityReport| {
-            report
-                .udr
-                .terms()
-                .iter()
-                .find(|term| term.label == "batch-combination")
-                .unwrap()
-                .bits
-                .bits()
-        };
-        assert!(batch_bits(&pvm_report) < batch_bits(&mvm_report));
+        let pvm_bits = pvm.proven_security_report().unique.deep_composition.unwrap();
+        let mvm_bits = mvm.proven_security_report().unique.deep_composition.unwrap();
+        assert!(pvm_bits < mvm_bits);
         assert_eq!(pvm.proven_security_level(), 57);
     }
 
