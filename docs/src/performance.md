@@ -61,6 +61,32 @@ The following runs use 128 Blake3 calls (828,632 VM cycles, padded to 2<sup>20</
 Execution % is execution time divided by proving time. Implied frequency is the padded VM cycle
 count (2<sup>20</sup> = 1,048,576 for these runs) divided by proving time, reported in KHz.
 
+## Prover performance with ZK blinding
+
+On an Apple M5 Max, blinding increased the median time to prove 128 Blake3 calls by 5.8% with
+one Rayon worker and 16.5% with 18 workers. Both Eidos proof modes used the same build and
+inputs. The single-worker rows cover 2, 8, 32, and 128 calls. Times and proof sizes are medians
+of five samples after one warmup proof per row.
+
+| Padded VM cycles | Workers | Proof    | Execution time | Proving time | RAM consumed | Proof size |
+| ---------------- | :-----: | :------: | :------------: | :----------: | :----------: | :--------: |
+| 2<sup>14</sup>   | 1       | Ordinary | 6.61 ms        | 0.83 sec     | 0.43 GiB     | 153.5 KiB  |
+| 2<sup>14</sup>   | 1       | Blinded  | 6.62 ms        | 1.03 sec     | 0.50 GiB     | 166.8 KiB  |
+| 2<sup>16</sup>   | 1       | Ordinary | 6.78 ms        | 1.92 sec     | 0.79 GiB     | 153.7 KiB  |
+| 2<sup>16</sup>   | 1       | Blinded  | 6.74 ms        | 2.04 sec     | 0.92 GiB     | 166.7 KiB  |
+| 2<sup>18</sup>   | 1       | Ordinary | 7.27 ms        | 6.92 sec     | 2.34 GiB     | 169.5 KiB  |
+| 2<sup>18</sup>   | 1       | Blinded  | 7.22 ms        | 7.41 sec     | 2.65 GiB     | 185.6 KiB  |
+| 2<sup>20</sup>   | 1       | Ordinary | 8.95 ms        | 28.09 sec    | 7.41 GiB     | 191.7 KiB  |
+| 2<sup>20</sup>   | 1       | Blinded  | 8.90 ms        | 29.72 sec    | 8.80 GiB     | 206.8 KiB  |
+| 2<sup>20</sup>   | 18      | Ordinary | 10.33 ms       | 2.92 sec     | 9.82 GiB     | 189.9 KiB  |
+| 2<sup>20</sup>   | 18      | Blinded  | 10.66 ms       | 3.40 sec     | 11.96 GiB    | 206.1 KiB  |
+
+The blinded preset uses 29 queries instead of 27 and checks the proof before returning it.
+Proving time includes this check. The benchmark verifies every proof separately outside the
+timer.
+
+Blinding leaves the public inputs, trace heights, and per-AIR LogUp sums visible.
+
 ## Reproducing the results
 
 Run these commands from the workspace root:
@@ -78,3 +104,16 @@ and verifies every proof. Report median execution and proving times and median p
 
 Execution time measures the fast interpreter. Proving time includes trace generation but excludes
 witness construction. RAM consumed is peak process memory.
+
+To compare ordinary and blinded proofs, run the same command with and without `--zk`.
+For example, the 18-worker comparison on macOS uses two separate processes.
+
+```bash
+/usr/bin/time -l target/optimized/vm-performance --hash eidos --threads 18 --iterations 128 --samples 5
+/usr/bin/time -l target/optimized/vm-performance --hash eidos --threads 18 --iterations 128 --samples 5 --zk
+```
+
+The JSON field `proof_mode` is `clear` for ordinary proofs and `blinded` for blinded proofs.
+Report the median of each field across samples (`execute_ms`, `prove_ms`, and `proof_bytes`).
+For RAM, divide the maximum resident set size in bytes from `/usr/bin/time -l` by 2<sup>30</sup>
+to get GiB.
