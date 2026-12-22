@@ -2,9 +2,13 @@
 
 use miden_air::vm::{config, security::COMMITMENT_ALIGNMENT};
 use miden_core::proof::HashFunction;
+use miden_stark::recursive::SecurityDescriptor;
 use miden_vm_stark::security;
 
-use crate::support::security::raw_estimator_inputs;
+use crate::{
+    helpers::masm_push_word,
+    support::security::{DESCRIPTOR_OPENING_BUDGET, NUM_QUERIES_MIN},
+};
 
 fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     security::proof_security_parameters(
@@ -34,15 +38,17 @@ fn deployed_preset_selects_the_complete_list_decoding_bound() {
     let parameters = vm_parameters(20);
     assert_eq!(parameters.proven_security_level(), 57);
 
+    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
+    let digest = descriptor.commitment();
     let source = "
         use miden::core::stark::security
         begin
             exec.security::compute_proven_security_level
         end
     ";
-    let (output, _) = build_test!(source, &raw_estimator_inputs(&parameters))
-        .execute_for_output()
-        .expect("proven estimator execution failed");
+    let mut test = build_test!(source, &<[u64; 4]>::from(digest));
+    test.advice_inputs = test.advice_inputs.with_map([(digest, descriptor.to_elements().to_vec())]);
+    let (output, _) = test.execute_for_output().expect("proven estimator execution failed");
     assert_eq!(output.stack.get_num_elements(1)[0].as_canonical_u64(), 57);
 }
 
@@ -70,8 +76,8 @@ fn check_estimators(
     for (params, &(level, _)) in parameters.iter().zip(&results) {
         check_level(params, level);
     }
-    // The blinded search adjusts the query rate for the expanded dimension and can follow
-    // a different probe path.
+    // Both budgets include opening the 32-felt descriptor. The blinded search also adjusts
+    // the query rate for the expanded dimension and can follow a different probe path.
     assert!(!results.is_empty());
     for (blinded, budget) in [(false, 2_250), (true, 2_350)] {
         if let Some((params, &(_, peak))) = parameters
@@ -81,7 +87,10 @@ fn check_estimators(
             .max_by_key(|(_, (_, cycles))| cycles)
         {
             println!("proven estimator peak: {peak} cycles for {params:?}");
-            assert!(peak < budget, "estimation took {peak} cycles: {params:?}");
+            assert!(
+                peak < budget + DESCRIPTOR_OPENING_BUDGET,
+                "estimation took {peak} cycles: {params:?}"
+            );
         }
     }
 }
@@ -89,14 +98,22 @@ fn check_estimators(
 fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<(u64, u64)> {
     use std::fmt::Write;
 
-    use miden_core::Felt;
+    use miden_core::{Felt, chiplets::hasher, program::domain::SECURITY_DESCRIPTOR};
     use miden_processor::ContextId;
 
     let mut source = String::from("use miden::core::stark::security\nbegin\n");
+    let mut entries = Vec::with_capacity(parameters.len());
     for (index, parameters) in parameters.iter().enumerate() {
-        for value in raw_estimator_inputs(parameters).into_iter().rev() {
-            writeln!(source, "push.{value}").unwrap();
-        }
+        // The arithmetic sweep includes counts below the verifier minimum. Use the native
+        // encoding for the shape, then set the synthetic query count before committing.
+        let mut shape = *parameters;
+        let queries = shape.protocol_params.num_queries;
+        shape.protocol_params.num_queries = queries.max(NUM_QUERIES_MIN as u32);
+        let mut record = SecurityDescriptor::try_from(&shape).unwrap().to_elements();
+        record[0] = Felt::from_u32(queries);
+        let digest = hasher::hash_elements_in_domain(&record, SECURITY_DESCRIPTOR);
+        entries.push((digest, record.to_vec()));
+        writeln!(source, "{}", masm_push_word(&digest)).unwrap();
         let address = 3 * index;
         writeln!(source, "clk mem_store.{}", address + 1).unwrap();
         writeln!(source, "exec.security::compute_proven_security_level mem_store.{address}")
@@ -104,9 +121,9 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
         writeln!(source, "clk mem_store.{}", address + 2).unwrap();
     }
     source.push_str("end");
-    let (output, _) = build_test!(source.as_str(), &[])
-        .execute_for_output()
-        .expect("proven estimator matrix execution failed");
+    let mut test = build_test!(source.as_str(), &[]);
+    test.advice_inputs = test.advice_inputs.with_map(entries);
+    let (output, _) = test.execute_for_output().expect("proven estimator matrix execution failed");
     (0..parameters.len())
         .map(|index| {
             let read = |address| {

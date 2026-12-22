@@ -6,8 +6,8 @@ use super::{
     EXAMPLE_FIB_SMALL, fib_stack_inputs, generate_recursive_verifier_data, vm_verify_proof_program,
 };
 use crate::support::security::{
-    LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
-    packed_height,
+    DESCRIPTOR_OPENING_BUDGET, LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX,
+    PVM_LOG_HEIGHT_MIN, descriptor_entry, estimator_test,
 };
 
 #[test]
@@ -91,10 +91,26 @@ fn run_sweep_grid(adapter: &str, push_args: &str, outer_bound: u64, inner_bound:
     let source = format!(
         "
         use miden::core::stark::security
+        use miden::core::stark::security_descriptor
+        use {{
+            SECURITY_DESCRIPTOR_PTR, LOG_BLOWUP_PTR, AUXILIARY_POW_BITS_PTR,
+            NUM_COMPOSED_CONSTRAINTS_PTR, NUM_LOOKUP_BOUNDARY_TERMS_PTR,
+        }} from miden::core::stark::constants
 
-        {adapter}
+        # Reuse a fresh, zero-initialized ordinary descriptor across the grid.
+        # The suffix and remaining grinding fields stay zero throughout.
+        proc estimate
+            {adapter}
+            mem_store.AUXILIARY_POW_BITS_PTR
+            mem_storew_le.NUM_COMPOSED_CONSTRAINTS_PTR dropw
+            push.0 movdn.3 mem_storew_le.NUM_LOOKUP_BOUNDARY_TERMS_PTR dropw
+            mem_storew_le.SECURITY_DESCRIPTOR_PTR dropw
+            push.SECURITY_DESCRIPTOR_PTR exec.security_descriptor::commit
+            exec.security::compute_conjectured_security_level
+        end
 
         begin
+            push.0.4.7.3 mem_storew_le.LOG_BLOWUP_PTR dropw
             push.0
             dup push.{outer_bound} u32lt
             while.true
@@ -149,7 +165,6 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
 
     let adapter = format!(
         "
-        proc estimate
             movup.5 add.{core_boundary_terms}
             movup.5 swap
             push.{fractions_per_row} swap
@@ -158,8 +173,6 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
             push.{max_constraint_degree}
             push.{num_composed_constraints}
             push.{lookup_pow_bits}
-            exec.security::compute_conjectured_security_level
-        end
         ",
         lookup_pow_bits = vm_metadata::LOOKUP_POW_BITS,
         max_message_width = vm_metadata::LOOKUP_SHAPE.max_message_width,
@@ -191,6 +204,8 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
     }
 }
 
+/// Raw estimator inputs for boundary tests, including invalid values that the checked
+/// native descriptor cannot represent.
 #[derive(Copy, Clone)]
 struct SecurityDescriptor {
     lookup_pow_bits: u64,
@@ -208,7 +223,7 @@ struct SecurityDescriptor {
 }
 
 impl SecurityDescriptor {
-    fn from_stack(fields: [u64; 12]) -> Self {
+    fn from_fields(fields: [u64; 12]) -> Self {
         Self {
             lookup_pow_bits: fields[0],
             num_composed_constraints: fields[1],
@@ -225,7 +240,7 @@ impl SecurityDescriptor {
         }
     }
 
-    fn into_stack(self) -> [u64; 12] {
+    fn into_fields(self) -> [u64; 12] {
         [
             self.lookup_pow_bits,
             self.num_composed_constraints,
@@ -267,7 +282,7 @@ fn vm_security_descriptor(
             vm_metadata::FIXED_LOOKUP_ERROR_TERMS + num_kernel_procedures,
         ),
     }
-    .into_stack()
+    .into_fields()
 }
 
 /// Computes the native whole-bit level for a synthetic descriptor.
@@ -327,11 +342,117 @@ fn run_estimator_for_layout(
             exec.security::compute_conjectured_security_level
         end
     ";
-    let mut fields = descriptor.into_stack();
-    fields[7] = packed_height(descriptor.log_max_height, layout);
-    build_test!(source, &fields)
+    estimator_test(source, descriptor.into_fields(), layout, &[])
         .execute_for_output()
         .map(|(output, _)| output.stack.get_num_elements(1)[0].as_canonical_u64())
+}
+
+#[test]
+fn descriptor_round_trip_preserves_all_four_blocks() {
+    use miden_core::Felt;
+
+    use crate::helpers::{masm_store_felts, read_memory_felt, read_memory_word};
+
+    for layout in [0, 2] {
+        let fields = vm_security_descriptor(29, 17, 12, 4, 16, 3);
+        let (digest, record) = descriptor_entry(fields, layout);
+        let source = format!(
+            "
+            use miden::core::stark::security_descriptor
+            begin
+                {}
+                push.123 mem_store.63 push.456 mem_store.96
+                push.0 exec.security_descriptor::commit
+                mem_storew_le.32
+                push.64 movdn.4 exec.security_descriptor::open
+            end
+            ",
+            masm_store_felts(&record, 0)
+        );
+        let (output, _) = build_test!(source.as_str(), &[]).execute_for_output().unwrap();
+        assert_eq!(read_memory_word(&output, 32), digest);
+        for (i, &felt) in record.iter().enumerate() {
+            assert_eq!(read_memory_felt(&output, 64 + i as u32), felt);
+        }
+        assert_eq!(read_memory_felt(&output, 63), Felt::from_u32(123));
+        assert_eq!(read_memory_felt(&output, 96), Felt::from_u32(456));
+    }
+}
+
+#[test]
+fn estimators_authenticate_the_entire_descriptor_before_grading() {
+    use miden_core::Felt;
+
+    let fields = vm_security_descriptor(29, 16, 12, 4, 16, 3);
+    let (digest, preimage) = descriptor_entry(fields, 2);
+    let stack: [u64; 4] = digest.into();
+    for bound in ["conjectured", "proven"] {
+        let source = format!(
+            "begin exec.::miden::core::stark::security::compute_{bound}_security_level end"
+        );
+        let make_test = |record| {
+            let mut test = build_test!(source.as_str(), &stack);
+            test.advice_inputs = test.advice_inputs.with_map([(digest, record)]);
+            test
+        };
+        make_test(preimage.clone()).execute_for_output().unwrap();
+        assert!(build_test!(source.as_str(), &stack).execute_for_output().is_err());
+
+        // A changed field must fail authentication even if it would also fail a shape check.
+        for index in 0..preimage.len() {
+            let mut changed = preimage.clone();
+            changed[index] += Felt::ONE;
+            expect_assert_error_code_from_msg!(
+                make_test(changed),
+                "security descriptor commitment mismatch"
+            );
+        }
+        for len in [31, 33] {
+            let mut changed = preimage.clone();
+            changed.resize(len, Felt::ZERO);
+            expect_assert_error_code_from_msg!(
+                make_test(changed),
+                "invalid security descriptor length"
+            );
+        }
+    }
+}
+
+#[test]
+fn estimators_reject_noncanonical_parameters_even_with_a_matching_digest() {
+    use miden_core::{Felt, chiplets::hasher, program::domain::SECURITY_DESCRIPTOR};
+
+    let fields = vm_security_descriptor(29, 16, 12, 4, 16, 3);
+    for (layout, index, message) in [
+        (0, 4, "unsupported log blowup"),
+        (0, 5, "unsupported log final degree"),
+        (0, 6, "unsupported folding arity"),
+        (0, 7, "explicit fold schedules are unsupported"),
+        (0, 8, "lookup grinding must be zero"),
+        (0, 9, "constraint composition grinding must be zero"),
+        (0, 10, "OOD grinding must be zero"),
+        (0, 11, "uniform grinding requires an empty schedule"),
+        (0, 12, "ordinary proofs require zero extra coefficients"),
+        (0, 13, "ordinary proofs require zero salt width"),
+        (2, 12, "unsupported extra coefficient count"),
+        (2, 13, "unsupported salt width"),
+        (2, 14, "nonzero descriptor padding"),
+        (0, 19, "nonzero descriptor padding"),
+        (2, 23, "nonzero descriptor padding"),
+    ] {
+        let (_, mut changed) = descriptor_entry(fields, layout);
+        changed[index] += Felt::ONE;
+        let digest = hasher::hash_elements_in_domain(&changed, SECURITY_DESCRIPTOR);
+        let stack: [u64; 4] = digest.into();
+        for bound in ["conjectured", "proven"] {
+            let source = format!(
+                "begin exec.::miden::core::stark::security::compute_{bound}_security_level end"
+            );
+            let mut test = build_test!(source.as_str(), &stack);
+            test.advice_inputs = test.advice_inputs.with_map([(digest, changed.clone())]);
+            expect_assert_error_code_from_msg!(test, message);
+        }
+    }
 }
 
 #[test]
@@ -371,33 +492,28 @@ fn blinded_layout_accounts_for_rate_and_deep_mask() {
 }
 
 #[test]
-fn estimators_check_packed_height_and_raw_deep_terms() {
+fn estimators_check_layout_height_and_raw_deep_terms() {
     for bound in ["conjectured", "proven"] {
         let source = format!(
             "begin exec.::miden::core::stark::security::compute_{bound}_security_level end"
         );
-        let mut fields = vm_security_descriptor(29, 17, 12, 4, 16, 0);
-        // Dividing the packed value by 256 must leave exactly 0 or 2 in the quotient.
-        for (packed, message) in [
-            (16 + (1 << 8), "unsupported security descriptor layout"),
-            (16 + (2 << 8) + (1 << 16), "unsupported security descriptor layout"),
-            (29 + (2 << 8), "blinded log trace height exceeds the estimator envelope"),
+        for (layout, height, message) in [
+            (1, 16, "unsupported security descriptor layout"),
+            (2 + (1 << 32), 16, "unsupported security descriptor layout"),
+            (2, 29, "blinded log trace height exceeds the estimator envelope"),
         ] {
-            fields[7] = packed;
-            expect_assert_error_code_from_msg!(build_test!(source.as_str(), &fields), message);
+            let fields = vm_security_descriptor(29, 17, 12, 4, height, 0);
+            let test = estimator_test(&source, fields, layout, &[]);
+            expect_assert_error_code_from_msg!(test, message);
         }
-        fields[7] = 16 + (1 << 32);
-        assert!(build_test!(source.as_str(), &fields).execute_for_output().is_err());
-
-        // Check the raw count before adding the mask term in the blinded layout.
+        let mut fields = vm_security_descriptor(29, 17, 12, 4, 16, 0);
         for layout in [0, 2] {
-            fields[7] = packed_height(16, layout);
             for (count, message) in [
                 (0, "num_deep_terms must be positive"),
                 (8193, "num_deep_terms exceeds the estimator envelope"),
             ] {
                 fields[3] = count;
-                let test = build_test!(source.as_str(), &fields);
+                let test = estimator_test(&source, fields, layout, &[]);
                 expect_assert_error_code_from_msg!(test, message);
             }
         }
@@ -706,8 +822,6 @@ fn common_security_estimator_preserves_the_caller_stack() {
 
     let descriptor = vm_security_descriptor(27, 17, 12, 4, 22, 255);
     let caller_values = [91_001, 91_002, 91_003, 91_004];
-    let mut inputs = descriptor.to_vec();
-    inputs.extend(caller_values);
 
     let source = "
         use miden::core::stark::security
@@ -719,7 +833,9 @@ fn common_security_estimator_preserves_the_caller_stack() {
         u64::from(security::testing::conjectured_security_level(27, 17, 12, 4, 22, 255));
     let mut expected = vec![expected_level];
     expected.extend(caller_values);
-    let claim = build_test!(source, &inputs).execute().expect("the estimator must execute");
+    let claim = estimator_test(source, descriptor, 0, &caller_values)
+        .execute()
+        .expect("the estimator must execute");
     let actual: Vec<u64> = claim
         .stack_outputs()
         .get_num_elements(expected.len())
@@ -820,17 +936,17 @@ fn security_level_threshold_rejects_below_target() {
 
     // The deployed preset at a height below the lookup/query crossover computes to exactly the
     // target: the threshold assert must pass.
-    let at = build_test!(source.as_str(), &vm_security_descriptor(27, 17, 12, 4, 18, 0));
+    let at = estimator_test(&source, vm_security_descriptor(27, 17, 12, 4, 18, 0), 0, &[]);
     at.execute_for_output().expect("an at-target level must be accepted");
 
     // Fewer queries and less grinding computes a level below the target: the threshold assert
     // must fail.
-    let below = build_test!(source.as_str(), &vm_security_descriptor(22, 16, 12, 4, 20, 0));
+    let below = estimator_test(&source, vm_security_descriptor(22, 16, 12, 4, 20, 0), 0, &[]);
     assert!(below.execute_for_output().is_err(), "a below-target level must be rejected");
 
     // The same preset at the maximum supported height falls below the target on the lookup round
     // alone. This is why the computed level cannot be a property of the parameters by themselves.
-    let tall = build_test!(source.as_str(), &vm_security_descriptor(27, 17, 12, 4, 29, 0));
+    let tall = estimator_test(&source, vm_security_descriptor(27, 17, 12, 4, 29, 0), 0, &[]);
     assert!(tall.execute_for_output().is_err(), "a below-target level must be rejected");
 }
 
@@ -903,7 +1019,6 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
 
     let adapter = format!(
         "
-        proc estimate
             movup.4
             push.{fractions_per_row}
             push.{boundary_terms}
@@ -912,8 +1027,6 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
             push.{max_constraint_degree}
             push.{num_composed_constraints}
             push.{lookup_pow_bits}
-            exec.security::compute_conjectured_security_level
-        end
         ",
         lookup_pow_bits = security::testing::LOOKUP_POW_BITS,
         max_message_width = security::testing::LOOKUP_SHAPE.max_message_width,
@@ -955,7 +1068,7 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
 /// Runs the estimator over a grid of synthetic descriptors in one VM execution, varying two
 /// descriptor fields, and checks every cell's returned minimum against the native estimator.
 ///
-/// Field indices follow the descriptor order (0 = `lookup_pow_bits` .. 11 =
+/// Field indices follow the synthetic fixture order (0 = `lookup_pow_bits` .. 11 =
 /// `folding_pow_bits`). Fields are pushed deepest-first, so when descriptor index `i`
 /// is pushed, `11 - i` values already sit above the loop counters.
 fn synthetic_sweep(
@@ -963,7 +1076,7 @@ fn synthetic_sweep(
     (outer_field, outer_start, outer_bound): (usize, u64, u64),
     (inner_field, inner_start, inner_bound): (usize, u64, u64),
 ) {
-    let fields = template.into_stack();
+    let fields = template.into_fields();
     let push_args = (0..12)
         .rev()
         .map(|i| {
@@ -979,18 +1092,13 @@ fn synthetic_sweep(
         .collect::<Vec<_>>()
         .join(" ");
 
-    let adapter = "
-        proc estimate
-            exec.security::compute_conjectured_security_level
-        end
-    ";
-    let levels = run_sweep_grid(adapter, &push_args, outer_bound, inner_bound);
+    let levels = run_sweep_grid("", &push_args, outer_bound, inner_bound);
     for outer in 0..outer_bound {
         for inner in 0..inner_bound {
             let mut descriptor_fields = fields;
             descriptor_fields[outer_field] = outer_start + outer;
             descriptor_fields[inner_field] = inner_start + inner;
-            let descriptor = SecurityDescriptor::from_stack(descriptor_fields);
+            let descriptor = SecurityDescriptor::from_fields(descriptor_fields);
 
             let masm = levels[(outer * inner_bound + inner) as usize];
             assert_eq!(
@@ -1095,7 +1203,7 @@ fn proven_security_estimator_rejects_invalid_descriptors() {
         let mut descriptor = baseline;
         descriptor[field] = invalid;
         assert!(
-            build_test!(source, &descriptor).execute_for_output().is_err(),
+            estimator_test(source, descriptor, 0, &[]).execute_for_output().is_err(),
             "invalid descriptor field {field}={invalid} must trap"
         );
     }
@@ -1103,7 +1211,7 @@ fn proven_security_estimator_rejects_invalid_descriptors() {
         let mut descriptor = baseline;
         descriptor[field] = 1 << 32;
         assert!(
-            build_test!(source, &descriptor).execute_for_output().is_err(),
+            estimator_test(source, descriptor, 0, &[]).execute_for_output().is_err(),
             "non-u32 descriptor field {field} must trap"
         );
     }
@@ -1125,10 +1233,8 @@ fn proven_security_estimator_cycles_and_caller_state() {
         (2, 29, 17, 12, 4, 6),
         (2, 150, 31, 0, 0, 28),
     ] {
-        let mut inputs =
-            vm_security_descriptor(queries, query_pow, deep_pow, folding_pow, height, 255).to_vec();
-        inputs[7] = packed_height(inputs[7], layout);
-        inputs.extend(caller_values);
+        let descriptor =
+            vm_security_descriptor(queries, query_pow, deep_pow, folding_pow, height, 255);
         for estimator in ["compute_conjectured_security_level", "compute_proven_security_level"] {
             let source = format!(
                 "
@@ -1141,7 +1247,7 @@ fn proven_security_estimator_cycles_and_caller_state() {
                 end
             "
             );
-            let (output, _) = build_test!(source.as_str(), &inputs)
+            let (output, _) = estimator_test(&source, descriptor, layout, &caller_values)
                 .execute_for_output()
                 .expect("the security estimator must execute");
             let actual: Vec<u64> =
@@ -1156,13 +1262,14 @@ fn proven_security_estimator_cycles_and_caller_state() {
             };
             assert_eq!(read(1024), 123456);
             let cycles = read(1) - read(0);
-            // Includes clock overhead. These descriptors take the UDR or M-endpoint shortcut.
-            // The proven matrix bounds the full search.
-            assert!(cycles < 1_600, "{estimator} consumed {cycles} cycles, layout {layout}");
+            // Includes descriptor authentication and clock overhead. These cases take the
+            // UDR or M-endpoint shortcut. The proven matrix bounds the full search.
+            let budget = 1_600 + DESCRIPTOR_OPENING_BUDGET;
             println!(
                 "{estimator}: layout={layout}, h={height}, queries={queries}, pow=({query_pow},{deep_pow},{folding_pow}), level={}, cycles={cycles}",
                 actual[0]
             );
+            assert!(cycles < budget, "{estimator} shortcut took {cycles} cycles, layout {layout}");
         }
     }
 }
