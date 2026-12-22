@@ -6,6 +6,11 @@
 # end in `_START`; other names are plain values.
 # See crates/lib/core/RECURSIVE_VERIFIER.md for layout ownership and maintenance rules.
 
+use {
+    BLINDED_REMAINDER_MAX_COEFFICIENTS,
+    REMAINDER_MAX_COEFFICIENTS,
+} from miden::core::pcs::fri::parameters
+
 # General constants
 pub const ROOT_UNITY = 1753635133440165772
 
@@ -13,6 +18,15 @@ pub const ROOT_UNITY = 1753635133440165772
 pub const LOG_BLOWUP_FACTOR = 3
 
 pub use {LOG_FINAL_DEGREE, FRI_FOLD_ARITY} from miden::core::pcs::fri::parameters
+
+# Native ProofLayout::Blinded. Ordinary proofs use tag zero.
+pub const BLINDED_LAYOUT = 2
+
+# The transcript binds the extra count at the full cap, even for a half-length remainder.
+pub const BLINDED_EXTRA_FINAL_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS - REMAINDER_MAX_COEFFICIENTS
+
+# Each private leaf ends in the salt word consumed by deep_queries.
+pub const BLINDED_SALT_WIDTH = 4
 
 # Maximum accepted query count, also bounding the backward FRI query allocation.
 pub const NUM_QUERIES_MAX = 150
@@ -172,30 +186,47 @@ pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 pub const DEEP_MASK_SCALE_PTR = 3223322760
 pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
 
-### Verified log capacity for lifted-domain math. One unused felt follows it to align
-### the transcript header for word loads and stores.
-pub const LOG_TRACE_LENGTH_PTR = 3223322762
+### Alignment padding before the security descriptor: 6 felts at 3223322762..3223322768.
 
-### The uniform FRI transcript header occupies three words, plus a fourth for blinded proofs.
-pub const PROOF_PARAMETERS_PTR = 3223322764
+### Felt offsets shared by the verifier and estimators opening a SecurityDescriptor in locals.
+pub const LOG_BLOWUP_OFFSET = 4
+pub const AUXILIARY_POW_BITS_OFFSET = 8
+pub const BLINDED_PARAMS_OFFSET = 12
+pub const NUM_COMPOSED_CONSTRAINTS_OFFSET = 24
+pub const NUM_LOOKUP_BOUNDARY_TERMS_OFFSET = 28
+pub const LOG_TRACE_LENGTH_OFFSET = 30
+pub const PROOF_LAYOUT_OFFSET = 31
+
+### SecurityDescriptor occupies four aligned Eidos blocks. Its first three blocks hold the
+### ProofParameters record in transcript order.
+pub const SECURITY_DESCRIPTOR_PTR = 3223322768
+pub const PROOF_PARAMETERS_PTR = SECURITY_DESCRIPTOR_PTR
 pub const NUM_QUERIES_PTR = PROOF_PARAMETERS_PTR
 pub const QUERY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 1
 pub const DEEP_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 2
 pub const FOLDING_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 3
-pub const LOG_BLOWUP_PTR = PROOF_PARAMETERS_PTR + 4
-pub const AUXILIARY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 8
-pub const BLINDED_PARAMS_PTR = PROOF_PARAMETERS_PTR + 12
+pub const LOG_BLOWUP_PTR = PROOF_PARAMETERS_PTR + LOG_BLOWUP_OFFSET
+pub const AUXILIARY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + AUXILIARY_POW_BITS_OFFSET
+pub const BLINDED_PARAMS_PTR = PROOF_PARAMETERS_PTR + BLINDED_PARAMS_OFFSET
+
+### The estimator block holds the relation's AIR and lookup bounds, the checked log capacity
+### used for lifted-domain math, and the layout tag (ordinary = 0, blinded = 2).
+pub const NUM_COMPOSED_CONSTRAINTS_PTR = SECURITY_DESCRIPTOR_PTR + NUM_COMPOSED_CONSTRAINTS_OFFSET
+pub const NUM_LOOKUP_BOUNDARY_TERMS_PTR = SECURITY_DESCRIPTOR_PTR + NUM_LOOKUP_BOUNDARY_TERMS_OFFSET
+pub const LOOKUP_FRACTIONS_PER_ROW_PTR = SECURITY_DESCRIPTOR_PTR + 29
+pub const LOG_TRACE_LENGTH_PTR = SECURITY_DESCRIPTOR_PTR + LOG_TRACE_LENGTH_OFFSET
+pub const PROOF_LAYOUT_PTR = SECURITY_DESCRIPTOR_PTR + PROOF_LAYOUT_OFFSET
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
 ### The verifier derives these maps from encoded heights, which include any trace repetition.
-pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
-pub const PROOF_ORDER_IDS_PTR = 3223322796
+pub const PROOF_ORDER_POSITIONS_PTR = 3223322800
+pub const PROOF_ORDER_IDS_PTR = 3223322816
 
 ### OOD dispatch storage: row pointer, packed destination/pipe pairs, then pipe-procedure digests.
 ### Occupies the rest of the generic frame, up to RELATION_STATE_START. Each generator checks
 ### its scatter plan fits this reservation, independently of the relation's AIR count.
-pub const OOD_SCATTER_TABLE_PTR = 3223322812
+pub const OOD_SCATTER_TABLE_PTR = 3223322832
 
 ## FRI
 ##

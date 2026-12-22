@@ -7,16 +7,17 @@ sidebar_position: 9
 
 ## Verifier contracts
 
-`C` is the commitment to the execution claim (program, kernel, input stack, output stack)
-and `D` is its deferred root. Each occupies one word.
+`C` is the commitment to the execution claim (program, kernel, input stack, output stack),
+`D` is its deferred root, and `S` is the commitment to the verified security descriptor.
+Each commitment and root occupies one word.
 
 | Procedure | Input stack | Output stack |
 | --- | --- | --- |
-| `sys::vm::verify_proof` | `[C, ...]` | `[security_descriptor(12), D, ...]` |
+| `sys::vm::verify_proof` | `[C, ...]` | `[S, D, ...]` |
 | `sys::pvm::request_proof` | `[D, ...]` | `[D, ...]` |
-| `sys::pvm::verify_proof` | `[D, ...]` | `[security_descriptor(12), ...]` |
-| `stark::security::compute_conjectured_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
-| `stark::security::compute_proven_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
+| `sys::pvm::verify_proof` | `[D, ...]` | `[S, ...]` |
+| `stark::security::compute_conjectured_security_level` | `[S, ...]` | `[level, ...]` |
+| `stark::security::compute_proven_security_level` | `[S, ...]` | `[level, ...]` |
 
 Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
 blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
@@ -27,31 +28,61 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers return twelve felts with `lookup_pow_bits` on top of the stack.
+Pass the word `S` returned by the verifier directly to either estimator. To use both
+estimators, duplicate it with `dupw` and consume the first result before the second call.
+The VM deferred root stays below the commitment.
 
-```text
-[lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
- max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- packed_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
+Each verifier stores the descriptor in the advice map under `S`. Each estimator retrieves
+it, checks the exact length, and recomputes the Eidos commitment before using any field.
+This saves eight stack slots per proof at the cost of hashing and an advice-map lookup.
+A caller-supplied digest alone cannot establish that a proof was verified.
+
+Eidos hashes all 32 felts in the `SECURITY_DESCRIPTOR` domain (version 2). The first
+24 felts hold the protocol parameters in transcript order, padded with zeros. The last
+eight hold the metadata used by the estimators.
+
+| Felt offsets | Contents |
+| --- | --- |
+| 0–3 | `num_queries`, `query_pow_bits`, `deep_pow_bits`, `folding_pow_bits` |
+| 4–7 | `log_blowup`, `log_final_degree`, `folding_arity`, `explicit_schedule` |
+| 8–11 | `auxiliary_pow_bits`, `composition_pow_bits`, `ood_pow_bits`, `schedule_len` |
+| 12–13 | `extra_final_coefficients`, `salt_width` (both zero for ordinary proofs) |
+| 14–23 | Zero padding |
+| 24–27 | `num_composed_constraints`, `max_constraint_degree`, `num_deep_terms`, `max_message_width` |
+| 28–31 | `num_lookup_boundary_terms`, `lookup_fractions_per_row`, `log_max_height`, `layout` |
+
+The recursive verifiers use uniform FRI grinding, so the explicit schedule flag and
+schedule length are zero. Auxiliary, composition and OOD grinding are also zero.
+Ordinary proofs absorb 12 parameter felts into the transcript. Blinded proofs absorb
+16, including the suffix word `[16, 4, 0, 0]`. The first felt allows 16 extra coefficients
+at the ordinary FRI remainder cap of 128. If folding leaves only 64 ordinary coefficients,
+the verifier allows eight extra coefficients. The second felt specifies four salt elements
+per private commitment leaf at either length.
+
+To inspect the fields directly, pass `[S, dst, ...]` to `stark::security_descriptor::open`.
+Reserve 32 writable felts at an address divisible by eight. The procedure authenticates the
+record against `S` as it writes it. Use the digest returned by a successful verifier invocation.
+
+In Rust, derive the same commitment and advice-map value from a successful native verification.
+For a PVM proof, use the outcome's `precompile_security_parameters()` when present.
+
+```rust,ignore
+use miden_stark::recursive::SecurityDescriptor;
+
+let outcome = verifier.verify(&claim, &proof)?;
+let descriptor = SecurityDescriptor::try_from(outcome.vm_security_parameters())?;
+let entry = (descriptor.commitment(), descriptor.to_elements().to_vec());
 ```
 
-Pass the descriptor unchanged to `compute_conjectured_security_level` or
-`compute_proven_security_level`. Both estimators rely on the parameters and layout
-checked by the verifier.
+Conversion checks compatibility with the recursive verifier. It cannot authenticate
+parameters constructed independently of verification.
 
-If you read the fields directly, the eighth felt is `log_max_height + 256 * layout`.
-Ordinary VM and PVM proofs have layout 0. Blinded VM proofs have layout 2. At log
-height 16 the two encodings are 16 and 528, respectively. The upper two bytes are zero.
-
-The recursive verifiers support uniform FRI grinding. Ordinary proofs absorb twelve
-parameter felts. Blinded proofs append the word `[16, 4, 0, 0]` to the transcript.
-The first felt allows 16 extra coefficients at the ordinary FRI remainder cap of 128.
-If folding leaves only 64 ordinary coefficients, the verifier allows eight extra
-coefficients. The second felt specifies four salt elements per private commitment leaf.
-
-For blinded proofs both estimators account for the larger FRI remainder and add one
-mask term to the raw `num_deep_terms`. The proven estimator also accounts for both
-openings in the blinded query rates and the higher degree of the out-of-domain identity.
+Both estimators check the FRI geometry, grinding mode, layout, blinded parameters, padding,
+and arithmetic bounds. They accept ordinary proofs (layout 0) and blinded VM proofs (layout 2).
+For blinded proofs, both account for the larger FRI remainder and add one mask term after
+checking the raw `num_deep_terms` count.
+The proven estimator also accounts for both openings in the blinded query rates and
+the higher degree of the out-of-domain identity.
 
 Check the returned bit count against your required minimum security target for each proof.
 The proven estimator selects the stronger complete
@@ -107,7 +138,7 @@ begin
     procref.vm::verify_proof exec.sys::build_proof_request_key
     adv.push_mapval dropw
     exec.vm::verify_proof
-    # => [security_descriptor(12), D, ...]
+    # => [S, D, ...]
 
     exec.security::compute_conjectured_security_level
     # => [level, D, ...]
@@ -117,7 +148,7 @@ begin
     # Request a proof for the root returned by the MVM verifier.
     exec.pvm::request_proof
     exec.pvm::verify_proof
-    # => [security_descriptor(12), ...]
+    # => [S, ...]
 
     exec.security::compute_conjectured_security_level
     u32lt.MIN_SECURITY_BITS assertz.err="PVM proof security is below the required minimum"

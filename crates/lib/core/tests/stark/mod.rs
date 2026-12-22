@@ -9,7 +9,10 @@ use miden_core::{
 };
 use miden_mast_package::Package;
 use miden_processor::{DefaultHost, Processor, Program, WitnessOutput};
-use miden_stark::{pcs::PcsParams, recursive::advice::security_parameter_words};
+use miden_stark::{
+    pcs::PcsParams,
+    recursive::{SecurityDescriptor, advice::security_parameter_words},
+};
 use miden_utils_testing::{
     Prover, Test,
     recursive_verifier::{VerifierData, generate_advice_inputs},
@@ -41,8 +44,6 @@ mod vm_scatter_bench;
 mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
-
-use crate::support::security::raw_estimator_inputs;
 
 // The VM proof stream starts with four security parameters, the layout tag, the deferred
 // root and the execution-dependent heights. And8Lookup has a fixed setup height.
@@ -131,8 +132,8 @@ fn stark_verifier_e2f4_blinded() {
         begin
             exec.vm::verify_proof
             trace.VERIFIER_RETURN
-            # Give each estimator a copy of the three descriptor words above D.
-            dupw.2 dupw.2 dupw.2
+            # Give each estimator a copy of the descriptor commitment above D.
+            dupw
             exec.security::compute_proven_security_level
             mem_store.0
             exec.security::compute_conjectured_security_level
@@ -142,7 +143,8 @@ fn stark_verifier_e2f4_blinded() {
     );
     let (test, verifier_stack) = traced_verifier_test(&honest, &consumer);
     let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
-    let mut expected = raw_estimator_inputs(parameters).to_vec();
+    let descriptor = SecurityDescriptor::try_from(parameters).unwrap();
+    let mut expected = <[u64; 4]>::from(descriptor.commitment()).to_vec();
     expected.extend([0; WORD_SIZE]);
     verifier_stack.assert_outputs_and_caller(&expected);
     assert_eq!(crate::helpers::read_memory_felt(&output, 0), Felt::from_u32(proven_bits));
@@ -535,10 +537,10 @@ fn request_consumer_source(bound: &str, target: u32) -> String {
             adv.push_mapval dropw
             # => [CLAIM_COMMITMENT]
 
-            # 3) Verify the claim; vm::verify_proof returns the common security descriptor followed
+            # 3) Verify the claim; vm::verify_proof returns the descriptor commitment followed
             #    by the deferred obligation.
             exec.vm::verify_proof
-            # => [security_descriptor(12), D]
+            # => [descriptor_digest(4), D]
 
             # 4) Compute the security level and enforce the consumer's threshold.
             exec.security::compute_{bound}_security_level
@@ -651,7 +653,7 @@ fn stark_verifier_e2f4_request_multi_proof() {
             dupw
             procref.vm::verify_proof exec.sys::build_proof_request_key
             adv.push_mapval dropw                        # => [CLAIM_COMMITMENT]
-            exec.vm::verify_proof                        # => [security_descriptor(12), D]
+            exec.vm::verify_proof                        # => [descriptor_digest(4), D]
             exec.security::compute_conjectured_security_level # => [level, D]
             u32lt.96 assertz.err=\"proof security level is below the accepted target\"
             # => [D]
@@ -679,7 +681,7 @@ fn vm_verify_proof_program() -> String {
 
         begin
             exec.vm::verify_proof
-            # => [security_descriptor(12), D, ...]
+            # => [descriptor_digest(4), D, ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -719,7 +721,8 @@ fn run_recursive_verifier(
     let order = ace_read_check::execute_and_check(&test, &data.proof_stream, &data.claim_advice);
     assert_eq!(order, expected_order_from_shape(data));
 
-    let mut expected = raw_estimator_inputs(&parameters).to_vec();
+    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
+    let mut expected = <[u64; 4]>::from(descriptor.commitment()).to_vec();
     expected.extend_from_slice(&data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT]);
     verifier_stack.assert_outputs_and_caller(&expected);
     order

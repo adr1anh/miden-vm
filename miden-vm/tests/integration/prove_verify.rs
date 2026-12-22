@@ -93,7 +93,7 @@ fn assert_recursive_verify(claim: &ExecutionClaim, proof: &ExecutionProof) {
             procref.vm::verify_proof exec.sys::build_proof_request_key
             adv.push_mapval dropw
             exec.vm::verify_proof
-            # => [security_descriptor, D]
+            # => [descriptor_digest(4), D]
             exec.sys::truncate_stack
         end
     ";
