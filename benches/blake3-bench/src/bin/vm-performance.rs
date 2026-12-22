@@ -22,6 +22,9 @@ struct Args {
     iterations: u32,
     #[arg(long, default_value = "eidos", value_parser = ["eidos", "blake3-256"])]
     hash: String,
+    /// Generate blinded VM proofs using fresh private randomness.
+    #[arg(long)]
+    zk: bool,
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     threads: u32,
     /// Measured proofs after one unmeasured warmup proof.
@@ -51,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hash = HashFunction::try_from(args.hash.as_str())?;
     let prover = Prover::new().with_hash_fn(hash);
     let verifier = Verifier::new();
+    let mut rng = args.zk.then(rand::rng);
 
     let trace = build_trace(execute_for_proving(&fixture));
     let shape = *trace.trace_len_summary();
@@ -67,24 +71,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let witness_ms = start.elapsed().as_secs_f64() * 1_000.0;
         let claim = witness.claim();
         assert_eq!(&output.stack, claim.stack_outputs());
+        if args.zk && witness.has_precompiles() {
+            return Err("blinded benchmarks require a workload without deferred precompiles".into());
+        }
 
         let start = Instant::now();
-        let proof = prover.prove_full(witness)?;
+        let proof = match rng.as_mut() {
+            Some(rng) => prover.prove_zk(witness, rng)?,
+            None => prover.prove_full(witness)?.into(),
+        };
         let prove_ms = start.elapsed().as_secs_f64() * 1_000.0;
 
         let start = Instant::now();
         let outcome = verifier.verify(&claim, &proof)?;
         let verify_ms = start.elapsed().as_secs_f64() * 1_000.0;
         assert!(outcome.is_complete());
+        let params = outcome.vm_security_parameters();
+        assert_eq!(params.protocol_params.mode.is_blinded(), args.zk);
         let sample = Sample {
             execute_ms,
             witness_ms,
             prove_ms,
             verify_ms,
             proof_bytes: proof.to_bytes().len(),
-            conjectured_security_bits: outcome
-                .vm_security_parameters()
-                .conjectured_security_level(),
+            conjectured_security_bits: params.conjectured_security_level(),
         };
         if iteration > 0 {
             samples.push(sample);
@@ -95,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "workload": "blake3_1to1",
         "iterations": args.iterations,
         "proof_hash": args.hash,
+        "proof_mode": if args.zk { "blinded" } else { "clear" },
         "rayon_threads": rayon::current_num_threads(),
         "warmup_proofs": 1,
         "trace": {
