@@ -16,6 +16,7 @@ miden-vm-stark.workspace = true
 clap = { workspace = true, features = ["derive", "std"] }
 miden-core-lib = { workspace = true }
 miden-vm = { path = "../../miden-vm", features = ["internal", "concurrent"] }
+rand = { workspace = true, features = ["std", "thread_rng"] }
 rayon.workspace = true
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }

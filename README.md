@@ -193,6 +193,27 @@ The following runs use 128 Blake3 calls (828,632 VM cycles, padded to 2<sup>20</
 
 Execution % is execution time divided by proving time. Implied frequency is the padded VM cycle count (2<sup>20</sup> for these runs) divided by proving time, reported in KHz.
 
+### Prover performance with ZK blinding
+
+On an Apple M5 Max, blinding increased the median time to prove 128 Blake3 calls by 5.8% with one Rayon worker on AC power. With 12 workers on battery power, the median increase across four pairs of runs was 8.58%.
+
+Both Eidos modes used the same build and inputs. The single-worker rows cover 2, 8, 32, and 128 calls, with five samples per row. The 12-worker rows pool 20 samples per mode. The pooled median proving times differ by 9.66% before rounding.
+
+| Padded VM cycles | Workers | Proof    | Execution time | Proving time | RAM consumed | Proof size |
+| ---------------- | :-----: | :------: | :------------: | :----------: | :----------: | :--------: |
+| 2<sup>14</sup>   | 1       | Ordinary | 6.61 ms        | 0.83 sec     | 0.43 GiB     | 153.5 KiB  |
+| 2<sup>14</sup>   | 1       | Blinded  | 6.62 ms        | 1.03 sec     | 0.50 GiB     | 166.8 KiB  |
+| 2<sup>16</sup>   | 1       | Ordinary | 6.78 ms        | 1.92 sec     | 0.79 GiB     | 153.7 KiB  |
+| 2<sup>16</sup>   | 1       | Blinded  | 6.74 ms        | 2.04 sec     | 0.92 GiB     | 166.7 KiB  |
+| 2<sup>18</sup>   | 1       | Ordinary | 7.27 ms        | 6.92 sec     | 2.34 GiB     | 169.5 KiB  |
+| 2<sup>18</sup>   | 1       | Blinded  | 7.22 ms        | 7.41 sec     | 2.65 GiB     | 185.6 KiB  |
+| 2<sup>20</sup>   | 1       | Ordinary | 8.95 ms        | 28.09 sec    | 7.41 GiB     | 191.7 KiB  |
+| 2<sup>20</sup>   | 1       | Blinded  | 8.90 ms        | 29.72 sec    | 8.80 GiB     | 206.8 KiB  |
+| 2<sup>20</sup>   | 12      | Ordinary | 9.76 ms        | 3.29 sec     | 9.82 GiB     | 190.1 KiB  |
+| 2<sup>20</sup>   | 12      | Blinded  | 9.67 ms        | 3.60 sec     | 11.68 GiB    | 207.2 KiB  |
+
+The blinded preset uses 29 queries instead of 27 and checks the proof before returning it. Proving time includes this check. The benchmark verifies every proof separately outside the timer. See [what blinding covers](crates/stark/vm/README.md#native-blinded-proofs) and [how to reproduce these results](docs/src/performance.md#reproducing-the-results).
+
 ## References
 
 Miden VM uses STARK proofs to establish that a computation was executed correctly.
